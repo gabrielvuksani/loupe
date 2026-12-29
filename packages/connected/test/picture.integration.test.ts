@@ -212,6 +212,14 @@ describe("a pick does not depend on its picture", () => {
     await page.close();
   });
 
+  it("the page looks as before by the time the check starts", async () => {
+    const page = await visit("/plain");
+    const loupe = await scriptOf(page);
+    await quota();
+    expect(await loupe(`${ASK}.then(() => getComputedStyle(document.querySelector("#card")).webkitTextFillColor)`)).toBe("rgb(204, 0, 0)");
+    await page.close();
+  });
+
   it("frames that keep reloading do not cost the picture", async () => {
     const page = await visit("/reloads");
     const loupe = await scriptOf(page);

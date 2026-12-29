@@ -8,6 +8,7 @@ declare const chrome: { dom: { openOrClosedShadowRoot(el: HTMLElement): ShadowRo
 const PICTURE_MARGIN = 6;
 // Long enough on a busy computer. A frame that never answers costs this much, and only the picture.
 const PICTURE_LIMIT_MS = 1000;
+const UNCOVER_LIMIT_MS = 200;
 
 // While the picture is taken, nothing shows what people typed. A field keeps its box, and every way
 // its letters can be painted is off. An editor can hold anything, so it is left out as a whole.
@@ -70,12 +71,14 @@ async function screenOf(tabId: number, windowId: number): Promise<string | null>
     return (await isOnScreen(tabId)) ? screen : null;
   };
   try {
-    return await Promise.race([take(), new Promise<null>((r) => setTimeout(() => r(null), PICTURE_LIMIT_MS))]);
+    return await Promise.race([take(), nothingAfter(PICTURE_LIMIT_MS)]);
   } finally {
-    // Not waited for, because the frame that is late with everything else is late with this too.
-    void uncover(tabId).catch(() => {});
+    // The check that follows reads the page's styles, so these have to be gone. A frame that is late
+    // with everything else is late with this too, and is not waited for.
+    await Promise.race([uncover(tabId).catch(() => {}), nothingAfter(UNCOVER_LIMIT_MS)]);
   }
 }
+const nothingAfter = (ms: number): Promise<null> => new Promise((r) => setTimeout(() => r(null), ms));
 
 const uncover = (tabId: number): Promise<unknown> =>
   Promise.all([
