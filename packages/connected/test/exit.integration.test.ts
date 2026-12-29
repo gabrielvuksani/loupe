@@ -55,8 +55,10 @@ describe("when loupe ends, every agent ends", () => {
     await startWithAgent();
     const pressed = Date.now();
     cli.process.kill("SIGINT");
-    // npm sends the same key press on, so it can arrive twice.
-    setTimeout(() => cli.process.kill("SIGINT"), 30);
+    // npm sends the same key press on, so it can arrive twice. Waiting here in one go, because a
+    // timer on a busy computer could come so late that it counts as a second press.
+    while (Date.now() - pressed < 20);
+    cli.process.kill("SIGINT");
     expect(await cli.ended(pressed)).toBeGreaterThan(2500);
     await agentIsGone();
   });

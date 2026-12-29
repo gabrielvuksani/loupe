@@ -132,6 +132,11 @@ describe("targets", () => {
     expect(a.findings.filter((f) => f.ruleId === "target-size")).toEqual([]);
   });
 
+  it("does not count the box-sizing reset that nearly every site has as a change of size", async () => {
+    const a = await audit(`${`<input aria-label="Name" style="display:block;margin:0">`.repeat(3)}${select}<br>${icon}`, "*,*::before,*::after{box-sizing:border-box}");
+    expect(a.findings.filter((f) => f.ruleId === "target-size")).toEqual([]);
+  });
+
   it.each([
     ["buttons made 21px high", "display:block;height:21px;width:60px;padding:0;border:0;background:#111;color:#fff;font-size:12px;margin:0", "<button>Go</button>"],
     ["buttons made 20px high", "display:block;height:20px;width:60px;padding:0;border:0;background:#111;color:#fff;font-size:12px;margin:0", "<button>Go</button>"],

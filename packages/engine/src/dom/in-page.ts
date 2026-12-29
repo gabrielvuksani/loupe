@@ -262,7 +262,7 @@ function isScaled(el: Element): boolean {
 }
 
 // The styles that set how wide and how tall a control is.
-const ANY_SIZE = ["appearance", "box-sizing", "font-size", "font-family", "font-weight"];
+const ANY_SIZE = ["appearance", "font-size", "font-family", "font-weight"];
 const WIDTH = ["width", "min-width", "max-width", "padding-left", "padding-right", "border-left-width", "border-right-width", "letter-spacing"];
 const HEIGHT = ["height", "min-height", "max-height", "padding-top", "padding-bottom", "border-top-width", "border-bottom-width", "line-height"];
 

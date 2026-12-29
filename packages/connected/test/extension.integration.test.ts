@@ -621,7 +621,8 @@ describe("the color blindness preview", () => {
     await page.waitForTimeout(200);
     const { data, width } = PNG.sync.read(await page.screenshot());
     const at = (x: number, y: number): number[] => [...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3)];
-    expect(at(500, 400)).toEqual([116, 114, 0]);
+    // What loupe's own numbers make of that red. Browsers round a little differently.
+    [116, 114, 0].forEach((value, i) => expect(Math.abs(at(500, 400)[i]! - value)).toBeLessThanOrEqual(3));
     expect(at(500, 20)[2]).toBeGreaterThan(100); // still the blue bar
     await scan(panel);
     expect(await panel.locator("#findings [data-do=preview]").count()).toBe(1);
