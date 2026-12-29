@@ -1,7 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { systemFindings, systemPageFindings, tokensFromCss, mergeDesignSystems } from "../src/system";
 import type { DesignSystem } from "../src/system";
-import type { PageSnapshot } from "../src/types";
+import type { Finding, PageSnapshot } from "../src/types";
+
+// The color a note names as the nearest one.
+const nearestIn = (f: Finding): string => f.message.match(/Nearest token is (.+?)\. Before/)![1]!;
 
 const system: DesignSystem = {
   fontSizes: [12, 14, 16, 20, 24, 32],
@@ -24,14 +27,13 @@ describe("systemFindings: conformance to the project's authored tokens", () => {
     expect(findings.find((x) => x.ruleId === "system-font-size")).toBeUndefined();
   });
 
-  it("flags a color outside the palette with the nearest palette color as the fix", () => {
+  it("names the nearest palette color for a color outside it, and offers no change to it", () => {
     const f = systemFindings(
       { selector: "p.note", tag: "p", styles: { color: "rgb(58, 58, 58)" } },
       system,
     ).find((x) => x.ruleId === "system-color");
-    expect(f).toBeDefined();
-    expect(f?.fix?.changes[0]?.property).toBe("color");
-    expect(system.colors).toContain(f?.fix?.changes[0]?.to);
+    expect(f?.message).toMatch(/^color rgb\(58, 58, 58\) is not in your palette\. Nearest token is #111827\. .*can still be read/);
+    expect(f?.fix).toBeUndefined();
   });
 
   it("does not flag a color that is already a palette token", () => {
@@ -52,7 +54,7 @@ describe("systemFindings: colors written in oklch", () => {
 
   it("suggests the nearest token even when it is written in oklch", () => {
     const [f] = systemFindings({ selector: "p", tag: "p", styles: { color: "rgb(0, 0, 160)" } }, modern);
-    expect(f?.fix?.changes[0]?.to).toBe("oklch(60% 0.18 260)");
+    expect(nearestIn(f!)).toBe("oklch(60% 0.18 260)");
   });
 
   it("accepts the same color written another way", () => {
@@ -61,7 +63,7 @@ describe("systemFindings: colors written in oklch", () => {
 });
 
 describe("systemFindings: see-through colors", () => {
-  const colorOf = (color: string, colors: string[]) => systemFindings({ selector: "p", tag: "p", styles: { color } }, { colors }).map((f) => f.fix!.changes[0]!.to);
+  const colorOf = (color: string, colors: string[]) => systemFindings({ selector: "p", tag: "p", styles: { color } }, { colors }).map(nearestIn);
 
   it("never offers one as the color of text, or takes one for a match", () => {
     expect(colorOf("rgb(210, 214, 220)", ["#14171f", "rgba(255,255,255,.1)", "#e8b54a"])).toEqual(["#e8b54a"]);
@@ -214,7 +216,7 @@ describe("tokensFromCss: discover tokens from CSS custom properties", () => {
   it("does not read a bare number as a color", () => {
     const sys = tokensFromCss(":root { --font-weight-bold: 700; --z-modal: 1000; --leading: 160; --grade: bad; --red-900: #7f1d1d; --ink: oklch(0.2 0 0); }");
     expect(sys.colors).toEqual(["#7f1d1d", "oklch(0.2 0 0)"]);
-    expect(systemFindings({ selector: "p", tag: "p", styles: { color: "rgb(130, 10, 10)" } }, { colors: ["700", "#fff"] })[0]?.fix?.changes[0]?.to).toBe("#fff");
+    expect(systemFindings({ selector: "p", tag: "p", styles: { color: "rgb(130, 10, 10)" } }, { colors: ["700", "#fff"] }).map(nearestIn)).toEqual(["#fff"]);
   });
 
   it("returns an empty system for CSS with no usable custom properties", () => {

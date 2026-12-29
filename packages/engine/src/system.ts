@@ -72,8 +72,9 @@ export function systemFindings(snapshot: ElementSnapshot, system: DesignSystem):
         severity: "low",
         selector: snapshot.selector,
         ...(snapshot.label ? { label: snapshot.label } : {}),
-        message: `color ${color} is not in your palette. Nearest token is ${best.token}.`,
-        fix: { changes: [{ property: "color", from: color, to: best.token }], rationale: "the nearest color in your palette" },
+        // No change to apply. The nearest color can be the one behind the text, and one note can stand
+        // for text on many backgrounds.
+        message: `color ${color} is not in your palette. Nearest token is ${best.token}. Before you use it, check that the text can still be read on what is behind it.`,
       });
     }
   }
