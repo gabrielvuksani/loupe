@@ -80,7 +80,7 @@ const PAGES = {
   "/component": html(`<x-pay></x-pay>`),
   // A dialog in a component that takes its content through a slot.
   "/slotted": html(
-    `<button id="behind">Behind</button><x-modal><button id="ok" style="color:#bbb;background:#fff;padding:20px">Pay</button><button id="no" style="padding:20px">Cancel</button></x-modal>
+    `<button id="behind">Behind</button><x-modal><div style="height:180px"><button id="ok" style="color:#bbb;background:#fff;padding:20px">Pay</button><button id="no" style="padding:20px">Cancel</button></div></x-modal>
      <script>document.querySelector("x-modal").attachShadow({ mode: "open" }).innerHTML = '<dialog style="width:400px;height:200px"><slot></slot></dialog>'</script>`,
   ),
   // The rules sites use for the space and the lines between things, on a dialog with several children and on one with a single child.
@@ -1185,6 +1185,7 @@ describe("Preview and Locate act on what was checked", () => {
 
   it.each([
     ["the text moved into another element and still fails", `p.innerHTML = '<span style="color:#bbb">' + p.textContent + "</span>"`],
+    ["the text moved into another element, and that one passes", `p.innerHTML = '<span style="color:#000">' + p.textContent + "</span>"`],
     ["nobody can see the element any more", `p.style.opacity = "0"`],
   ])("does not call it fixed when %s", async (_name, script) => {
     const { page, panel, popover } = await open("/crowded");

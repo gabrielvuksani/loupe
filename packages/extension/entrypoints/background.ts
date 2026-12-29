@@ -73,7 +73,8 @@ async function picture(tabId: number, windowId: number, asked: Asked): Promise<P
   });
   try {
     await Promise.race([job, ended]);
-    return ((started && (await job)) || { image: null, fieldsLeftOut: false });
+    const taken = started ? await job : null;
+    return taken ?? { image: null, fieldsLeftOut: false };
   } finally {
     clearTimeout(timer);
     ends.delete(end);

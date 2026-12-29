@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ServerResponse } from "node:http";
-import type { BrowserContext, Page } from "playwright";
+import type { BrowserContext, Frame, Page } from "playwright";
 import { PNG } from "pngjs";
 import { openBrowser, openPanel, Popover, scriptOf } from "./helpers/extension";
 import { serve, type Site } from "./helpers/serve";
@@ -130,7 +130,7 @@ beforeAll(async () => {
       // Filled in, and not to be seen. Many sites keep their sign-in form like this.
       case "/unseen": return html(`<!doctype html>${typed}${button}<form style="display:none"><input value="jane@site.test"></form><input type="hidden" value="tok"><div style="content-visibility:hidden"><input value="x"></div>`);
       case "/form": return html(`<!doctype html><style>input,textarea{display:block;margin:10px;width:300px;height:40px;box-sizing:border-box;border:4px solid #0a0;background:#fff}</style><div id="box" style="width:340px"><input id="full" value="Jane Doe"><input id="empty" placeholder="City"><input id="filled-in"><input type="checkbox" checked><input type="range"><button id="go">Go</button></div>`);
-      case "/busy": return html(`<!doctype html><p>busy</p><script>setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end; ); }, 300)</script>`);
+      case "/busy": return html(`<!doctype html><input id="card" value="4111"><script>setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end; ); }, 300)</script>`);
       case "/never-ends": return void (waiting.add(res), res.writeHead(200, { "content-type": "text/html" }).write("<!doctype html><p>And then nothing"));
       default: return void waiting.add(res);
     }
@@ -324,6 +324,30 @@ describe("a pick does not depend on its picture", () => {
     await page.close();
   });
 
+  it("there is no picture when something is filled in at the very moment it is taken", async () => {
+    const page = await visit("/form");
+    const loupe = await scriptOf(page);
+    await quota();
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+    // Just before Chrome takes it, and after loupe has made sure that everything is hidden.
+    await worker.evaluate(() => {
+      type Chrome = { tabs: { captureVisibleTab: (...a: unknown[]) => Promise<string>; query(q: object): Promise<Array<{ id: number }>> }; scripting: { executeScript(o: object): Promise<unknown> } };
+      const { chrome } = globalThis as unknown as { chrome: Chrome };
+      const take = chrome.tabs.captureVisibleTab;
+      chrome.tabs.captureVisibleTab = async (...a) => {
+        chrome.tabs.captureVisibleTab = take;
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        await chrome.scripting.executeScript({ target: { tabId: tab!.id }, func: () => ((document.querySelector("#empty") as HTMLInputElement).value = "4111 1111") });
+        return take(...a);
+      };
+    });
+    expect(await loupe(ASK)).toBe("");
+    await quota();
+    // Filled in before, it is hidden like the others.
+    expect(((await loupe(ASK)) as string).length).toBeGreaterThan(100);
+    await page.close();
+  });
+
   it("picks that nobody waits for any more take no picture, and the last one does not wait for them", async () => {
     await quota();
     const page = await visit("/hangs");
@@ -343,29 +367,72 @@ describe("a pick does not depend on its picture", () => {
     await page.close();
   });
 
+  // Counts the pictures Chrome is asked for, in loupe's own background. `slow` makes it take that long
+  // to say which tab is on screen, which loupe asks just before.
+  async function countShots(slow = 0): Promise<() => Promise<number>> {
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+    type Scope = { shots: number; before?: () => void; chrome: { tabs: Record<"captureVisibleTab" | "get", (...a: unknown[]) => Promise<unknown>> } };
+    await worker.evaluate((ms) => {
+      const scope = globalThis as unknown as Scope;
+      scope.before?.();
+      const { captureVisibleTab, get } = scope.chrome.tabs;
+      scope.before = () => Object.assign(scope.chrome.tabs, { captureVisibleTab, get });
+      scope.shots = 0;
+      scope.chrome.tabs.captureVisibleTab = (...a) => (scope.shots++, captureVisibleTab(...a));
+      if (ms) scope.chrome.tabs.get = async (...a) => (await new Promise((r) => setTimeout(r, ms)), get(...a));
+    }, slow);
+    return () => worker.evaluate(() => { const scope = globalThis as unknown as Scope; scope.before?.(); return scope.shots; });
+  }
+
+  it("quick picks do not each take a picture", async () => {
+    const page = await visit("/form");
+    const panel = await openPanel(context);
+    await page.bringToFront();
+    await panel.getByRole("button", { name: "Inspect element" }).click();
+    await panel.getByRole("button", { name: "Stop inspecting" }).waitFor();
+    await quota();
+    const shots = await countShots();
+    const go = await middle(page);
+    for (let i = 0; i < 6; i++) await page.mouse.click(...go);
+    await (await Popover.of(page)).waitFor(/Copy for your agent/);
+    await wait(1500);
+    // The last one, and at most one that was as good as taken.
+    expect(await shots()).toBeLessThanOrEqual(3);
+    await panel.close();
+    await page.close();
+  });
+
+  it("no picture is taken late when Chrome itself is slow", async () => {
+    const page = await visit("/plain");
+    const loupe = await scriptOf(page);
+    await quota();
+    const shots = await countShots(1300);
+    expect(await loupe(ASK)).toBe("");
+    await wait(1800);
+    expect(await shots()).toBe(0);
+    await page.close();
+  });
+
   it("nothing happens any more once its time is up", async () => {
     const page = await visit("/hangs");
     const loupe = await scriptOf(page);
     await quota();
-    // Counts the pictures Chrome is asked for, in loupe's own background.
-    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
-    await worker.evaluate(() => {
-      const scope = globalThis as unknown as { shots: number; chrome: { tabs: { captureVisibleTab: (...a: unknown[]) => unknown } } };
-      const take = scope.chrome.tabs.captureVisibleTab;
-      scope.shots = 0;
-      scope.chrome.tabs.captureVisibleTab = (...a) => (scope.shots++, take(...a));
-    });
+    const shots = await countShots();
     const from = Date.now();
     const asked = loupe(`Promise.all([1, 2, 3].map(() => ${ASK})).then(String)`);
     expect(await asked).toBe(",,");
     // Three at once take no longer than one.
     expect(Date.now() - from).toBeLessThan(1900);
+    // Until long after the frame has woken up, in the page and in the frame.
+    const until = Date.now() + 6500;
+    const looks = async (within: Page | Frame): Promise<Set<string>> => {
+      const seen = new Set<string>();
+      for (; Date.now() < until; await wait(60)) seen.add(await within.$eval("#card", (el) => getComputedStyle(el).clipPath));
+      return seen;
+    };
     const frame = page.frames().find((f) => f.url().endsWith("/busy"))!;
-    const covered: string[] = [];
-    for (const end = Date.now() + 6500; Date.now() < end; await wait(100)) covered.push(await page.$eval("#card", (el) => getComputedStyle(el).clipPath));
-    expect(new Set(covered)).toEqual(new Set(["none"]));
-    expect(await frame.evaluate(() => document.getAnimations().length)).toBe(0);
-    expect(await worker.evaluate(() => (globalThis as unknown as { shots: number }).shots)).toBe(0);
+    expect(await Promise.all([looks(page), looks(frame)])).toEqual([new Set(["none"]), new Set(["none"])]);
+    expect(await shots()).toBe(0);
     await page.close();
   });
 });

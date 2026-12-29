@@ -134,7 +134,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
   // top, and inside the menu or dialog there that holds what this is about.
   function homeFor(about: Element | null): Element {
     const isOpen = (el: Element): boolean => el !== host && el.matches(LAYER) && el.checkVisibility({ checkVisibilityCSS: true });
-    const layerOf = (el: Element | null): Element | null => (el?.isConnected ? closestAround(el, isOpen) : null);
+    const layerOf = (el: Element | null): Element | null => (el ? closestAround(el, isOpen) : null);
     const top = openModal() ?? layerOf(activeElement());
     const near = layerOf(about);
     return near && (!top || isInside(near, top)) ? near : (top ?? document.documentElement);
