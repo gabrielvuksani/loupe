@@ -63,7 +63,7 @@ const CSS = `
   .sev { font-size: 10.5px; font-weight: 700; border: 1px solid; border-radius: 5px; padding: 0 5px; }
   .high { color: #ff8f8f; } .medium { color: #ffb454; } .low, .note { color: #aab2c0; }`;
 
-const LAYER = "dialog:modal, :popover-open";
+const LAYER = 'dialog:modal, :popover-open, [role="dialog"], [role="alertdialog"]';
 const px = (n: number): string => `${n}px`;
 
 export function createOverlay(onAction: (action: string, button: HTMLElement) => void) {
@@ -119,8 +119,8 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
   for (const type of ["click", "keydown", "keyup", "keypress", "pointerdown", "mousedown", "focusin", "focusout"]) popover.addEventListener(type, (e) => e.stopPropagation());
   new ResizeObserver(place).observe(popover);
 
-  // An open dialog covers everything outside it and switches it off. An open menu closes when
-  // something outside it is pressed. So loupe draws inside the one around what this is about, or
+  // An open dialog covers everything outside it and switches it off, or takes keyboard focus back from
+  // it. An open menu closes when something outside it is pressed. So loupe draws inside the one around what this is about, or
   // inside the dialog on top. Whatever opened last is on top, which is why it can have to open again.
   let covered = true;
   function show(about: Element | null): void {

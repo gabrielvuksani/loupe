@@ -91,11 +91,12 @@ export default defineContentScript({
     function setInspecting(on: boolean): void {
       if (on === inspecting) return;
       inspecting = on;
-      const wire = on ? document.addEventListener : document.removeEventListener;
-      wire.call(document, "mousemove", onMove as EventListener, true);
-      wire.call(document, "click", onClick as EventListener, true);
-      wire.call(document, "keydown", onKey as EventListener, true);
-      wire.call(document, "focusin", onFocus as EventListener, true);
+      // On the window, so before anything the page listens for on its document.
+      const wire = on ? window.addEventListener : window.removeEventListener;
+      wire.call(window, "mousemove", onMove as EventListener, true);
+      wire.call(window, "click", onClick as EventListener, true);
+      wire.call(window, "keydown", onKey as EventListener, true);
+      wire.call(window, "focusin", onFocus as EventListener, true);
       if (on) void checks().catch(() => {}); // ready by the first click
       else {
         hover(null);

@@ -89,6 +89,11 @@ beforeAll(async () => {
       case "/half": return html(`<!doctype html>${typed}${button}<iframe src="/never-ends"></iframe>`);
       // From another site, so that it has a process of its own to block.
       case "/hangs": return html(`<!doctype html>${typed}${button}<iframe src="${other}/busy"></iframe>`);
+      // Advertising often does this.
+      case "/reloads": return html(`<!doctype html>${typed}${button}${`<iframe src="/again"></iframe>`.repeat(3)}`);
+      case "/again": return html(`<!doctype html><p>ad</p><script>setTimeout(() => location.reload(), 40)</script>`);
+      // A web component whose field nothing but its own style decides about.
+      case "/insists": return html(`<!doctype html>${typed}${button}<x-pay></x-pay><script>document.querySelector("x-pay").attachShadow({ mode: "closed" }).innerHTML = '<input value="4111 1111" style="opacity:1 !important">'</script>`);
       case "/busy": return html(`<!doctype html><p>busy</p><script>setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end; ); }, 300)</script>`);
       case "/never-ends": return void (waiting.add(res), res.writeHead(200, { "content-type": "text/html" }).write("<!doctype html><p>And then nothing"));
       default: return void waiting.add(res);
@@ -200,6 +205,25 @@ describe("a pick does not depend on its picture", () => {
     await popover.waitFor(/Copy for your agent/);
     expect(await popover.has("img")).toBe(true);
     await panel.close();
+    await page.close();
+  });
+
+  it("frames that keep reloading do not cost the picture", async () => {
+    const page = await visit("/reloads");
+    const loupe = await scriptOf(page);
+    let taken = 0;
+    for (let i = 0; i < 4; i++) {
+      await quota();
+      if (await loupe(ASK)) taken++;
+    }
+    expect(taken).toBe(4);
+    await page.close();
+  });
+
+  it("there is no picture when something typed could still be seen in it", async () => {
+    const page = await visit("/insists");
+    await quota();
+    expect(await (await scriptOf(page))(ASK)).toBe("");
     await page.close();
   });
 

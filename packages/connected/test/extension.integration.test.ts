@@ -63,6 +63,19 @@ const PAGES = {
     `dialog{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);margin:0;width:400px;height:220px;overflow:hidden;padding:20px}
      dialog > *{position:static;display:block;z-index:1;padding:4px;overflow:hidden;width:120px;margin:8px 0;inset:auto} dialog[open]{animation:in .2s} @keyframes in{from{opacity:0}}`,
   ),
+  // The way React libraries make one: no <dialog>, focus is pulled back as soon as it leaves, a press
+  // outside closes it, and Escape is heard before anything else in the page hears it.
+  "/library": html(
+    `<div role="dialog" id="box" style="position:fixed;left:200px;top:100px;width:400px;height:200px;background:#fff;border:1px solid #000"><input id="name" aria-label="Name"><button id="save" style="color:#bbb;background:#fff">Save</button></div>
+     <script>
+       const box = document.getElementById("box"); let last;
+       document.addEventListener("focusin", (e) => { if (box.contains(e.target)) last = e.target; else last?.focus(); });
+       document.addEventListener("focusout", (e) => { if (e.relatedTarget && !box.contains(e.relatedTarget)) last?.focus(); });
+       document.addEventListener("pointerdown", (e) => { if (!box.contains(e.target)) box.remove(); });
+       document.addEventListener("keydown", (e) => { if (e.key === "Escape") box.remove(); }, true);
+       document.getElementById("name").focus();
+     </script>`,
+  ),
   "/component": html(`<x-pay></x-pay>`),
   "/menu": html(`<button id="menu" popovertarget="pop" style="margin-left:300px">Menu</button><button id="after">After</button><div popover id="pop" style="margin:0;top:200px;left:300px"><button id="m1" style="color:#bbb;background:#fff">One</button><button id="m2">Two</button></div>`),
   "/ad": html(`<a href="#">First</a><iframe title="ad" srcdoc="<button>x</button><button>y</button>" width="200" height="60"></iframe><a href="#">Last</a>`),
@@ -809,6 +822,25 @@ describe("while a dialog is open", () => {
     await page.keyboard.press("Escape");
     await page.mouse.click(...(await at("#t")));
     await panel.locator("#summary h3", { hasText: "p#t" }).waitFor();
+  });
+
+  it("a dialog made by a library keeps neither focus nor Escape from the popover, and stays open", async () => {
+    const { page, panel, popover } = await open("/library");
+    await inspect(panel);
+    await page.click("#save");
+    await popover.waitFor(/Copy for your agent/);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    expect(await popover.focused()).toBe("Copy for your agent");
+    await popover.press("preview");
+    await popover.waitFor(/88 → 100\/100/);
+    await page.keyboard.press("Escape");
+    expect([await popover.text(), await page.locator("#box").count()]).toEqual(["", 1]);
+    // Without a popover, Escape stops picking. After that it is the page's own again.
+    await page.keyboard.press("Escape");
+    expect(await page.locator("#box").count()).toBe(1);
+    await page.keyboard.press("Escape");
+    expect(await page.locator("#box").count()).toBe(0);
   });
 
   it("an open menu stays open while the popover about something in it is used", async () => {

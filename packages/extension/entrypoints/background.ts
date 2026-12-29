@@ -64,7 +64,8 @@ async function screenOf(tabId: number, windowId: number): Promise<string | null>
     await Promise.all(styles(tabId).map((css) => browser.scripting.insertCSS(css)));
     // Now, and not when the frame has loaded: some never do.
     const frames = await browser.scripting.executeScript({ target: everyFrame(tabId), injectImmediately: true, func: coverInShadowRoots, args: [`${FIELD}, ${EDITOR}`, COVERED, PICTURE_LIMIT_MS] });
-    if (!frames.every((f) => f.result) || !(await isOnScreen(tabId))) return null;
+    // A frame without an answer has gone, or is loading another page, as advertising often does.
+    if (frames.some((f) => f.result === false) || !(await isOnScreen(tabId))) return null;
     const screen = await browser.tabs.captureVisibleTab(windowId, { format: "png" });
     return (await isOnScreen(tabId)) ? screen : null;
   };
