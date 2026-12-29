@@ -26,9 +26,11 @@ describe("isBlockedAddress", () => {
     "192.0.0.192",
     "::ffff:192.0.0.192",
     "168.63.129.16",
+    // The same IPv4 addresses, written in the ways a network can translate them to IPv6.
+    ...["6464:64c8", "c000:c0", "a83f:8110", "a9fe:a9fe"].flatMap((v4) => [`::${v4}`, `64:ff9b::${v4}`, `::ffff:0:${v4}`, `2002:${v4}::1`]),
   ])("blocks %s", (ip) => expect(isBlockedAddress(ip)).toBe(true));
 
-  it.each(["127.0.0.1", "::1", "::ffff:127.0.0.1", "10.0.0.5", "172.16.0.1", "192.168.1.10", "100.64.0.1", "fd12:3456::1", "8.8.8.8", "2606:4700::1111"])(
+  it.each(["127.0.0.1", "::1", "::ffff:127.0.0.1", "10.0.0.5", "172.16.0.1", "192.168.1.10", "100.64.0.1", "fd12:3456::1", "8.8.8.8", "2606:4700::1111", "64:ff9b::7f00:1", "::ffff:0:a00:5", "2002:a00:5::1", "64:ff9b::6464:64c9"])(
     "allows %s",
     (ip) => expect(isBlockedAddress(ip)).toBe(false),
   );

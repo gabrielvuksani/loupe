@@ -5,18 +5,23 @@ import * as net from "node:net";
 // Addresses no page may reach through loupe: they hand out a cloud machine's credentials.
 // localhost and private networks stay open, because that is where dev servers are.
 const blocked = new net.BlockList();
-blocked.addSubnet("169.254.0.0", 16, "ipv4"); // link-local, home of most metadata services
-blocked.addAddress("100.100.100.200", "ipv4"); // Alibaba Cloud
 blocked.addSubnet("fe80::", 10, "ipv6"); // link-local
-blocked.addAddress("192.0.0.192", "ipv4"); // Oracle Cloud Classic
-blocked.addAddress("168.63.129.16", "ipv4"); // Azure
 blocked.addAddress("fd00:ec2::254", "ipv6"); // AWS
 blocked.addAddress("fd00:ec2::23", "ipv6"); // AWS, for containers
 blocked.addAddress("fd20:ce::254", "ipv6"); // Google Cloud
-// IPv4 link-local written inside an IPv6 address. BlockList handles ::ffff: itself.
-blocked.addSubnet("::a9fe:0", 112, "ipv6");
-blocked.addSubnet("64:ff9b::a9fe:0", 112, "ipv6");
-blocked.addSubnet("2002:a9fe::", 32, "ipv6");
+for (const [ip, bits] of [
+  ["169.254.0.0", 16], // link-local, home of most metadata services
+  ["100.100.100.200", 32], // Alibaba Cloud
+  ["192.0.0.192", 32], // Oracle Cloud Classic
+  ["168.63.129.16", 32], // Azure
+] as const) {
+  blocked.addSubnet(ip, bits, "ipv4");
+  // The ways to write it inside an IPv6 address. BlockList handles ::ffff: itself.
+  const [a, b, c, d] = ip.split(".").map(Number) as [number, number, number, number];
+  const v4 = `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  for (const prefix of ["::", "64:ff9b::", "::ffff:0:"]) blocked.addSubnet(prefix + v4, 96 + bits, "ipv6");
+  blocked.addSubnet(`2002:${v4}::`, 16 + bits, "ipv6");
+}
 const BLOCKED_NAMES = new Set(["metadata.google.internal", "metadata.goog"]);
 
 export function isBlockedAddress(ip: string): boolean {
