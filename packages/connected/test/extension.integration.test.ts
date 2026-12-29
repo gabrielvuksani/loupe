@@ -99,6 +99,7 @@ const PAGES = {
   "/menu": html(`<button id="menu" popovertarget="pop" style="margin-left:300px">Menu</button><button id="after">After</button><div popover id="pop" style="margin:0;top:200px;left:300px"><button id="m1" style="color:#bbb;background:#fff">One</button><button id="m2">Two</button></div>`),
   "/menus": html(MENUS),
   "/open-menu": html(`${MENUS}<script>document.getElementById("pop").showPopover()</script>`),
+  "/focusable": html(`<div tabindex="-1" style="padding:40px"><p id="words" style="width:300px">Some words</p><input id="field" aria-label="Name" style="width:140px"><button id="next" style="width:170px">Next</button></div>`),
   "/ad": html(`<a href="#">First</a><iframe title="ad" srcdoc="<button>x</button><button>y</button>" width="200" height="60"></iframe><a href="#">Last</a>`),
   "/ghost": html(`<div style="overflow:auto"><div style="width:3000px">x</div></div><div style="width:1600px;height:20px;visibility:hidden"></div>`),
   // Tries everything a page can do to press loupe's buttons by itself.
@@ -464,6 +465,21 @@ describe("a pick, its request and its page stay together", () => {
     expect(await wish(panel).inputValue()).toBe("Shorten the blog");
   });
 
+  it("the panel says what came of a preview in the page, and says picked only for a new pick", async () => {
+    const { page, panel, popover } = await open();
+    const status = panel.locator("#status");
+    await pick(page, panel, ".ghost", "button.ghost");
+    await expect.poll(() => status.textContent()).toBe("Picked button.ghost.");
+    await popover.press("preview");
+    await popover.waitFor(/88 → 100\/100/);
+    await expect.poll(() => status.textContent()).toBe("Fixed on the page. It is only a preview, so reloading undoes it.");
+    // A panel that opens later finds the pick, and nobody picked anything just now.
+    const later = await openPanel(context);
+    await page.bringToFront();
+    await later.locator("#summary h3", { hasText: "button.ghost" }).waitFor();
+    expect(await later.locator("#status").textContent()).not.toMatch(/Picked/);
+  });
+
   it("a request does not move on to the next pick, and stays through a preview", async () => {
     const { page, panel, popover } = await open();
     await connectPanel(panel, project);
@@ -649,6 +665,56 @@ describe("results belong to one address", () => {
     expect(await panel.locator("#summary h3").textContent()).toBe("This page");
   });
 
+  // Moves on, or loads again, as soon as a preview changes something.
+  const onPreview = (page: Page, script: string): Promise<void> => page.evaluate(`new MutationObserver((_, watch) => { watch.disconnect(); ${script} }).observe(document.querySelector("#text"), { attributes: true })`);
+
+  it("a preview ends with its page: no request, score or word about it goes to the next one", async () => {
+    const { page, panel, popover } = await open("/app");
+    await scan(panel);
+    await wish(panel).fill("Change the price");
+    await onPreview(page, `history.pushState({}, "", "/app-b"); document.querySelector("#text").textContent = "Page B"`);
+    await panel.locator("#findings [data-do=preview]").click();
+    await panel.locator("#status", { hasText: "This page has changed since loupe checked it" }).waitFor();
+    await panel.getByText("This is from an earlier page (/app).").waitFor();
+    expect(await panel.locator(".card .score").textContent()).not.toMatch(/→/);
+    await scan(panel);
+    expect([await panel.locator("#summary h3").textContent(), await panel.locator(".card .score").textContent()]).toEqual(["This page", expect.not.stringMatching(/→/)]);
+    if (await wish(panel).isVisible()) expect(await wish(panel).inputValue()).toBe("");
+
+    // The same from the popover.
+    await page.goto(`${site.url}/app`);
+    await pick(page, panel, "#text", "p#text");
+    await popover.waitFor(/Copy for your agent/);
+    await onPreview(page, `history.pushState({}, "", "/app-b")`);
+    await popover.press("preview");
+    await expect.poll(() => popover.text(), { timeout: 3000 }).toBe("");
+    await page.waitForTimeout(500);
+    expect(await panel.locator("#status").textContent()).not.toMatch(/Fixed/);
+  });
+
+  it("a preview whose page moves on while it is checked again takes nothing along either", async () => {
+    const { page, panel } = await open("/app");
+    await scan(panel);
+    await wish(panel).fill("Change the price");
+    // The second check of the page starts, and then the app moves on.
+    await (await scriptOf(page))(`{ const { audit } = __loupe; void (globalThis.__loupe = { ...__loupe, audit: (...a) => (window.history.pushState({}, "", "/app-b"), audit(...a)) }); }`);
+    await panel.locator("#findings [data-do=preview]").click();
+    await panel.locator("#status", { hasText: /^Checked \d+ elements/ }).waitFor();
+    await panel.locator("#summary h3", { hasText: "This page" }).waitFor();
+    expect(await panel.locator(".card .score").textContent()).not.toMatch(/→/);
+    if (await wish(panel).isVisible()) expect(await wish(panel).inputValue()).toBe("");
+  });
+
+  it("a preview on a page that loads again says nothing about the new one", async () => {
+    const { page, panel } = await open("/app");
+    await scan(panel);
+    await onPreview(page, `location.reload()`);
+    await panel.locator("#findings [data-do=preview]").click();
+    await panel.waitForTimeout(1500);
+    expect(await panel.locator("#status").textContent()).not.toMatch(/Fixed/);
+    expect(await panel.locator("#summary").textContent()).not.toMatch(/→/);
+  });
+
   it("a place on the same page is not another page, unless the app keeps its routes there", async () => {
     const { page, panel } = await open("/app");
     await scan(panel);
@@ -667,6 +733,31 @@ describe("results belong to one address", () => {
     await panel.locator("#status", { hasText: /^Checked \d+ elements/ }).waitFor({ timeout: 15_000 });
     expect(await panel.locator("#summary h3").textContent()).toBe("This page");
     expect(await panel.locator("#findings").textContent()).toMatch(/Low text contrast/);
+  });
+});
+
+describe("the outline", () => {
+  const outlined = async (page: Page): Promise<string> => {
+    const cdp = await page.context().newCDPSession(page);
+    const { root } = (await cdp.send("DOM.getDocument", { depth: -1, pierce: true })) as { root: object };
+    await cdp.detach();
+    return JSON.stringify(root).match(/"nodeValue":"(\d+ x \d+)"/)?.[1] ?? "";
+  };
+  const sizeOf = (page: Page, selector: string): Promise<string> => page.$eval(selector, (el) => { const r = el.getBoundingClientRect(); return `${Math.round(r.width)} x ${Math.round(r.height)}`; });
+
+  it("stays on what was clicked when that puts focus on something around it, and follows the Tab key", async () => {
+    const { page, panel, popover } = await open("/focusable");
+    await inspect(panel);
+    await page.click("#words");
+    await popover.waitFor(/p#words/);
+    expect(await outlined(page)).toBe(await sizeOf(page, "#words"));
+    // Nor does it follow focus that a script of the page moves.
+    await page.evaluate(() => document.getElementById("field")!.focus());
+    expect(await outlined(page)).toBe(await sizeOf(page, "#words"));
+    await page.keyboard.press("Escape");
+    await page.focus("#field");
+    await page.keyboard.press("Tab");
+    expect(await outlined(page)).toBe(await sizeOf(page, "#next"));
   });
 });
 
@@ -1107,7 +1198,7 @@ describe("Preview and Locate act on what was checked", () => {
     await popover.waitFor(/Copy for your agent/);
     await change();
     await popover.press("preview");
-    expect(await popover.waitFor(/loupe could not check the result/)).not.toMatch(/Fixed on the page|→/);
+    expect(await popover.waitFor(/loupe could not check the result/)).not.toMatch(/Fixed on the page|\d → \d/);
   });
 
   it("does not call it fixed when something else keeps it failing", async () => {

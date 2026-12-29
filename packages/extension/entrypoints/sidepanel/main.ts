@@ -1,7 +1,7 @@
 import { addressOf, elementPrompt, isFailure, pagePrompt, RequestTooLong, type Finding } from "@loupe/engine";
 import { AnswerError, createBridgeClient, type BridgeState } from "../lib/bridge-client";
 import { count, renderInto } from "../lib/html";
-import type { CheckId, PageState, Replies, Reply, ToPage } from "../lib/messages";
+import { pageOf, type CheckId, type PageState, type Replies, type Reply, type ToPage } from "../lib/messages";
 import { jobHtml, resultParts, type Job, type ResponsiveReport, type Result } from "../lib/panel-view";
 import { PREVIEW_SAYS, type PreviewOutcome } from "../lib/preview";
 
@@ -138,8 +138,9 @@ function problem(title: string, e: unknown): Result {
     : { kind: "problem", title, detail: e instanceof Error ? e.message : String(e) };
 }
 
-// Run one check in the current tab. It always ends in a result or a reason.
-async function check(loading: string, failed: string, work: (id: number, tab: Tab) => Promise<Result>, done: (r: Result) => string): Promise<void> {
+// Run one check in the current tab. It always ends in a result or a reason. `finish` gets the result and
+// the one before it, takes over what still belongs to it, and says what to tell the person.
+async function check(loading: string, failed: string, work: (id: number, tab: Tab) => Promise<Result>, finish: (now: Result, last: Result) => string): Promise<void> {
   const [id, tab] = [tabId, tabFor(tabId)];
   const turn = ++tab.turn;
   const last = tab.result;
@@ -150,31 +151,38 @@ async function check(loading: string, failed: string, work: (id: number, tab: Ta
   say(loading);
   const result = await work(id, tab).catch((e: unknown) => problem(failed, e));
   if (turn !== tab.turn || tabs.get(id) !== tab) return;
-  tab.result = keepRequest(last, result);
+  const words = finish(result, last);
+  tab.result = result;
   if ("url" in result && tab.address !== undefined && addressOf(result.url) !== tab.address) result.earlier = true;
   if (id !== tabId) return;
   render();
-  say(result.kind === "problem" ? result.title : done(result));
+  say(result.kind === "problem" ? result.title : words);
 }
 
-// The request stays when the same page is checked again.
-function keepRequest(last: Result, next: Result): Result {
-  if (last.kind === "page" && next.kind === "page" && addressOf(last.url) === addressOf(next.url)) next.request = last.request;
-  return next;
-}
+type OfPage = Extract<Result, { kind: "page" }>;
+// The same load of a page at the same address. Only then does anything about the one belong to the other:
+// the request, the score before a preview, and what came of that preview.
+const isSamePage = (last: Result, next: Result): last is OfPage =>
+  last.kind === "page" && next.kind === "page" && pageOf(last.check) === pageOf(next.check) && addressOf(last.url) === addressOf(next.url);
 
-// After a preview, `from` is the result it was tried on, and `outcome` what came of it. A higher score
-// means nothing when the check could not decide.
-function scan(from?: Extract<Result, { kind: "page" }>, outcome?: PreviewOutcome): Promise<void> {
+// `outcome` is what came of a preview, when this is the check after one.
+function scan(outcome?: PreviewOutcome): Promise<void> {
   return check(
     "Checking the page",
     "The page could not be checked",
     async (id) => {
-      const { audit, url, check } = await ask(id, { type: "scan" });
-      const before = outcome === "not checked" ? null : from?.audit.score;
-      return { kind: "page", audit, url, check, request: from?.request ?? "", ...(typeof before === "number" ? { before } : {}) };
+      return { kind: "page", ...(await ask(id, { type: "scan" })), request: "" };
     },
-    (r) => (r.kind === "page" ? `Checked ${count(r.audit.checked, "element")}. ${count(r.audit.findings.filter(isFailure).length, "problem")}.` : ""),
+    (now, last) => {
+      if (now.kind !== "page") return "";
+      const checked = `Checked ${count(now.audit.checked, "element")}. ${count(now.audit.findings.filter(isFailure).length, "problem")}.`;
+      if (!isSamePage(last, now)) return checked;
+      now.request = last.request;
+      if (!outcome) return checked;
+      // A higher score means nothing when the check could not decide.
+      if (outcome !== "not checked" && last.audit.score !== null) now.before = last.audit.score;
+      return PREVIEW_SAYS[outcome];
+    },
   );
 }
 
@@ -192,9 +200,10 @@ function checkResponsive(): Promise<void> {
 }
 
 // Something small a page does at once. Problems go to the status line.
-async function quick<M extends ToPage>(message: M, then: (reply: Replies[M["type"]]) => string): Promise<void> {
+async function quick<M extends ToPage>(message: M, then: (reply: Replies[M["type"]]) => string | null): Promise<void> {
   try {
-    say(then(await ask(tabId, message)));
+    const words = then(await ask(tabId, message));
+    if (words !== null) say(words);
   } catch (e) {
     const p = problem("That did not work", e);
     if (p.kind === "problem") say(e instanceof Unreachable ? `${p.title}. ${p.detail}` : p.detail);
@@ -210,13 +219,18 @@ function onPageState(id: number, state: PageState): void {
   if (state.inspecting) holdLine(id);
   const { pick } = state;
   const news = pick !== null && pick.check !== tab.picked?.check;
+  // A preview in the page's list checks the pick again too. The list stays then.
+  const takesOver = news && (state.justPicked || pick.outcome !== undefined || tab.result.kind === "empty" || tab.result.kind === "element");
   if (news) {
-    tab.turn++;
     // A preview checks the same pick again, so its request stays. A new pick starts without one, also
     // when it is the same element.
     const request = tab.picked?.pick === pick.pick ? tab.picked.request : "";
     const picked: Picked = { kind: "element", request, url: state.url, ...pick };
-    tab.picked = tab.result = picked;
+    tab.picked = picked;
+    if (takesOver) {
+      tab.turn++;
+      tab.result = picked;
+    }
     // Only a pick made just now takes over from another one.
     if (state.justPicked || !shared || shared.tab === id) {
       shared = { tab: id, picked };
@@ -225,10 +239,11 @@ function onPageState(id: number, state: PageState): void {
   }
   if (id !== tabId) return;
   render();
-  if (!news) return;
+  if (!takesOver) return;
   clearErrors();
   showResults();
-  say(`Picked ${pick.packet.label ?? pick.packet.tag}.`);
+  if (state.justPicked) say(`Picked ${pick.packet.label ?? pick.packet.tag}.`);
+  else if (pick.outcome) say(PREVIEW_SAYS[pick.outcome]);
   void sync(); // so Copy in the page has the request too
 }
 
@@ -374,13 +389,16 @@ async function copy(result: Result): Promise<void> {
 }
 
 async function preview(result: Extract<Result, { check: CheckId }>, { selector, ruleId, fix }: Finding): Promise<void> {
-  const id = tabId;
+  const [id, tab] = [tabId, tabFor(tabId)];
+  // The panel still shows what this was tried on. A pick is checked again before the answer comes.
+  const isStillHere = (): boolean => {
+    const now = tab.result;
+    return id === tabId && !result.earlier && (now === result || (now.kind === "element" && result.kind === "element" && now.pick === result.pick));
+  };
   let outcome: PreviewOutcome | undefined;
-  await quick({ type: "preview", check: result.check, selector, ruleId, changes: fix!.changes }, (r) => PREVIEW_SAYS[(outcome = r.outcome)]);
+  await quick({ type: "preview", check: result.check, selector, ruleId, changes: fix!.changes }, (r) => (isStillHere() ? PREVIEW_SAYS[(outcome = r.outcome)] : null));
   // The same check of the whole page, so nothing else that is wrong drops off the list.
-  if (result.kind !== "page" || !outcome || outcome === "not found" || id !== tabId) return;
-  await scan(result, outcome);
-  say(PREVIEW_SAYS[outcome]);
+  if (result.kind === "page" && outcome && outcome !== "not found") await scan(outcome);
 }
 
 // ---------- buttons and fields ----------

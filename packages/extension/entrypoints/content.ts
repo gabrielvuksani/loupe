@@ -1,10 +1,10 @@
-import { addressOf, childrenOf, elementPrompt, isInside, isShown, nothingSeen, rememberOpeners, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
+import { addressOf, childrenOf, elementPrompt, isFailure, isInside, isShown, nothingSeen, rememberOpeners, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
 import type { AppliedChange, InPage } from "@loupe/engine/in-page";
 import { simulate } from "./lib/color-vision";
 import { replyWith, type CheckId, type PageState, type Picture, type Preview, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
 import { createOverlay } from "./lib/overlay";
 import { popoverHtml, type PopoverState } from "./lib/popover-view";
-import { PREVIEW_SAYS, previewOutcome, verdictOn, type Tried } from "./lib/preview";
+import { PREVIEW_SAYS, previewOutcome, verdictOn, type PreviewOutcome, type Tried } from "./lib/preview";
 
 const NOTICE_MS = 1600;
 // Chrome takes two pictures a second and refuses the next.
@@ -26,7 +26,7 @@ interface Picked {
   packet: ElementPacket | null;
   // After a preview: the score before it, and what came of it.
   before?: number;
-  said?: string;
+  outcome?: PreviewOutcome;
   // Why the last button did not do what it says.
   refused?: string;
 }
@@ -52,6 +52,8 @@ export default defineContentScript({
     const openers = rememberOpeners();
     let inspecting = false;
     let hovered: Element | null = null;
+    // What the person used last.
+    let byKeyboard = false;
     let picked: Picked | null = null;
     let scanned: Check | null = null;
     let checksMade = 0;
@@ -75,7 +77,11 @@ export default defineContentScript({
     }
 
     function state(): PageState {
-      const pick = picked?.packet && isHere(picked.check) ? { pick: picked.id, check: picked.check.id, packet: picked.packet, ...(picked.before === undefined ? {} : { before: picked.before }) } : null;
+      let pick: PageState["pick"] = null;
+      if (picked?.packet && isHere(picked.check)) {
+        const { id, check, packet, before, outcome } = picked;
+        pick = { pick: id, check: check.id, packet, ...(before === undefined ? {} : { before }), ...(outcome ? { outcome } : {}) };
+      }
       return { type: "page-state", page, url: location.href, inspecting, numbered, vision, pick };
     }
     const tellPanel = (more: Pick<PageState, "justPicked"> = {}): void => void browser.runtime.sendMessage({ ...state(), ...more }).catch(() => {}); // no panel is open
@@ -102,6 +108,7 @@ export default defineContentScript({
       wire.call(window, "click", onClick as EventListener, true);
       wire.call(window, "keydown", onKey as EventListener, true);
       wire.call(window, "focusin", onFocus as EventListener, true);
+      wire.call(window, "pointerdown", onPress, true);
       overlay.picking(on);
       if (on) void checks().catch(() => {}); // ready by the first click
       else {
@@ -139,13 +146,19 @@ export default defineContentScript({
       void pick(el);
     }
 
+    // A press of the mouse puts focus on the nearest thing around it that can have it, and a script can
+    // put it anywhere. Only the keyboard says where a person wants to be.
     function onFocus(e: FocusEvent): void {
       const el = under(e);
-      if (el && e.isTrusted) hover(el, nameOf(el));
+      if (el && e.isTrusted && byKeyboard) hover(el, nameOf(el));
+    }
+    function onPress(): void {
+      byKeyboard = false;
     }
 
     function onKey(e: KeyboardEvent): void {
       if (!e.isTrusted) return;
+      byKeyboard = true;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -225,10 +238,10 @@ export default defineContentScript({
         packet: withPicture(packet, picture),
         // A higher score means nothing when the check could not decide.
         ...(before === undefined || outcome === "not checked" ? {} : { before }),
-        ...(outcome ? { said: PREVIEW_SAYS[outcome] } : {}),
+        ...(outcome ? { outcome } : {}),
       };
       drawPacket();
-      if (picked.said) overlay.announce(picked.said);
+      if (outcome) overlay.announce(PREVIEW_SAYS[outcome]);
       tellPanel();
     }
 
@@ -270,7 +283,7 @@ export default defineContentScript({
     // Brings the popover up to date. It never opens one that is closed.
     function drawPacket(): void {
       if (!picked?.packet || !overlay.isPopoverOpen()) return;
-      const said = picked.refused ?? picked.said;
+      const said = picked.refused ?? (picked.outcome && PREVIEW_SAYS[picked.outcome]);
       draw({ ...picked, packet: picked.packet, ...(said ? { said } : {}) });
     }
 
@@ -341,10 +354,12 @@ export default defineContentScript({
     // Try every fix for the picked element, then run the same check on it again.
     async function previewAll(packet: ElementPacket): Promise<void> {
       if (!picked) return;
+      const mine = turn;
       const { seen } = checkFor(picked.check.id);
       if (!picked.el.isConnected) throw new Error(PREVIEW_SAYS["not found"]);
-      const fixes = packet.findings.filter((f) => f.category === "a11y" && f.fix).map((f) => ({ ...f, changes: f.fix!.changes }));
-      await checkAgain({ before: packet.score ?? undefined, ...(await tryFixes(fixes, seen)) });
+      const fixes = packet.findings.filter((f) => isFailure(f) && f.fix).map((f) => ({ ...f, changes: f.fix!.changes }));
+      const tried = await tryFixes(fixes, seen);
+      if (mine === turn) await checkAgain({ before: packet.score ?? undefined, ...tried });
     }
 
     async function tryFixes(fixes: ReadonlyArray<Omit<Preview, "check">>, seen: Seen): Promise<Pick<Attempt, "applied" | "tried">> {
@@ -361,6 +376,7 @@ export default defineContentScript({
       const { applied, tried } = await tryFixes([fix], seen);
       const after = nothingSeen();
       const outcome = previewOutcome(applied, await (await checks()).inspect(el, after), verdictOn(tried, after));
+      checkFor(fix.check); // the change can have made the app move on
       if (picked?.packet && isInside(el, picked.el)) await checkAgain({ before: outcome === "not checked" ? undefined : (picked.packet.score ?? undefined), applied: [], tried: [] });
       return { outcome };
     }

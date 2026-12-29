@@ -5,15 +5,17 @@ import type { PreviewOutcome } from "./preview";
 export type PageId = string;
 // One check of a page or an element. The page keeps the elements it found, so Locate and Preview act
 // on those, and an id from another page or an older check is refused.
-export type CheckId = string;
+export type CheckId = `${PageId}-${number}`;
+export const pageOf = (check: CheckId): PageId => check.slice(0, check.lastIndexOf("-"));
 
 export interface PagePick {
   // Names this one pick. A preview checks it again, and that is still the same pick.
   pick: string;
   check: CheckId;
   packet: ElementPacket;
-  // The score before a preview changed the element.
+  // The score before a preview changed the element, and what came of that preview.
   before?: number;
+  outcome?: PreviewOutcome;
 }
 
 // What a page is doing now. The page tells the panel, never the other way round.

@@ -18,7 +18,7 @@ const finding = (over: Partial<Finding> = {}): Finding => ({
 const note = finding({ ruleId: "line-length", title: "Long lines", category: "note", severity: "low", fix: undefined });
 const audit = (over: Partial<Audit> = {}): Audit => ({ findings: [finding()], score: 88, checked: 40, notChecked: [], ...over });
 const packet = (over: Partial<ElementPacket> = {}): ElementPacket => ({ ...audit(), selector: "main > button", label: "button.ghost", tag: "button", text: "Tour", styles: {}, a11y: { role: "button", name: "Tour" }, ...over });
-const found = { url: "https://x.test/a?b=1#c", check: "c1", request: "" };
+const found = { url: "https://x.test/a?b=1#c", check: "p-1" as const, request: "" };
 const page = (over: Partial<Audit> = {}, before?: number): Result => ({ kind: "page", audit: audit(over), before, ...found });
 const element = (over: Partial<ElementPacket> = {}): Result => ({ kind: "element", packet: packet(over), pick: "p1", ...found });
 const offline = { connected: false, agent: "Codex" };
