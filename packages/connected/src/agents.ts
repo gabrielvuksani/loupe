@@ -78,10 +78,12 @@ export function run({ cmd, args }: Command, folder: string, onOutput: (chunk: st
             : `${cmd} did not start: ${e.message}`,
       }),
     );
-    // Something it left running can hold its output open, so do not wait for that.
-    child.on("exit", (code) =>
-      setTimeout(() => resolve(asked ?? (code === 0 ? { end: "finished" } : { end: "failed", message: `${cmd} ended with an error (code ${code ?? "none"}).` })), 100),
-    );
+    child.on("exit", (code) => {
+      // Stopped means all of it, now: loupe itself may be about to end too.
+      if (asked) kill("SIGKILL");
+      // Something a finished agent left running can hold its output open, so do not wait for that.
+      setTimeout(() => resolve(asked ?? (code === 0 ? { end: "finished" } : { end: "failed", message: `${cmd} ended with an error (code ${code ?? "none"}).` })), 100);
+    });
   });
   void done.then(() => clearTimeout(timer));
   return { done, stop: () => end({ end: "stopped" }) };

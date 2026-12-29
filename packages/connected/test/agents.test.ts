@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentCommand, augmentedPath, isAgent, projectFolder, run } from "../src/agents";
@@ -64,6 +64,18 @@ describe("run", () => {
     expect(await job.done).toEqual({ end: "stopped" });
     await new Promise((r) => setTimeout(r, 2200));
     expect(() => realpathSync(join(dir, "late"))).toThrow();
+  });
+
+  it("is not over until everything it started has ended, even a helper that ignores the first signal", async () => {
+    const dir = temp();
+    agents = useFakeAgents(`(trap '' TERM; while true; do sleep 0.2; done) & echo $! > "${dir}/helper"; wait`);
+    const job = run(agentCommand("Codex", "x"), dir, () => {});
+    await expect.poll(() => existsSync(join(dir, "helper"))).toBe(true);
+    const helper = Number(readFileSync(join(dir, "helper"), "utf8"));
+    await new Promise((r) => setTimeout(r, 300));
+    job.stop();
+    expect(await job.done).toEqual({ end: "stopped" });
+    expect(() => process.kill(helper, 0)).toThrow();
   });
 
   it("names the program when it is not installed", async () => {
