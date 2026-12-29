@@ -472,7 +472,7 @@ $("focus-order").addEventListener("click", () => {
   void quick({ type: "focus-order" }, (state) => {
     onPageState(id, state);
     if (!state.numbered) return "Focus order hidden.";
-    return `Numbers show the order the Tab key visits. Red ones have a manual tab order.${state.frames ? " A frame counts as one stop." : ""}`;
+    return ["Numbers show the order the Tab key visits. Red ones have a manual tab order.", ...(state.frames ? ["A frame counts as one stop."] : []), ...state.unsure].join(" ");
   });
 });
 $("vision").addEventListener("change", (e) => {

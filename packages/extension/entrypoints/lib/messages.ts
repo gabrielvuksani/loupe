@@ -60,7 +60,8 @@ export interface Replies {
   // Whether the page scrolls sideways, and how many elements were found that make it.
   overflow: { scrolls: boolean; count: number };
   // `frames` when there is a frame among the stops. What is inside one cannot be seen from the page.
-  "focus-order": PageState & { frames: boolean };
+  // `unsure` says why the order can be another one.
+  "focus-order": PageState & { frames: boolean; unsure: string[] };
   vision: PageState;
 }
 

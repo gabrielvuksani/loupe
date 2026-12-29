@@ -414,7 +414,7 @@ describe("a whole page", () => {
     await load(`<form class="book"><input name="children" id="n" aria-label="Children"><input name="id" type="hidden"><a id="more" href="/x" style="display:block;height:50px">click here</a></form>`);
     const seen = await page.evaluate(async () => ({
       notes: (await __loupe.audit()).findings.map((f) => `${f.ruleId} ${f.selector}`),
-      stops: __loupe.tabStops().map((s) => s.el.getAttribute("id")),
+      stops: __loupe.tabOrder().stops.map((s) => s.el.getAttribute("id")),
       form: __loupe.describe(document.querySelector("form")!),
       around: (await __loupe.inspect(document.querySelector("#more")!)).ancestors,
     }));
@@ -604,7 +604,7 @@ describe("the order of the Tab key", () => {
     }
     return ids;
   }
-  const order = (): Promise<string[]> => page.evaluate(() => __loupe.tabStops().map((s) => s.el.id));
+  const order = (): Promise<string[]> => page.evaluate(() => __loupe.tabOrder().stops.map((s) => s.el.id));
 
   it.each([
     ["hidden, inert and disabled things, radio groups, summaries and editable text", `
@@ -663,6 +663,26 @@ describe("the order of the Tab key", () => {
     const expected = await order();
     expect(expected).toContain("m1");
     expect(await pressed()).toEqual(expected);
+  });
+
+  it("says so when it cannot know the order, and only then", async () => {
+    const unsure = async (body: string, script = "0"): Promise<string[]> => {
+      await load(body);
+      await page.evaluate(script);
+      return page.evaluate(() => __loupe.tabOrder().unsure);
+    };
+    const row = (style: string): string => `<div style="${style}"><button id="a">a</button><button id="b">b</button></div>`;
+    const flow = [expect.stringMatching(/^This page sets a reading order of its own \(reading-flow\)\. loupe does not follow it/)];
+    expect(await unsure(row("display:flex;flex-direction:row-reverse;reading-flow:flex-visual"))).toEqual(flow);
+    expect(await unsure(row("display:grid;reading-flow:grid-rows"))).toEqual(flow);
+    expect(await unsure(row("display:flex;flex-direction:row-reverse"))).toEqual([]);
+    expect(await unsure(`<div hidden>${row("display:flex;reading-flow:flex-visual")}</div>${row("")}`)).toEqual([]);
+    // Opened before loupe was there.
+    const menu = [expect.stringMatching(/^loupe does not know which button opened the menu/)];
+    expect(await unsure(`<button popovertarget="pop">x</button><button popovertarget="pop">y</button>${MENU}`, "pop.showPopover()")).toEqual(menu);
+    expect(await unsure(`<button popovertarget="pop">x</button>${MENU}`)).toEqual([]);
+    // No button could have.
+    expect(await unsure(`<button>x</button><div popover id="pop"><button>y</button></div>`, "pop.showPopover()")).toEqual([]);
   });
 
   it("matches real presses through open shadow roots, slots and their own orders", async () => {

@@ -31,19 +31,19 @@ it("flags only the controls that look the same when focused", async () => {
       CSS,
     ),
   );
-  const { probes, skipped } = await probeFocus(page, await loadChecks(page));
+  const { probes, notChecked } = await probeFocus(page, await loadChecks(page));
   expect(probes.filter((p) => !p.changed).map((p) => p.selector)).toEqual(["#bad", "#badlink", "#last"]);
   expect(probes).toHaveLength(15);
-  expect(skipped).toBeNull();
+  expect(notChecked).toEqual([]);
   await page.close();
 });
 
 it("stops after a set number of controls and says so", async () => {
   const page = await browser.newPage();
   await page.setContent(html(Array.from({ length: 30 }, (_, i) => `<button id="b${i}">${i}</button>`).join("")));
-  const { probes, skipped } = await probeFocus(page, await loadChecks(page));
+  const { probes, notChecked } = await probeFocus(page, await loadChecks(page));
   expect(probes).toHaveLength(20);
-  expect(skipped).toBe("Keyboard focus after the first 20 controls.");
+  expect(notChecked).toEqual(["Keyboard focus after the first 20 controls."]);
   await page.close();
 });
 
@@ -51,26 +51,26 @@ const probe = async (body: string, script = "0") => {
   const page = await browser.newPage({ viewport: { width: 800, height: 900 } });
   await page.setContent(html(body, CSS));
   await page.evaluate(script);
-  const { probes, skipped } = await probeFocus(page, await loadChecks(page));
+  const { probes, notChecked } = await probeFocus(page, await loadChecks(page));
   await page.close();
-  return { order: probes.map((p) => p.selector), unchanged: probes.filter((p) => !p.changed).map((p) => p.selector), skipped };
+  return { order: probes.map((p) => p.selector), unchanged: probes.filter((p) => !p.changed).map((p) => p.selector), notChecked };
 };
 
 it("starts at the top, also when the page has put focus further down, and when that is before a frame", async () => {
   const found = await probe(`<button id="bad">Nothing</button><button id="t" tabindex="2">First</button><input id="mid" aria-label="Email"><button id="last">Last</button>`, `document.querySelector("#mid").focus()`);
-  expect(found).toEqual({ order: ["#t", "#bad", "#mid", "#last"], unchanged: ["#t", "#bad", "#last"], skipped: null });
+  expect(found).toEqual({ order: ["#t", "#bad", "#mid", "#last"], unchanged: ["#t", "#bad", "#last"], notChecked: [] });
   const framed = await probe(`<button id="bad">Nothing</button><input id="mid" aria-label="Email"><iframe title="ad" srcdoc="<button>1</button><button>2</button>"></iframe>`, `document.querySelector("#mid").focus()`);
-  expect(framed).toEqual({ order: ["#bad", "#mid"], unchanged: ["#bad"], skipped: null });
+  expect(framed).toEqual({ order: ["#bad", "#mid"], unchanged: ["#bad"], notChecked: [] });
 });
 
 it("starts at the top of an open dialog", async () => {
   const found = await probe(`<button id="behind">x</button><dialog id="d"><button id="a">a</button><button id="b">b</button></dialog>`, `document.querySelector("#d").showModal()`);
-  expect(found).toEqual({ order: ["#a", "#b"], unchanged: ["#a", "#b"], skipped: null });
+  expect(found).toEqual({ order: ["#a", "#b"], unchanged: ["#a", "#b"], notChecked: [] });
 });
 
 it("says what it did not reach when a field keeps the Tab key for itself", async () => {
   const found = await probe(`<button id="a">a</button><textarea id="code" aria-label="Code"></textarea><button id="b">b</button><button id="c">c</button>`, `document.querySelector("#code").addEventListener("keydown", (e) => e.key === "Tab" && e.preventDefault())`);
-  expect(found).toEqual({ order: ["#a", "#code"], unchanged: ["#a"], skipped: "Keyboard focus on 2 controls that the Tab key did not reach." });
+  expect(found).toEqual({ order: ["#a", "#code"], unchanged: ["#a"], notChecked: ["Keyboard focus on 2 controls that the Tab key did not reach."] });
 });
 
 it("compares a text field like any other control when it shows no cursor", async () => {
@@ -79,4 +79,77 @@ it("compares a text field like any other control when it shows no cursor", async
      <div id="note" contenteditable="true" style="caret-color:rgba(0,0,0,0)">x</div><input id="ring" aria-label="d" class="ring" style="caret-color:transparent"><input id="normal" aria-label="e"><style>.ring:focus-visible{outline:3px solid #2563eb}</style>`,
   );
   expect(found.unchanged).toEqual(["#clear", "#faint", "#fixed", "#note"]);
+});
+
+// Presses the real key on the same page as it is when nobody has touched it.
+async function untouched(body: string): Promise<string[]> {
+  const page = await browser.newPage({ viewport: { width: 800, height: 900 } });
+  await page.setContent(html(body, CSS));
+  const order: string[] = [];
+  for (let i = 0; i < 30; i++) {
+    await page.keyboard.press("Tab");
+    const id = await page.evaluate(() => (document.activeElement === document.body ? "" : `#${document.activeElement!.id}`));
+    if (!id || order.includes(id)) break;
+    order.push(id);
+  }
+  await page.close();
+  return order;
+}
+
+const LONG = `<button id="a">a</button><button id="t" tabindex="2">t</button><button id="o" tabindex="1">o</button><h2 id="part" style="margin-top:1500px">Part</h2><input id="mid" aria-label="Email"><button id="last">z</button>`;
+it.each([
+  ["nothing", "0"],
+  ["a jump to a part of it", `location.hash = "part"`],
+  ["focus further down", `document.querySelector("#mid").focus()`],
+  ["focus that was set and taken away", `document.querySelector("#mid").focus(); document.activeElement.blur()`],
+  ["focus on something that went away", `const x = document.createElement("button"); document.body.append(x); x.focus(); x.remove()`],
+  ["focus on the first", `document.querySelector("#o").focus()`],
+])("starts where a person starts, after %s", async (_name, script) => {
+  const order = await untouched(LONG);
+  expect(order).toEqual(["#o", "#t", "#a", "#mid", "#last"]);
+  expect(await probe(LONG, script)).toEqual({ order, unchanged: ["#o", "#t", "#a", "#last"], notChecked: [] });
+});
+
+it("leaves nothing of its own behind, also in a dialog, and does not count it", async () => {
+  const page = await browser.newPage();
+  await page.setContent(html(`<button id="x">x</button><dialog id="d"><button id="a">a</button><button id="m">m</button></dialog>`));
+  await page.evaluate(`document.querySelector("#d").showModal(); document.querySelector("#m").focus()`);
+  const before = await page.evaluate(() => document.documentElement.outerHTML);
+  const { probes } = await probeFocus(page, await loadChecks(page));
+  expect(probes.map((p) => p.selector)).toEqual(["#a", "#m"]);
+  expect(await page.evaluate(() => document.documentElement.outerHTML)).toBe(before);
+  await page.close();
+});
+
+const KEEPS_TAB = `document.querySelector("#code").addEventListener("keydown", (e) => e.key === "Tab" && e.preventDefault())`;
+it.each([
+  ["the page put focus on one after it", `<button id="a">a</button><textarea id="code" aria-label="Code"></textarea><input id="mail" aria-label="Email"><button id="last">z</button>`, `${KEEPS_TAB}; document.querySelector("#mail").focus()`],
+  ["one of them cannot be given focus by a script", `<button id="a">a</button><textarea id="code" aria-label="Code"></textarea><button id="mid">m</button><details id="bare"><p>x</p></details>`, `${KEEPS_TAB}; document.querySelector("#mid").focus()`],
+])("counts only the controls it tested when a field keeps the Tab key and %s", async (_name, body, script) => {
+  expect(await probe(body, script)).toEqual({ order: ["#a", "#code"], unchanged: ["#a"], notChecked: ["Keyboard focus on 2 controls that the Tab key did not reach."] });
+});
+
+// A card whose link shows focus with a ring around the card, however far the link is from its edges.
+const words = "<p>Some words about it that take two lines in a card of this width, as they mostly do.</p>";
+const link = `<h3><a class="t" href="/x">Read the story</a></h3>`;
+const box = (style: string, inner: string): string => `<div class="card" style="${style}">${inner}</div>`;
+it.each([
+  ["with its title at the left", box("padding:24px", link + words)],
+  ["with a lot of space", box("padding:48px", link + words)],
+  ["with a picture beside the text", box("padding:24px;width:520px", `<div style="display:flex;gap:16px"><div style="flex:none;width:140px;height:160px;background:#cbd5e1"></div><div>${link}${words}</div></div>`)],
+  ["in the middle of the text", box("padding:32px;text-align:center", words + link + words)],
+  ["with a price", box("padding:40px;text-align:center", `<p style="font-size:40px">12.00</p>${link}${words}`)],
+])("sees the ring around a card %s, and no ring where there is none", async (_name, card) => {
+  const css = (ring: string): string => `<style>.card{position:relative;width:360px;box-sizing:border-box;margin:80px;border:1px solid #ddd}.t{display:inline;padding:0;margin:0;background:none}${ring}</style>`;
+  expect((await probe(card + css(".card:focus-within{box-shadow:0 0 0 2px #4f46e5}"))).unchanged).toEqual([]);
+  expect((await probe(card + css(""))).unchanged).toHaveLength(1);
+});
+
+it("does not take a page that moves by itself for visible focus, and says that it could not check", async () => {
+  const clock = `let n = 0; setInterval(() => (document.querySelector("#clock").textContent = "x".repeat(++n % 40)), 20)`;
+  const body = `<p id="clock" style="margin-top:300px;font-size:30px"></p>`;
+  const buttons = `<button id="ring" class="ring">Ring</button><button id="none">None</button><style>.ring:focus-visible{outline:3px solid #2563eb}</style>`;
+  expect(await probe(buttons + body, clock)).toEqual({ order: ["#ring"], unchanged: [], notChecked: ["Keyboard focus on 1 control, because the page changes by itself."] });
+  // Also when it is right next to it.
+  expect(await probe(`<p id="clock" style="font-size:30px;margin:0"></p><button id="none" style="margin:0">None</button>`, clock)).toEqual({ order: [], unchanged: [], notChecked: ["Keyboard focus on 1 control, because the page changes by itself."] });
 });

@@ -51,7 +51,7 @@ export async function renderAndAnalyze(url: string, projectRoot?: string): Promi
       widths.push({ width, ...(await beside(() => __loupe.overflow())) });
     }
     const { browsers, problems } = resolveTargets(projectRoot);
-    const notChecked = [...audit.notChecked, ...(tokens?.problems ?? []), ...problems, ...refusals(guard.refused), ...(focus.skipped ? [focus.skipped] : [])];
+    const notChecked = [...audit.notChecked, ...(tokens?.problems ?? []), ...problems, ...refusals(guard.refused), ...focus.notChecked];
     const lighthouse = await runLighthouse(url, guard.url).catch((e: unknown) => {
       notChecked.push(`Lighthouse, because it did not run (${e instanceof Error ? e.message : String(e)}).`);
       return null;

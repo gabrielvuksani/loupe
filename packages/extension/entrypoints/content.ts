@@ -1,4 +1,4 @@
-import { addressOf, childrenOf, elementPrompt, isInside, isShown, nothingSeen, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
+import { addressOf, childrenOf, elementPrompt, isInside, isShown, nothingSeen, rememberOpeners, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
 import type { AppliedChange, InPage } from "@loupe/engine/in-page";
 import { simulate } from "./lib/color-vision";
 import { replyWith, type CheckId, type PageState, type Picture, type Preview, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
@@ -49,6 +49,7 @@ export default defineContentScript({
 
     const page = crypto.getRandomValues(new Uint32Array(2)).join("-");
     const overlay = createOverlay(onPopoverAction);
+    const openers = rememberOpeners();
     let inspecting = false;
     let hovered: Element | null = null;
     let picked: Picked | null = null;
@@ -389,10 +390,10 @@ export default defineContentScript({
     }
 
     async function toggleFocusOrder(): Promise<Replies["focus-order"]> {
-      const stops = numbered ? [] : (await checks()).tabStops();
+      const { stops, unsure } = numbered ? { stops: [], unsure: [] } : (await checks()).tabOrder(openers);
       overlay.numbers(stops);
       numbered = !numbered;
-      return { ...state(), frames: stops.some(({ el }) => el.localName === "iframe") };
+      return { ...state(), frames: stops.some(({ el }) => el.localName === "iframe"), unsure };
     }
 
     async function answer(message: ToPage): Promise<unknown> {

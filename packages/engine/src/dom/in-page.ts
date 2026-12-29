@@ -5,8 +5,8 @@ import { systemFindings, systemPageFindings, type DesignSystem } from "../system
 import type { AnimationProbe } from "../motion";
 import type { A11yNode, Audit, ElementPacket, ElementSnapshot, Finding, Severity } from "../types";
 import { captureElement, capturePage, nameWithoutTyped } from "./capture";
-import { activeElement, describe, elementsIn, find, findAll, isClear, isShown, letterColor, OVERLAY_TAG, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Place, type Seen } from "./selector";
-import { tabStops } from "./tab-order";
+import { activeElement, describe, elementsIn, find, findAll, isClear, isShown, letterColor, openModal, OVERLAY_TAG, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Place, type Seen } from "./selector";
+import { tabOrder } from "./tab-order";
 import { copiedBy, typedOnPage, withoutCopies, type Typed } from "./typed";
 
 // WCAG 2.0, 2.1 and 2.2, levels A and AA.
@@ -57,6 +57,7 @@ export type InPage = ReturnType<typeof createInPage>;
 export function createInPage(axe: Axe) {
   // The controls that keyboard focus has been on since these checks were loaded.
   const visited = new WeakSet<Element>();
+  let top: HTMLElement | null = null;
   // axe can only do one thing at a time.
   let last: Promise<unknown> = Promise.resolve();
   const inTurn = <T>(job: () => Promise<T>): Promise<T> => {
@@ -107,7 +108,7 @@ export function createInPage(axe: Axe) {
     apply,
     overflowing,
     pastTheEdge,
-    tabStops,
+    tabOrder,
     overflow: () => ({
       documentWidth: document.documentElement.clientWidth + pastTheEdge(),
       overflow: overflowing()
@@ -116,14 +117,26 @@ export function createInPage(axe: Axe) {
         .slice(0, 10),
     }),
     runningAnimations,
+    // The next press of the Tab key starts at the top of the page, or of the open dialog. Chrome goes on
+    // from where focus was last, or from the part an address points to, also when nothing has focus now.
+    // An element of loupe's own takes that place. The number makes it the very first, and it has to
+    // stay until the key is pressed.
+    focusTheTop: (): void => {
+      top = document.createElement(OVERLAY_TAG);
+      top.tabIndex = 1;
+      top.style.cssText = "all: initial; position: fixed;";
+      (openModal() ?? document.body).prepend(top);
+      top.focus({ preventScroll: true });
+    },
     // The control with keyboard focus, or null when nothing has it.
     focused: () => {
+      top?.remove();
       const el = activeElement();
       if (el) visited.add(el);
       return focusOn(el);
     },
     // How many stops of the Tab key have not had focus yet. A frame cannot be looked into from here.
-    notVisited: (): number => tabStops().filter(({ el }) => el.localName !== "iframe" && !visited.has(el)).length,
+    notVisited: (): number => tabOrder().stops.filter(({ el }) => el.localName !== "iframe" && !visited.has(el)).length,
     blur: () => (activeElement() as HTMLElement | null)?.blur(),
     // `seen` is filled with the elements that were found.
     audit: (system?: DesignSystem, seen?: Seen): Promise<Audit> =>
