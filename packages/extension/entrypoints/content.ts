@@ -395,11 +395,15 @@ export default defineContentScript({
     async function scan(): Promise<Replies["scan"]> {
       overlay.scanning(true);
       try {
-        const check = newCheck();
-        const url = location.href;
-        const audit = await (await checks()).audit(undefined, check.seen);
-        scanned = check;
-        return { audit, url, check: check.id };
+        for (let again = false; ; again = true) {
+          const check = newCheck();
+          const url = location.href;
+          const audit = await (await checks()).audit(undefined, check.seen);
+          // When the app moved on halfway, this is some of both pages. Once more, unless it never stays.
+          if (!isHere(check) && !again) continue;
+          scanned = check;
+          return { audit, url, check: check.id };
+        }
       } finally {
         overlay.scanning(false);
       }

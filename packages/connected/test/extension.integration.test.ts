@@ -698,9 +698,12 @@ describe("results belong to one address", () => {
     await wish(panel).fill("Change the price");
     // The second check of the page starts, and then the app moves on.
     await (await scriptOf(page))(`{ const { audit } = __loupe; void (globalThis.__loupe = { ...__loupe, audit: (...a) => (window.history.pushState({}, "", "/app-b"), audit(...a)) }); }`);
+    // The words of the first scan are still there.
+    await panel.evaluate(() => (document.querySelector("#status")!.textContent = ""));
     await panel.locator("#findings [data-do=preview]").click();
-    await panel.locator("#status", { hasText: /^Checked \d+ elements/ }).waitFor();
-    await panel.locator("#summary h3", { hasText: "This page" }).waitFor();
+    await panel.locator("#status", { hasText: /^Checked \d+ elements/ }).waitFor({ timeout: 8000 });
+    expect(page.url()).toBe(`${site.url}/app-b`);
+    expect(await panel.locator("#summary h3").textContent()).toBe("This page");
     expect(await panel.locator(".card .score").textContent()).not.toMatch(/→/);
     if (await wish(panel).isVisible()) expect(await wish(panel).inputValue()).toBe("");
   });
