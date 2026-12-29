@@ -75,7 +75,15 @@ describe("run", () => {
     await new Promise((r) => setTimeout(r, 300));
     job.stop();
     expect(await job.done).toEqual({ end: "stopped" });
-    expect(() => process.kill(helper, 0)).toThrow();
+    // Well under the 3 seconds after which it would be killed anyway.
+    const alive = (): boolean => {
+      try {
+        return process.kill(helper, 0);
+      } catch {
+        return false;
+      }
+    };
+    await expect.poll(alive, { timeout: 1000 }).toBe(false);
   });
 
   it("names the program when it is not installed", async () => {
