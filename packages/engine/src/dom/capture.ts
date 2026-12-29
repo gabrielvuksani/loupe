@@ -1,6 +1,7 @@
 import { parseColor } from "../contrast";
 import type { ElementSnapshot, PageSnapshot, SourceLocation } from "../types";
-import { describe, elementsIn } from "./selector";
+import { hundredths } from "../system";
+import { describe, elementsIn, ownText } from "./selector";
 
 const IDENTIFYING_ATTRS = ["id", "data-testid", "data-test", "data-cy", "name", "type", "href", "aria-label", "placeholder", "role", "title", "for"];
 const LANDMARKS = new Set(["header", "nav", "main", "footer", "aside", "section", "article", "form", "ul", "ol", "table"]);
@@ -57,17 +58,25 @@ function withoutTypedValues(el: Element): Element {
   return copy;
 }
 
-// What was typed into other fields can end up in a name, when a label wraps the field.
-export function withoutTypedText(name: string, el: Element): string {
-  const labels = (el as HTMLInputElement).labels ?? [];
-  let clean = name;
-  for (const around of [el, ...labels]) {
-    for (const field of around.querySelectorAll(TYPED)) {
-      const typed = (field as HTMLInputElement).value ?? field.textContent;
-      if (typed) clean = clean.replaceAll(typed, "").replace(/\s+/g, " ").trim();
-    }
+// axe reads typed text as part of a name: from the element itself, from a field inside it, or from
+// the labels and other elements that name it. A name that could hold any is built again without.
+export function nameWithoutTyped(name: string, el: Element): string {
+  const root = el.getRootNode() as Document | ShadowRoot;
+  const pointedAt = (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).flatMap((id) => (id && root.getElementById(id)) || []);
+  const labels = Array.from((el as HTMLInputElement).labels ?? []);
+  if (![el, ...pointedAt, ...labels].some(holdsTyped)) return name;
+  const written = (source: Element): string => source.getAttribute("aria-label") ?? withoutTypedValues(source).textContent ?? "";
+  const read = (sources: Element[]): string => sources.map(written).join(" ").replace(/\s+/g, " ").trim();
+  return read(pointedAt) || el.getAttribute("aria-label") || read(labels) || read([el]) || el.getAttribute("title") || el.getAttribute("placeholder") || "";
+}
+
+function holdsTyped(source: Element): boolean {
+  if (source.parentElement?.closest(TYPED)) return true;
+  for (const el of elementsIn(source)) {
+    // The value of a checkbox comes from the page.
+    if (el.matches(TYPED) && !el.matches("[type=checkbox], [type=radio]") && ((el as HTMLInputElement).value ?? el.textContent)) return true;
   }
-  return el.closest('[contenteditable]:not([contenteditable="false"])') && !el.matches(TYPED) ? "" : clean;
+  return false;
 }
 
 // Written into the page by dev tools: data-source="src/Hero.tsx:42", or a Vite inspector plugin.
@@ -102,7 +111,8 @@ function ancestorsOf(el: Element): NonNullable<ElementSnapshot["ancestors"]> {
   return path;
 }
 
-// The fonts, sizes, colors and spacing a page really uses.
+// The fonts, sizes, colors and spacing a visitor sees. Fonts and text colors come from the elements
+// that hold text themselves. Backgrounds and spacing also come from what is around them.
 export function capturePage(): PageSnapshot {
   const fontFamilies = new Set<string>();
   const fontSizesPx = new Set<number>();
@@ -114,18 +124,20 @@ export function capturePage(): PageSnapshot {
     if (!isClear(color)) colorCount.set(color, (colorCount.get(color) ?? 0) + 1);
   };
   for (const el of elementsIn(document.body)) {
-    if (!el.textContent?.trim()) continue;
+    if (!el.textContent?.trim() || !isSeen(el)) continue;
     const cs = getComputedStyle(el);
-    const family = cs.fontFamily.split(",")[0]?.trim().replace(/^["']|["']$/g, "");
-    if (family) fontFamilies.add(family);
-    fontSizesPx.add(Math.round(Number.parseFloat(cs.fontSize)));
-    fontWeights.add(Number(cs.fontWeight));
-    textColors.add(cs.color);
-    count(cs.color);
+    if (ownText(el)) {
+      const family = cs.fontFamily.split(",")[0]?.trim().replace(/^["']|["']$/g, "");
+      if (family) fontFamilies.add(family);
+      fontSizesPx.add(hundredths(Number.parseFloat(cs.fontSize)));
+      fontWeights.add(Number(cs.fontWeight));
+      textColors.add(cs.color);
+      count(cs.color);
+    }
     count(cs.backgroundColor);
     for (const value of [cs.marginTop, cs.paddingTop, cs.columnGap]) {
       const n = Number.parseFloat(value);
-      if (n > 0) spacings.add(Math.round(n));
+      if (n > 0) spacings.add(hundredths(n));
     }
   }
   return {
@@ -136,6 +148,12 @@ export function capturePage(): PageSnapshot {
     spacings: [...spacings],
     colorUsage: [...colorCount].map(([color, n]) => ({ color, count: n })),
   };
+}
+
+// Text for screen readers only is often squeezed into one pixel.
+function isSeen(el: Element): boolean {
+  const { width, height } = el.getBoundingClientRect();
+  return width > 1 && height > 1 && el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true });
 }
 
 function isClear(color: string): boolean {

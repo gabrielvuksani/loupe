@@ -3,7 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
-const TIME_LIMIT_MS = 10 * 60_000;
+const TIME_LIMIT_MS = 30 * 60_000;
 
 // How each agent is started: no terminal, and allowed to edit files in the folder.
 const AGENTS = {
@@ -42,6 +42,8 @@ export type Ending = { end: "finished" } | { end: "stopped" } | { end: "failed";
 export interface Run {
   done: Promise<Ending>;
   stop(): void;
+  // At once, with no time to finish.
+  kill(): void;
 }
 
 export function run({ cmd, args }: Command, folder: string, onOutput: (chunk: string) => void): Run {
@@ -86,7 +88,7 @@ export function run({ cmd, args }: Command, folder: string, onOutput: (chunk: st
     });
   });
   void done.then(() => clearTimeout(timer));
-  return { done, stop: () => end({ end: "stopped" }) };
+  return { done, stop: () => end({ end: "stopped" }), kill: () => kill("SIGKILL") };
 }
 
 // A daemon started from a desktop app or npx often lacks the folders where agents are installed.

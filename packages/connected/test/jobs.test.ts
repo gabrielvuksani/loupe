@@ -68,6 +68,17 @@ describe("one job per project folder", () => {
     expect((await ended())[0]).toMatchObject({ end: "stopped" });
   });
 
+  it("reports an agent that cannot be started, frees the folder, and lets the others go on", async () => {
+    const { jobs, ended } = setup("sleep 1");
+    const [a, b] = [temp(), temp()];
+    jobs.start("Claude Code", a, "x");
+    jobs.start("Codex", b, "a null character: \0");
+    expect((await ended())[0]).toMatchObject({ folder: b, end: "failed", message: expect.stringMatching(/codex could not be started/) });
+    expect(jobs.running()).toEqual([{ agent: "Claude Code", folder: a }]);
+    expect(jobs.start("Codex", b, "fine")).toBeNull();
+    await ended(3);
+  });
+
   it("says finished, with the files that changed while it ran", async () => {
     const { jobs, ended } = setup('echo new > "made by agent.css"');
     const dir = temp();

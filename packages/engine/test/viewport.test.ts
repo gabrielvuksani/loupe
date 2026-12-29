@@ -68,4 +68,17 @@ describe("profileDelta", () => {
     expect(d.in).toEqual(["desktop-dark", "phone-dark"]);
     expect(d.notIn).toEqual(["desktop-light"]);
   });
+
+  const button = (over: Partial<Finding>): Finding => ({ ...targetSize("#b"), ...over });
+  it.each([
+    ["a note on a desktop and a failure on a phone", button({ category: "note", message: "This control is 32 x 32px." }), button({ message: "This control is 16 x 18px and too close to others." })],
+    ["two fixes for one element", { ...contrast("p"), fix: { changes: [{ property: "color", from: "#777", to: "#767676" }], rationale: "" } }, { ...contrast("p"), fix: { changes: [{ property: "color", from: "#777", to: "#9b9b9b" }], rationale: "" } }],
+    ["two measurements", { ...contrast("p"), message: "2.84:1" }, { ...contrast("p"), message: "2.53:1" }],
+  ])("keeps %s apart, in either order", (_name, one, other) => {
+    for (const [first, second] of [[one, other], [other, one]] as const) {
+      const delta = profileDelta([{ profile: "a", findings: [first] }, { profile: "b", findings: [second] }]);
+      expect(delta.common).toEqual([]);
+      expect(delta.divergent).toEqual([{ ...first, in: ["a"], notIn: ["b"] }, { ...second, in: ["b"], notIn: ["a"] }]);
+    }
+  });
 });

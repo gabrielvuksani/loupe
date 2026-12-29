@@ -11,12 +11,33 @@ function project(tokens?: string): string {
 }
 
 describe("loadDesignSystem", () => {
-  it("reads every list in loupe.tokens.json and skips values of the wrong kind", () => {
-    const tokens = '{"fontSizes":[16,"x",24],"colors":["#2563eb",3],"spacing":[8],"fontFamilies":["Inter"]}';
-    expect(loadDesignSystem(project(tokens))).toEqual({ fontSizes: [16, 24], colors: ["#2563eb"], spacing: [8], fontFamilies: ["Inter"] });
+  it("reads every list in loupe.tokens.json", () => {
+    const tokens = '{"$schema":"x","fontSizes":[16,24.5],"colors":["#2563eb"],"spacing":[8],"fontFamilies":["Inter"]}';
+    expect(loadDesignSystem(project(tokens))).toEqual({ system: { fontSizes: [16, 24.5], colors: ["#2563eb"], spacing: [8], fontFamilies: ["Inter"] }, problems: [] });
   });
 
-  it("is null when the file is missing, broken or empty", () => {
-    for (const tokens of [undefined, "not json", "[]", "null", '{"colors":[]}']) expect(loadDesignSystem(project(tokens))).toBeNull();
+  it("has nothing to say when there is no file", () => {
+    expect(loadDesignSystem(project())).toEqual({ system: {}, problems: [] });
+  });
+
+  it.each([
+    ['{ "fontSizes": [12, 14,], }', /not valid JSON/],
+    ["[]", /has none that loupe can use.*fontSizes, spacing, colors, fontFamilies/],
+    ["null", /has none that loupe can use/],
+    ['{"colors":[]}', /has none that loupe can use/],
+    ['{"fontSizes":["12px","14px"]}', /"fontSizes".*list of numbers, in px, like \[12, 14, 16\]/],
+    ['{"fontSizes":14}', /"fontSizes".*list of numbers/],
+    ['{"colours":["#fff"]}', /"colours".*loupe reads fontSizes/],
+  ])("names a file it cannot use, and why: %s", (tokens, reason) => {
+    const { system, problems } = loadDesignSystem(project(tokens));
+    expect(system).toEqual({});
+    expect(problems).toEqual([expect.stringMatching(/loupe\.tokens\.json/)]);
+    expect(problems[0]).toMatch(reason);
+  });
+
+  it("keeps the usable part of a list and names the rest", () => {
+    const { system, problems } = loadDesignSystem(project('{"fontSizes":[16,"x",24]}'));
+    expect(system).toEqual({ fontSizes: [16, 24] });
+    expect(problems).toEqual([expect.stringMatching(/Some of "fontSizes"/)]);
   });
 });

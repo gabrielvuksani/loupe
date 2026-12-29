@@ -2,7 +2,7 @@ export { analyzeElement, contrastFailure, elementNotes, targetFailure } from "./
 export { analyzePage } from "./page";
 export { apcaContrast, contrastRatio, nearestPassingColor } from "./contrast";
 export { scoreFindings } from "./score";
-export { elementPrompt, packetToMarkdown, pagePrompt, selectionText } from "./packet";
+export { elementPrompt, MAX_PROMPT_BYTES, packetToMarkdown, pagePrompt, selectionText } from "./packet";
 export { responsiveFindings } from "./responsive";
 export { colorVisionFindings, simulateCvd, svgColorMatrix, CVD_MATRICES } from "./vision";
 export { systemFindings, systemPageFindings, tokensFromCss, mergeDesignSystems } from "./system";
@@ -10,9 +10,10 @@ export { focusFindings } from "./focus";
 export { profileDelta } from "./viewport";
 export { reducedMotionFindings } from "./motion";
 export { EXTENSION_ID, EXTENSION_KEY } from "./identity";
-export { OVERLAY_TAG } from "./dom/selector";
+export { OVERLAY_TAG, VISION_FILTER_ID } from "./dom/selector";
 export type {
   Audit,
+  ComputedFix,
   ElementPacket,
   ElementSnapshot,
   Finding,

@@ -40,6 +40,10 @@ describe("targetFailure: a target under 24px", () => {
     expect(changes(18, 40)).toEqual(["min-width: 24px"]);
   });
 
+  it("offers no size for a control the page scales, because it would not end up that size", () => {
+    expect(targetFailure({ width: 12, height: 14, inline: false, scaled: true }).fix).toBeUndefined();
+  });
+
   it("makes an inline link a box first, because inline elements ignore a minimum size", () => {
     expect(changes(90, 18, true)).toEqual(["display: inline-block", "min-height: 24px"]);
   });

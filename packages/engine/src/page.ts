@@ -39,7 +39,7 @@ export function analyzePage(snapshot: PageSnapshot): Finding[] {
   }
 
   // type-scale: neighboring sizes this close read as the same size.
-  const sizes = distinct(snapshot.fontSizesPx).sort((a, b) => a - b);
+  const sizes = distinct(snapshot.fontSizesPx.map(Math.round)).sort((a, b) => a - b);
   for (let i = 1; i < sizes.length; i++) {
     const lo = sizes[i - 1]!;
     const hi = sizes[i]!;
@@ -49,7 +49,7 @@ export function analyzePage(snapshot: PageSnapshot): Finding[] {
   }
 
   // spacing-scale: arbitrary spacing values signal no underlying grid.
-  const spacings = distinct(snapshot.spacings);
+  const spacings = distinct(snapshot.spacings.map(Math.round));
   if (spacings.length >= MIN_SPACING_SAMPLES) {
     const offGrid = spacings.filter((s) => s % SPACING_GRID !== 0).length;
     if (offGrid / spacings.length > 0.5) {

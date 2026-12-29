@@ -1,16 +1,19 @@
-import { at, contrastFailure, elementNotes, targetFailure } from "../analyze";
+import { at, contrastFailure, EASY_TARGET_PX, elementNotes, MIN_TARGET_PX, targetFailure } from "../analyze";
 import { analyzePage } from "../page";
 import { scoreFindings } from "../score";
 import { systemFindings, systemPageFindings, type DesignSystem } from "../system";
 import type { AnimationProbe } from "../motion";
 import type { A11yNode, Audit, ElementPacket, ElementSnapshot, Finding, Severity } from "../types";
-import { captureElement, capturePage, withoutTypedText } from "./capture";
-import { describe, elementsIn, find, findAll, OVERLAY_TAG, type Place } from "./selector";
+import { captureElement, capturePage, nameWithoutTyped } from "./capture";
+import { describe, elementsIn, find, findAll, isShown, OVERLAY_TAG, ownText, parentOf, VISION_FILTER_ID, type Place } from "./selector";
+import { tabStops } from "./tab-order";
 
 // WCAG 2.0, 2.1 and 2.2, levels A and AA.
 const WCAG_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 const SEVERITY: Record<string, Severity> = { critical: "high", serious: "high", moderate: "medium", minor: "low" };
 const CONTROLS = "a[href], button, input:not([type=hidden]), select, textarea, summary";
+
+const TEXT_INPUTS = new Set(["text", "search", "url", "tel", "password", "email", "number"]);
 
 // The parts of axe-core used here. Its own types leave out `commons`.
 export interface Axe {
@@ -44,6 +47,15 @@ export interface AppliedChange extends Change {
   result: "applied" | "no effect" | "not found" | "matches several";
 }
 
+// The elements one check found, by selector. The page can change later, and then the same selector
+// can match another element. These are the ones the check really looked at.
+export type Seen = Map<string, WeakRef<Element>>;
+export function seenElement(seen: Seen, selector: string): Element | null {
+  const el = seen.get(selector)?.deref();
+  return el?.isConnected ? el : null;
+}
+type Locator = (el: Element) => Place;
+
 // What loupe can do inside a page. The panel and the daemon load the same built file, so
 // they see the same elements, find the same problems and give the same score.
 export type InPage = ReturnType<typeof createInPage>;
@@ -58,8 +70,13 @@ export function createInPage(axe: Axe) {
   };
 
   // A page, or one element and everything in it.
-  async function check(scope: Element, system?: DesignSystem): Promise<Audit & { a11y?: A11yNode }> {
-    const looked = lookThrough(axe, scope, system);
+  async function check(scope: Element, system: DesignSystem | undefined, seen: Seen | undefined): Promise<Audit & { a11y?: A11yNode }> {
+    const locate: Locator = (el) => {
+      const place = describe(el);
+      seen?.set(place.selector, new WeakRef(el));
+      return place;
+    };
+    const looked = lookThrough(axe, scope, locate, system);
     const page = scope === document.documentElement ? capturePage() : null;
     const notes = page ? [...analyzePage(page), ...(system ? systemPageFindings(page, system) : [])] : [];
     const notChecked: string[] = [];
@@ -70,7 +87,7 @@ export function createInPage(axe: Axe) {
         { include: [scope], exclude: Array.from(document.querySelectorAll(OVERLAY_TAG)) },
         { runOnly: { type: "tag", values: WCAG_AA }, resultTypes: ["violations", "incomplete"], elementRef: true, iframes: false, preload: false },
       );
-      failures = results.violations.flatMap(toFindings);
+      failures = results.violations.flatMap((r) => toFindings(r, locate));
       notChecked.push(...undecided(results.incomplete));
     } catch (e) {
       ran = false;
@@ -90,31 +107,33 @@ export function createInPage(axe: Axe) {
     find,
     apply,
     overflowing,
+    tabStops,
     overflow: () => ({
-      documentWidth: document.documentElement.scrollWidth,
+      documentWidth: document.documentElement.clientWidth + pastTheEdge(),
       overflow: overflowing()
-        .map((el) => ({ ...describe(el), overflowBy: el.getBoundingClientRect().right - document.documentElement.clientWidth }))
+        .map((el) => ({ ...describe(el), overflowBy: overflowOf(el) }))
         .sort((a, b) => b.overflowBy - a.overflowBy)
         .slice(0, 10),
     }),
     runningAnimations,
     focused,
     blur: () => (activeElement() as HTMLElement | null)?.blur(),
-    audit: (system?: DesignSystem): Promise<Audit> =>
+    // `seen` is filled with the elements that were found.
+    audit: (system?: DesignSystem, seen?: Seen): Promise<Audit> =>
       inTurn(async () => {
-        const { a11y: _ofThePage, ...audit } = await check(document.documentElement, system);
+        const { a11y: _ofThePage, ...audit } = await check(document.documentElement, system, seen);
         return audit;
       }),
-    inspect: (el: Element): Promise<ElementPacket> =>
+    inspect: (el: Element, seen?: Seen): Promise<ElementPacket> =>
       inTurn(async () => {
         const snapshot = captureElement(el);
-        return { ...snapshot, ...(await check(el)) };
+        return { ...snapshot, ...(await check(el, undefined, seen)) };
       }),
   };
 }
 
 // loupe's own look at every visible element, with axe's help for names, roles and visibility.
-function lookThrough(axe: Axe, scope: Element, system?: DesignSystem): { notes: Finding[]; checked: number; a11y?: A11yNode } {
+function lookThrough(axe: Axe, scope: Element, locate: Locator, system?: DesignSystem): { notes: Finding[]; checked: number; a11y?: A11yNode } {
   const notes: Finding[] = [];
   const offSystem = new Map<string, { finding: Finding; places: number }>();
   let checked = 0;
@@ -126,7 +145,7 @@ function lookThrough(axe: Axe, scope: Element, system?: DesignSystem): { notes: 
       const facts = factsFor(axe, el);
       const problems = facts ? elementNotes(facts) : [];
       if (problems.length) {
-        const place = describe(el);
+        const place = locate(el);
         notes.push(...problems.map((p) => at(place, p)));
       }
       if (system && ownText(el)) {
@@ -134,7 +153,7 @@ function lookThrough(axe: Axe, scope: Element, system?: DesignSystem): { notes: 
         for (const f of systemFindings({ selector: "", tag: el.localName, styles: { color: cs.color, fontSize: cs.fontSize } }, system)) {
           const seen = offSystem.get(f.message);
           if (seen) seen.places++;
-          else offSystem.set(f.message, { finding: { ...f, ...describe(el) }, places: 1 });
+          else offSystem.set(f.message, { finding: { ...f, ...locate(el) }, places: 1 });
         }
       }
     }
@@ -142,7 +161,7 @@ function lookThrough(axe: Axe, scope: Element, system?: DesignSystem): { notes: 
       notes.push(places === 1 ? finding : { ...finding, message: `${finding.message} Used in ${places} places.` });
     }
     const role = axe.commons.aria.getRole(scope);
-    const name = role ? withoutTypedText(axe.commons.text.accessibleText(scope), scope).slice(0, 120) : "";
+    const name = role ? nameWithoutTyped(axe.commons.text.accessibleText(scope), scope).slice(0, 120) : "";
     return { notes, checked, ...(role ? { a11y: { role, name } } : {}) };
   } finally {
     axe.teardown();
@@ -166,15 +185,15 @@ function factsFor(axe: Axe, el: Element): ElementSnapshot | null {
     ownTextLength,
     ...(role ? { a11y: { role, name: role === "link" ? axe.commons.text.accessibleText(el) : "" } } : {}),
     ...(tabindex > 0 ? { tabIndex: tabindex } : {}),
-    ...(control ? { inline: axe.commons.dom.isInTextBlock(el, { noLengthCompare: true, includeInlineBlock: true }), browserSized: isBrowserSized(el) } : {}),
+    ...(control ? { inline: axe.commons.dom.isInTextBlock(el, { noLengthCompare: true, includeInlineBlock: true }), browserSized: isBrowserSized(el, EASY_TARGET_PX) } : {}),
   };
 }
 
-function toFindings(result: AxeResult): Finding[] {
+function toFindings(result: AxeResult, locate: Locator): Finding[] {
   return result.nodes.flatMap((node): Finding[] => {
     const el = node.element;
     if (!el) return [];
-    const place: Place = describe(el);
+    const place = locate(el);
     const checks = [...node.none, ...node.all, ...node.any];
     if (result.id === "color-contrast") {
       const seen = checks.find((c) => c.id === "color-contrast")?.data;
@@ -194,9 +213,9 @@ function toFindings(result: AxeResult): Finding[] {
       ];
     }
     if (result.id === "target-size") {
-      if (isBrowserSized(el)) return [];
+      if (isBrowserSized(el, MIN_TARGET_PX)) return [];
       const { width, height } = el.getBoundingClientRect();
-      return [at(place, targetFailure({ width, height, inline: getComputedStyle(el).display === "inline" }))];
+      return [at(place, targetFailure({ width, height, inline: getComputedStyle(el).display === "inline", scaled: isScaled(el) }))];
     }
     return [
       at(place, {
@@ -226,53 +245,92 @@ function undecided(results: AxeResult[]): string[] {
 
 // True when the text's color property alone sets what is seen.
 function textColorDecides(el: Element): boolean {
-  const cs = getComputedStyle(el);
-  if (cs.webkitTextFillColor !== cs.color) return false;
-  for (let n: Element | null = el; n; n = n.parentElement ?? ((n.getRootNode() as ShadowRoot).host ?? null)) {
+  for (let n: Element | null = el; n; n = parentOf(n)) {
     const { opacity, filter, mixBlendMode } = getComputedStyle(n);
-    if (opacity !== "1" || filter !== "none" || mixBlendMode !== "normal") return false;
+    if (opacity !== "1" || (filter !== "none" && !filter.includes(VISION_FILTER_ID)) || mixBlendMode !== "normal") return false;
   }
-  return true;
+  return fillFollowsColor(el);
 }
 
-// WCAG 2.5.8 leaves out controls whose size the page did not touch. Draw the same control with no
-// page styles and compare. The shadow root keeps the page's styles out.
-function isBrowserSized(el: Element): boolean {
+// A page can paint text with -webkit-text-fill-color, even in the same color. An animation that is
+// taken back at once shows whether the fill goes along with a new color. The page is not changed.
+function fillFollowsColor(el: Element): boolean {
+  const test = el.animate({ color: ["rgb(1, 2, 3)", "rgb(1, 2, 3)"] }, { duration: 1000, fill: "both" });
+  test.pause();
+  const { color, webkitTextFillColor } = getComputedStyle(el);
+  test.cancel();
+  return color === webkitTextFillColor;
+}
+
+// True when the page draws the element larger or smaller than its own styles say.
+function isScaled(el: Element): boolean {
+  const { width, height } = el.getBoundingClientRect();
+  return !(el instanceof HTMLElement) || Math.abs(width - el.offsetWidth) > 1 || Math.abs(height - el.offsetHeight) > 1;
+}
+
+// The styles that set how wide and how tall a control is.
+const ANY_SIZE = ["appearance", "box-sizing", "font-size", "font-family", "font-weight"];
+const WIDTH = ["width", "min-width", "max-width", "padding-left", "padding-right", "border-left-width", "border-right-width", "letter-spacing"];
+const HEIGHT = ["height", "min-height", "max-height", "padding-top", "padding-bottom", "border-top-width", "border-bottom-width", "line-height"];
+
+// WCAG 2.5.8 leaves out controls whose size the page did not touch. Only the sides under `limit`
+// matter. Each must be what the browser makes of the same control with the same content, and the
+// page must have left the styles behind it alone.
+function isBrowserSized(el: Element, limit: number): boolean {
   if (!el.matches("button, input, select, textarea")) return false;
+  const { width, height } = el.getBoundingClientRect();
+  const narrow = width < limit;
+  const low = height < limit;
+  if (!narrow && !low) return false;
   const host = document.createElement(OVERLAY_TAG);
   host.style.cssText = "all: initial; position: fixed; left: 0; top: 0; visibility: hidden;";
+  const plain = plainCopy(el);
+  // The shadow root keeps the page's styles out.
+  host.attachShadow({ mode: "closed" }).append(plain);
+  document.documentElement.append(host);
+  try {
+    const usual = plain.getBoundingClientRect();
+    if ((narrow && Math.abs(width - usual.width) > 1) || (low && Math.abs(height - usual.height) > 1)) return false;
+    const [mine, theirs] = [el.computedStyleMap(), plain.computedStyleMap()];
+    return [...ANY_SIZE, ...(narrow ? WIDTH : []), ...(low ? HEIGHT : [])].every((name) => String(mine.get(name)) === String(theirs.get(name)));
+  } finally {
+    host.remove();
+  }
+}
+
+// The same control with the same content and none of the page's styles. Pictures become boxes of the
+// same size, so nothing is loaded and no code of the page runs.
+function plainCopy(el: Element): HTMLElement {
   const plain = document.createElement(el.localName);
   for (const name of ["type", "size", "multiple", "rows", "cols", "value"]) {
     const value = el.getAttribute(name);
     if (value !== null) plain.setAttribute(name, value);
   }
-  if (el.localName === "button") plain.textContent = el.textContent;
-  host.attachShadow({ mode: "closed" }).append(plain);
-  document.documentElement.append(host);
-  const usual = plain.getBoundingClientRect();
-  host.remove();
-  const actual = el.getBoundingClientRect();
-  const same = (a: number, b: number): boolean => Math.abs(a - b) <= 1;
-  // Only the sides that are small matter. A select is as wide as its longest option.
-  return (actual.width >= 44 || same(actual.width, usual.width)) && (actual.height >= 44 || same(actual.height, usual.height));
+  if (el instanceof HTMLSelectElement) plain.append(...Array.from(el.options, (o) => new Option(o.label)));
+  if (el.localName === "button") plain.append(...contentOf(el));
+  return plain;
 }
 
-function ownText(el: Element): string {
-  let text = "";
-  for (const node of el.childNodes) if (node.nodeType === Node.TEXT_NODE) text += node.nodeValue;
-  return text.trim();
-}
-
-function isShown(el: Element): boolean {
-  if (!el.checkVisibility({ checkVisibilityCSS: true })) return false;
-  const { width, height } = el.getBoundingClientRect();
-  return width > 0 && height > 0;
+function contentOf(el: Element): Node[] {
+  return Array.from(el.childNodes).flatMap((node): Node[] => {
+    if (node.nodeType === Node.TEXT_NODE) return [document.createTextNode(node.nodeValue ?? "")];
+    if (!(node instanceof Element) || !isShown(node)) return [];
+    const copy = document.createElement("span");
+    const { width, height } = node.getBoundingClientRect();
+    if (node.matches("svg, img, canvas, video, picture")) copy.style.cssText = `display: inline-block; width: ${width}px; height: ${height}px`;
+    else {
+      copy.style.display = getComputedStyle(node).display;
+      copy.append(...contentOf(node));
+    }
+    return [copy];
+  });
 }
 
 // Try changes on the live page. Each one says what happened, so nothing fails quietly.
-function apply(changes: readonly Change[]): AppliedChange[] {
+// With `seen`, they go to the elements that check found, wherever those are now.
+function apply(changes: readonly Change[], seen?: Seen): AppliedChange[] {
   return changes.map((change) => {
-    const found = findAll(change.selector);
+    const found = seen ? [seenElement(seen, change.selector)].filter((el) => el !== null) : findAll(change.selector);
     if (found.length !== 1) return { ...change, result: found.length ? "matches several" : "not found" };
     const el = found[0] as HTMLElement;
     const look = (): string => {
@@ -291,11 +349,24 @@ function apply(changes: readonly Change[]): AppliedChange[] {
   });
 }
 
+// How far the page scrolls sideways, in pixels. 0 when it does not, or when it cuts off what sticks
+// out. The browser takes that setting from <html>, or from <body> when <html> has none.
+function pastTheEdge(): number {
+  const root = document.documentElement;
+  const [html, body] = [root, document.body].map((el) => getComputedStyle(el).overflowX);
+  const past = root.scrollWidth - root.clientWidth;
+  return past <= 1 || /hidden|clip/.test(html === "visible" ? body! : html!) ? 0 : past;
+}
+
 // Elements that make the page scroll sideways. None when it does not.
 function overflowing(): Element[] {
-  const width = document.documentElement.clientWidth;
-  if (document.documentElement.scrollWidth <= width + 1) return [];
-  return Array.from(elementsIn(document.body)).filter((el) => isShown(el) && el.getBoundingClientRect().right > width + 1);
+  if (!pastTheEdge()) return [];
+  return Array.from(elementsIn(document.body)).filter((el) => isShown(el) && overflowOf(el) > 1);
+}
+
+// Measured from where the page starts, because it may be scrolled sideways now.
+function overflowOf(el: Element): number {
+  return el.getBoundingClientRect().right + window.scrollX - document.documentElement.clientWidth;
 }
 
 // Animations that are playing now and never end.
@@ -320,6 +391,6 @@ function focused(): (Place & { box: { x: number; y: number; width: number; heigh
   const el = activeElement();
   if (!el || el === document.body || el === document.documentElement) return null;
   const { x, y, width, height } = el.getBoundingClientRect();
-  const typing = el.matches("textarea, [contenteditable]:not([contenteditable=false])") || (el as HTMLInputElement).selectionStart != null;
+  const typing = el.matches("textarea, [contenteditable]:not([contenteditable=false])") || (el instanceof HTMLInputElement && TEXT_INPUTS.has(el.type));
   return { ...describe(el), box: { x, y, width, height }, typing };
 }

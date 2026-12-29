@@ -20,6 +20,7 @@ export async function runLighthouse(url: string, proxy: string): Promise<Lightho
   if (!existsSync(chromePath)) throw new Error(launchProblem("Executable doesn't exist"));
   const chrome = await launch({
     chromePath,
+    handleSIGINT: false, // bin.ts decides what ends, and when
     chromeFlags: [
       "--headless=new",
       "--disable-gpu",
@@ -28,6 +29,8 @@ export async function runLighthouse(url: string, proxy: string): Promise<Lightho
       ...(process.env["LOUPE_NO_SANDBOX"] ? ["--no-sandbox"] : []),
     ],
   });
+  const kill = (): void => chrome.kill();
+  process.once("exit", kill);
   try {
     const result = await lighthouse(url, { port: chrome.port, output: "json", onlyCategories: [...CATEGORIES], logLevel: "silent" });
     if (result?.lhr.runtimeError) throw new Error(result.lhr.runtimeError.message);
@@ -37,6 +40,7 @@ export async function runLighthouse(url: string, proxy: string): Promise<Lightho
     };
     return Object.fromEntries(CATEGORIES.map((id) => [id, score(id)])) as unknown as LighthouseScores;
   } finally {
-    chrome.kill();
+    process.off("exit", kill);
+    kill();
   }
 }

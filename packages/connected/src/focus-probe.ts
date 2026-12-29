@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import type { FocusProbe } from "@loupe/engine";
+import type { Beside } from "./browser";
 import { visualDelta } from "./visual-delta";
 
 const MAX_CONTROLS = 20;
@@ -8,14 +9,14 @@ const MIN_PIXELS = 10;
 
 // Press Tab through the page like a keyboard user. At each stop, compare a picture with focus to
 // one without. Any visible change counts, whichever style or element makes it.
-export async function probeFocus(page: Page): Promise<{ probes: FocusProbe[]; limited: boolean }> {
+export async function probeFocus(page: Page, beside: Beside): Promise<{ probes: FocusProbe[]; limited: boolean }> {
   const probes: FocusProbe[] = [];
   const seen = new Set<string>();
   const { width, height } = page.viewportSize()!;
   // Frames can hold focus for a few presses, so allow more presses than controls.
   for (let presses = 0; presses < MAX_CONTROLS * 3; presses++) {
     await page.keyboard.press("Tab");
-    const at = await page.evaluate(() => __loupe.focused());
+    const at = await beside(() => __loupe.focused());
     if (!at) break;
     if (at.label.startsWith("iframe")) continue;
     if (seen.has(at.selector)) break;
@@ -32,7 +33,7 @@ export async function probeFocus(page: Page): Promise<{ probes: FocusProbe[]; li
       const clip = right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : { x: 0, y: 0, width, height };
       const picture = (): Promise<Buffer> => page.screenshot({ clip, animations: "disabled" });
       const withFocus = await picture();
-      await page.evaluate(() => __loupe.blur());
+      await beside(() => __loupe.blur());
       changed = visualDelta(await picture(), withFocus).changedPixels >= MIN_PIXELS;
     }
     probes.push({ selector: at.selector, label: at.label, changed });

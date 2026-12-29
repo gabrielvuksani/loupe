@@ -33,18 +33,29 @@ export function createJobs(tell: (event: JobEvent) => void) {
     const job: Job = { agent, folder, stopped: false };
     jobs.set(folder, job);
     tell({ agent, folder, phase: "started" });
-    job.over = (async () => {
-      const before = await snapshotFolder(folder);
-      let ending: Ending = { end: "stopped" };
-      if (!job.stopped) {
-        job.run = run(agentCommand(agent, prompt), folder, limited((chunk) => tell({ agent, folder, phase: "output", chunk })));
-        ending = await job.run.done;
-      }
-      const files = await changedFiles(folder, before);
-      jobs.delete(folder);
-      tell({ agent, folder, phase: "ended", ...ending, files });
-    })();
+    job.over = work(job, prompt)
+      .catch((e: unknown) => ({ end: "failed" as const, message: `loupe had a problem of its own: ${e instanceof Error ? e.message : String(e)}`, files: null }))
+      .then((ending) => {
+        jobs.delete(folder);
+        tell({ agent, folder, phase: "ended", ...ending });
+      });
     return null;
+  }
+
+  async function work(job: Job, prompt: string): Promise<Ending & { files: string[] | null }> {
+    const { agent, folder } = job;
+    const before = await snapshotFolder(folder);
+    let ending: Ending = { end: "stopped" };
+    if (!job.stopped) {
+      const command = agentCommand(agent, prompt);
+      try {
+        job.run = run(command, folder, limited((chunk) => tell({ agent, folder, phase: "output", chunk })));
+      } catch (e) {
+        return { end: "failed", message: `${command.cmd} could not be started: ${e instanceof Error ? e.message : String(e)}`, files: [] };
+      }
+      ending = await job.run.done;
+    }
+    return { ...ending, files: await changedFiles(folder, before) };
   }
 
   function stop(folder: string): Promise<void> {
@@ -59,6 +70,8 @@ export function createJobs(tell: (event: JobEvent) => void) {
     start,
     stop,
     stopAll: async (): Promise<void> => void (await Promise.all([...jobs.keys()].map(stop))),
+    // For when loupe itself is ending and cannot wait.
+    killAll: (): void => [...jobs.values()].forEach((job) => job.run?.kill()),
     running: (): RunningJob[] => [...jobs.values()].map(({ agent, folder }) => ({ agent, folder })),
   };
 }

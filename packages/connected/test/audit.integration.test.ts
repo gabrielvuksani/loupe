@@ -96,6 +96,22 @@ describe("contrast", () => {
     expect(rules(await audit(`<button disabled style="color:#ccc;background:#fff;padding:16px">Off</button> <label>Agree <input type="checkbox"></label>`))).toEqual([]);
   });
 
+  it("offers no color when the text is painted with a fill of its own, even in the same color", async () => {
+    const a = await audit(`<p id="own" style="color:#bbb;-webkit-text-fill-color:#bbb">Own fill</p><p id="plain" style="color:#bbb">Plain</p>`);
+    expect(failures(a).map((f) => [f.selector, f.fix !== undefined])).toEqual([["#own", false], ["#plain", true]]);
+    expect(await page.$eval("#plain", (el) => [getComputedStyle(el).color, el.getAttribute("style"), document.getAnimations().length])).toEqual(["rgb(187, 187, 187)", "color:#bbb", 0]);
+  });
+
+  it("looks past loupe's own color blindness preview", async () => {
+    await load(`<p style="color:#bbb">Pale</p>`);
+    const fix = await page.evaluate(async () => {
+      document.documentElement.style.filter = "url(#loupe-color-vision)";
+      return (await __loupe.audit()).findings[0]!.fix;
+    });
+    await page.evaluate(() => (document.documentElement.style.filter = ""));
+    expect(fix).toBeTruthy();
+  });
+
   it("counts a low-contrast element once", async () => {
     const a = await audit(`<p style="color:#bbb">Pale</p>`);
     expect(a.findings).toHaveLength(1);
@@ -107,6 +123,54 @@ describe("targets", () => {
   it("leaves a labelled checkbox at the browser's own size alone", async () => {
     const a = await audit(`<label><input type="checkbox"> One</label><label><input type="checkbox"> Two</label><button>Go</button><button>x</button>`);
     expect(a.findings).toEqual([]);
+  });
+
+  const icon = `<button><svg width="10" height="10"></svg></button>`;
+  const select = "<select><option>1<option>2</select>";
+  it("leaves selects and icon buttons at the browser's own size alone, also in a flex row or as wide as the page", async () => {
+    const a = await audit(`${select}<br>${select}<br>${select}<br>${icon}<br>${icon}<br>${icon}<div style="display:flex">${icon}${icon}</div><select style="width:100%"><option>1</select>`);
+    expect(a.findings.filter((f) => f.ruleId === "target-size")).toEqual([]);
+  });
+
+  it.each([
+    ["buttons made 21px high", "display:block;height:21px;width:60px;padding:0;border:0;background:#111;color:#fff;font-size:12px;margin:0", "<button>Go</button>"],
+    ["buttons made 20px high", "display:block;height:20px;width:60px;padding:0;border:0;background:#111;color:#fff;font-size:12px;margin:0", "<button>Go</button>"],
+    ["checkboxes drawn by the page at the usual 13px", "appearance:none;width:13px;height:13px;border:1px solid #000;margin:0", `<input type="checkbox" aria-label="Yes">`],
+    ["shrunken selects", "height:16px;font-size:9px;margin:0;display:block", `<select aria-label="Pick"><option>1</select>`],
+  ])("does not leave out %s", async (_name, style, control) => {
+    const a = await audit(control.repeat(3).replace(/<(button|input|select)/g, `<$1 class="c"`), `main{line-height:0;font-size:0} .c{${style}}`);
+    expect(rules(a)).toContain("target-size");
+  });
+
+  it("draws nothing to look at controls that are large enough", async () => {
+    await load("<button style='width:100px;height:50px'>Go</button>".repeat(20));
+    const drawn = await page.evaluate(async () => {
+      let n = 0;
+      const watch = new MutationObserver((m) => (n += m.length));
+      watch.observe(document.documentElement, { childList: true, subtree: true });
+      await __loupe.audit();
+      await new Promise((r) => setTimeout(r));
+      return n;
+    });
+    expect(drawn).toBe(0);
+  });
+
+  it("runs none of the page's code and loads nothing when it draws a copy", async () => {
+    await load(`<button><x-badge>1</x-badge></button>`);
+    const made = await page.evaluate(async () => {
+      let n = 0;
+      customElements.define("x-badge", class extends HTMLElement { connectedCallback() { n++; } });
+      await __loupe.audit();
+      return n;
+    });
+    expect(made).toBe(1);
+  });
+
+  it.each(["transform:scale(.75)", "zoom:.5"])("fails controls the page shrinks with %s, but offers no size for them", async (shrink) => {
+    const a = await audit(`<div class="s"><button>a</button><button>b</button><button>c</button></div>`, `.s{${shrink}} button{width:22px;height:22px;padding:0;border:0;margin:0;background:#000;color:#fff}`);
+    const targets = failures(a).filter((f) => f.ruleId === "target-size");
+    expect(targets.length).toBeGreaterThan(0);
+    expect(targets.every((f) => f.fix === undefined)).toBe(true);
   });
 
   it("leaves a visually hidden skip link alone", async () => {
@@ -165,6 +229,25 @@ describe("typed values stay on the page", () => {
     }
     expect((await inspect("#f")).outerHTML).toContain("Card number");
     expect((await inspect("[type=submit]")).attrs!["value"]).toBe("Pay now");
+  });
+
+  it("are left out of the name, whoever gives it", async () => {
+    await load(
+      `<h2 id="title" contenteditable="true">secret title</h2><div id="own" contenteditable="true" role="button">secret  own\n text</div>
+       <a id="by" href="/x" aria-labelledby="lbl gone">Go</a><span id="lbl">Account <input id="acc"></span>
+       <a id="by2" href="/y" aria-labelledby="title">Go</a><a id="by3" href="/z" aria-labelledby="part">Go</a><div contenteditable="true"><b id="part">secret part</b></div>
+       <label id="one">Seat <input id="seat" value="a"> and aisle</label><button id="deep">Pay <x-field></x-field></button>
+       <label>Turn on <input id="on" type="checkbox"></label><input id="hint" placeholder="Your name">`,
+    );
+    const names = await page.evaluate(async () => {
+      document.querySelector("x-field")!.attachShadow({ mode: "open" }).innerHTML = `<input value="secret-deep">`;
+      (document.querySelector("#acc") as HTMLInputElement).value = "secret-typed";
+      (document.querySelector("#hint") as HTMLInputElement).value = "secret-me";
+      const out: Record<string, string | undefined> = {};
+      for (const id of ["title", "own", "by", "by2", "by3", "seat", "deep", "on", "hint"]) out[id] = (await __loupe.inspect(document.getElementById(id)!)).a11y?.name;
+      return out;
+    });
+    expect(names).toEqual({ title: "", own: "", by: "Account", by2: "Go", by3: "Go", seat: "Seat and aisle", deep: "Pay", on: "Turn on", hint: "Your name" });
   });
 });
 
@@ -261,5 +344,117 @@ describe("a whole page", () => {
       (await Promise.all([__loupe.audit(), __loupe.inspect(document.querySelector("#p")!), __loupe.audit()])).map((a) => a.score),
     );
     expect(scores).toEqual([88, 88, 88]);
+  });
+});
+
+describe("the elements a check found", () => {
+  it("stay the ones that are changed, whatever is added before them", async () => {
+    await load(`<section><p>Basic</p></section><section><p style="color:#bbb">Pro</p></section>`);
+    const [selector, results, colors] = await page.evaluate(async () => {
+      const seen = new Map();
+      const { findings } = await __loupe.audit(undefined, seen);
+      const change = { selector: findings[0]!.selector, property: "color", to: "rgb(1, 2, 3)" };
+      document.querySelector("h1")!.insertAdjacentHTML("afterend", "<section><p>Free</p></section>");
+      const applied = __loupe.apply([change], seen)[0]!.result;
+      const colors = [...document.querySelectorAll("p")].map((p) => p.textContent + " " + getComputedStyle(p).color);
+      document.querySelectorAll("p")[2]!.replaceWith(Object.assign(document.createElement("p"), { textContent: "Pro again" }));
+      return [change.selector, [applied, __loupe.apply([change], seen)[0]!.result, __loupe.apply([{ ...change, selector: "#other" }], seen)[0]!.result], colors] as const;
+    });
+    expect(selector).toMatch(/section:nth-of-type\(2\)/);
+    expect(results).toEqual(["applied", "not found", "not found"]);
+    expect(colors).toEqual(["Free rgb(0, 0, 0)", "Basic rgb(0, 0, 0)", "Pro rgb(1, 2, 3)"]);
+  });
+});
+
+describe("design notes are about what a visitor sees", () => {
+  const seen = `<p style="font:16px Arial">Shown</p>`;
+  it.each([
+    ["not displayed", `<div style="display:none;font:15px Papyrus;color:#f00">Menu</div>`],
+    ["invisible", `<div style="visibility:hidden;font:15px Papyrus">Menu</div>`],
+    ["see-through", `<div style="opacity:0;font:15px Papyrus">Menu</div>`],
+    ["for screen readers only", `<div style="position:absolute;width:1px;height:1px;overflow:hidden;font:15px Papyrus">Menu</div>`],
+    ["around text that sets its own style", `<div style="font:15px Papyrus"><b style="font:16px Arial">Text</b></div>`],
+  ])("and not about text that is %s", async (_name, hidden) => {
+    const css = "h1{font:32px Arial} b{font-weight:400}";
+    expect(rules(await audit(seen + hidden + `<p style="font:16px Tahoma">Also shown</p>`, css), "note")).toEqual([]);
+    expect(rules(await audit(seen + `<p style="font:15px Papyrus">Shown too</p><p style="font:16px Tahoma">Also shown</p>`, css), "note")).toEqual(["font-variety", "type-scale"]);
+  });
+});
+
+describe("sideways scrolling", () => {
+  const wide = `<div id="wide" style="width:1600px;height:20px;background:#ccc"></div>`;
+  it.each([
+    ["body{overflow-x:hidden}", 0],
+    ["html{overflow-x:hidden}", 0],
+    ["html{overflow-x:clip}", 0],
+    ["body{overflow-x:clip}", 0],
+    ["html,body{overflow-x:hidden}", 0],
+    ["", 1],
+    ["html{overflow-x:auto}", 1],
+  ])("with %j, loupe agrees with a real wheel", async (css, expected) => {
+    await load(wide, css);
+    await page.mouse.move(300, 300);
+    await page.mouse.wheel(600, 0);
+    await page.waitForTimeout(200);
+    const { scrolled, found, documentWidth } = await page.evaluate(() => ({ scrolled: window.scrollX > 0, found: __loupe.overflowing().map((el) => el.id), documentWidth: __loupe.overflow().documentWidth }));
+    expect(scrolled).toBe(expected === 1);
+    expect(found).toEqual(expected ? ["wide"] : []);
+    expect(documentWidth > 1000).toBe(expected === 1);
+  });
+});
+
+describe("the order of the Tab key", () => {
+  // Presses the real key until it comes back around.
+  async function pressed(): Promise<string[]> {
+    const ids: string[] = [];
+    for (let i = 0; i < 60; i++) {
+      await page.keyboard.press("Tab");
+      const id = await page.evaluate(() => {
+        let el = document.activeElement;
+        while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+        return el === document.body ? "" : (el?.id ?? "");
+      });
+      if (!id || ids.includes(id)) break;
+      ids.push(id);
+    }
+    return ids;
+  }
+  const order = (): Promise<string[]> => page.evaluate(() => __loupe.tabStops().map((s) => s.el.id));
+
+  it.each([
+    ["hidden, inert and disabled things, radio groups, summaries and editable text", `
+      <nav style="visibility:hidden"><a href="#" id="h1">x</a></nav><div hidden><button id="h2">x</button></div><section inert><button id="off">x</button></section>
+      <button id="go">go</button><fieldset disabled><button id="fd">x</button></fieldset>
+      <input type="radio" name="r" id="a"><input type="radio" name="r" id="b" checked><input type="radio" name="n" id="n1"><input type="radio" name="n" id="n2"><input type="radio" id="alone">
+      <details id="d"><summary id="more">More</summary><a href="#" id="inside">x</a></details><details open><summary id="open">Open</summary><a href="#" id="shown">x</a></details>
+      <div contenteditable="true" id="edit">text</div><div contenteditable="false" id="fixed">text</div><a id="nohref">x</a><a href="#" id="neg" tabindex="-1">x</a><button id="faint" style="opacity:0">x</button><button id="last">last</button>`],
+    ["a manual order", `<button id="n1">1</button><button id="t3" tabindex="3">3</button><button id="t1" tabindex="1">1</button><button id="t1b" tabindex="1">1</button><div id="t0" tabindex="0">0</div>`],
+    ["areas that scroll", `<div id="s1" style="overflow:auto;height:40px"><p style="height:200px">long</p></div><div id="s2" style="overflow:auto;height:40px"><button id="in" style="height:200px">x</button></div><div id="s3" style="overflow:hidden;height:40px"><p style="height:200px">cut</p></div><div id="s4" style="overflow-x:auto;width:80px"><pre style="width:400px">wide</pre></div><button id="z">z</button>`],
+    ["an open dialog", `<button id="behind">x</button><dialog id="dlg"><button id="ok">ok</button><button id="no">no</button></dialog><script>dlg.showModal()</script>`],
+  ])("matches real presses with %s", async (_name, body) => {
+    await page.goto("about:blank"); // so the key starts at the top
+    await page.setContent(html(body));
+    if (body.includes("<dialog")) await page.evaluate(() => { const d = document.querySelector("dialog")!; if (!d.open) d.showModal(); });
+    await page.evaluate(inPageScript());
+    const expected = await order();
+    expect(expected.length).toBeGreaterThan(1);
+    if (body.includes("<dialog")) {
+      expect(expected).toEqual(["ok", "no"]);
+      return;
+    }
+    expect(await pressed()).toEqual(expected);
+  });
+
+  it("matches real presses through open shadow roots, slots and their own orders", async () => {
+    await page.goto("about:blank");
+    await load(`<button id="a">a</button><x-card id="card"><button id="slotted">s</button><button id="slotted2">s</button></x-card><x-host id="host" tabindex="0"></x-host><x-skip id="skip" tabindex="-1"></x-skip><button id="first" tabindex="2">f</button><button id="z">z</button>`);
+    await page.evaluate(() => {
+      const fill = (id: string, inner: string): void => void (document.getElementById(id)!.attachShadow({ mode: "open" }).innerHTML = inner);
+      fill("card", `<button id="c1">1</button><slot></slot><button id="c2" tabindex="1">2</button>`);
+      fill("host", `<button id="i1">1</button>`);
+      fill("skip", `<button id="s1">1</button>`);
+    });
+    expect(await order()).toEqual(["first", "a", "c2", "c1", "slotted", "slotted2", "host", "i1", "z"]);
+    expect(await pressed()).toEqual(await order());
   });
 });

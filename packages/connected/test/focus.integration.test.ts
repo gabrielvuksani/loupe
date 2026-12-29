@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { chromium, type Browser } from "playwright";
 import { probeFocus } from "../src/focus-probe";
-import { inPageScript } from "../src/in-page-script";
+import { loadChecks } from "../src/browser";
 import { page as html } from "./helpers/serve";
 
 let browser: Browser;
@@ -27,14 +27,13 @@ it("flags only the controls that look the same when focused", async () => {
     html(
       `<button class="b" id="outline">Outline</button><button class="b" id="background">Background</button><button class="b" id="underline">Underline</button>
        <div id="wrapper"><button class="b" id="wrapped">Ring on the wrapper</button></div><button class="b" id="slow">Slow ring</button>
-       <button class="b" id="bad">Nothing</button><a href="/x" id="badlink">Nothing either</a><input aria-label="Name" id="text"><button class="b" id="last">Nothing at the end</button>`,
+       <button class="b" id="bad">Nothing</button><a href="/x" id="badlink">Nothing either</a>${["text", "email", "number", "password", "search", "tel", "url"].map((type) => `<input type="${type}" aria-label="${type}" id="${type}">`).join("")}<button class="b" id="last">Nothing at the end</button>`,
       CSS,
     ),
   );
-  await page.evaluate(inPageScript());
-  const { probes, limited } = await probeFocus(page);
+  const { probes, limited } = await probeFocus(page, await loadChecks(page));
   expect(probes.filter((p) => !p.changed).map((p) => p.selector)).toEqual(["#bad", "#badlink", "#last"]);
-  expect(probes).toHaveLength(9);
+  expect(probes).toHaveLength(15);
   expect(limited).toBe(false);
   await page.close();
 });
@@ -42,8 +41,7 @@ it("flags only the controls that look the same when focused", async () => {
 it("stops after a set number of controls and says so", async () => {
   const page = await browser.newPage();
   await page.setContent(html(Array.from({ length: 30 }, (_, i) => `<button id="b${i}">${i}</button>`).join("")));
-  await page.evaluate(inPageScript());
-  const { probes, limited } = await probeFocus(page);
+  const { probes, limited } = await probeFocus(page, await loadChecks(page));
   expect(probes).toHaveLength(20);
   expect(limited).toBe(true);
   await page.close();

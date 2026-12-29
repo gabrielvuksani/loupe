@@ -174,6 +174,22 @@ describe("tokensFromCss: discover tokens from CSS custom properties", () => {
     expect(sys.spacing).not.toContain(12);
   });
 
+  it.each([[16, 22.4, 4], [10, 14, 2.5]])("reads rem as it is on a page where 1rem is %ipx", (rootPx, text, step) => {
+    const sys = tokensFromCss(":root { --text-sm: 1.4rem; --spacing: 0.25rem; }", rootPx);
+    expect(sys).toEqual({ fontSizes: [text], spacingStep: step });
+    const onPage = { selector: "p", tag: "p", styles: { fontSize: `${text}px` } };
+    expect(systemFindings(onPage, sys)).toEqual([]);
+    const page = { fontFamilies: [], fontSizesPx: [], fontWeights: [], textColors: [], spacings: [step, step * 1.5, step * 3] };
+    expect(systemPageFindings(page, sys)).toEqual([]);
+    expect(systemPageFindings({ ...page, spacings: [step * 3.2] }, sys)).toHaveLength(1);
+  });
+
+  it("does not read a bare number as a color", () => {
+    const sys = tokensFromCss(":root { --font-weight-bold: 700; --z-modal: 1000; --leading: 160; --grade: bad; --red-900: #7f1d1d; --ink: oklch(0.2 0 0); }");
+    expect(sys.colors).toEqual(["#7f1d1d", "oklch(0.2 0 0)"]);
+    expect(systemFindings({ selector: "p", tag: "p", styles: { color: "rgb(130, 10, 10)" } }, { colors: ["700", "#fff"] })[0]?.fix?.changes[0]?.to).toBe("#fff");
+  });
+
   it("returns an empty system for CSS with no usable custom properties", () => {
     expect(tokensFromCss("body { color: red; }")).toEqual({});
   });

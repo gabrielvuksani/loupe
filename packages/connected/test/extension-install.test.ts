@@ -46,6 +46,16 @@ describe("installExtension", () => {
     }
   });
 
+  it("leaves no old files behind when it updates, and keeps what someone added", () => {
+    const [dest, old, next] = [temp(), builtExtension(), builtExtension()];
+    writeFileSync(join(old, "icon", "old-1a2b.png"), "x");
+    installExtension(dest, old);
+    writeFileSync(join(dest, "my notes.txt"), "mine");
+    expect(installExtension(dest, next).ok).toBe(true);
+    expect(readdirSync(join(dest, "icon"))).toEqual(["16.png"]);
+    expect(readdirSync(dest).sort()).toEqual(["icon", "manifest.json", "my notes.txt"]);
+  });
+
   it("refuses a path that is a file", () => {
     const file = join(temp(), "file");
     writeFileSync(file, "mine");

@@ -152,6 +152,17 @@ describe("changedFiles: only what changed while the agent ran", () => {
     expect(await changedFiles(dir, before)).toEqual(["b.css"]);
   });
 
+  it("includes the agent's own first commit, and not what it only committed", async () => {
+    const dir = temp();
+    git(dir, "init", "-q");
+    writeFileSync(join(dir, "mine.txt"), "written before");
+    const before = await snapshotFolder(dir);
+    writeFileSync(join(dir, "made it.tsx"), "agent");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "first");
+    expect(await changedFiles(dir, before)).toEqual(["made it.tsx"]);
+  });
+
   it("works before the first commit, and is null outside git", async () => {
     const fresh = temp();
     git(fresh, "init", "-q");

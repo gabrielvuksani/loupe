@@ -48,7 +48,7 @@ export interface ElementSnapshot {
   ownTextLength?: number;
   // Part of a line of text, like a link in a sentence.
   inline?: boolean;
-  // The browser chose this control's size, not the page.
+  // The browser chose the size of the sides that are small, not the page.
   browserSized?: boolean;
 }
 

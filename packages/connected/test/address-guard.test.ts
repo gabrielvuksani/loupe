@@ -22,6 +22,10 @@ describe("isBlockedAddress", () => {
     "fd20:ce::254",
     "100.100.100.200",
     "::ffff:100.100.100.200",
+    "fd00:ec2::23",
+    "192.0.0.192",
+    "::ffff:192.0.0.192",
+    "168.63.129.16",
   ])("blocks %s", (ip) => expect(isBlockedAddress(ip)).toBe(true));
 
   it.each(["127.0.0.1", "::1", "::ffff:127.0.0.1", "10.0.0.5", "172.16.0.1", "192.168.1.10", "100.64.0.1", "fd12:3456::1", "8.8.8.8", "2606:4700::1111"])(
@@ -95,6 +99,16 @@ describe("the guard checks the address it is about to connect to", () => {
     expect(await get(guard, url)).toBe("200 hello from the site");
     expect(await get(guard, url)).toBe("refused");
     expect(guard.refused).toEqual([`rebind.test:${new URL(site.url).port}`]);
+  });
+
+  it.each(["HTTP/1.1 099 Odd", "HTTP/1.1 000 Odd", "HTTP/1.1 200 O\u0001dd", "not http at all"])("survives a server that answers %j", async (status) => {
+    const { guard } = await setup();
+    const odd = net.createServer((socket) => void socket.on("error", () => {}).once("data", () => socket.end(`${status}\r\nX-Odd: a\r\n\r\nbody`)));
+    await new Promise<void>((r) => odd.listen(0, "127.0.0.1", r));
+    open.push({ close: () => new Promise((r) => odd.close(r)) });
+    await get(guard, `http://127.0.0.1:${(odd.address() as net.AddressInfo).port}/`);
+    // Still there, and still doing its job.
+    expect(await get(guard, "http://169.254.169.254/")).toBe("refused");
   });
 
   it("a name that does not exist is an ordinary failure, not a refusal", async () => {

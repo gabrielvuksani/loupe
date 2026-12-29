@@ -8,7 +8,10 @@ const blocked = new net.BlockList();
 blocked.addSubnet("169.254.0.0", 16, "ipv4"); // link-local, home of most metadata services
 blocked.addAddress("100.100.100.200", "ipv4"); // Alibaba Cloud
 blocked.addSubnet("fe80::", 10, "ipv6"); // link-local
+blocked.addAddress("192.0.0.192", "ipv4"); // Oracle Cloud Classic
+blocked.addAddress("168.63.129.16", "ipv4"); // Azure
 blocked.addAddress("fd00:ec2::254", "ipv6"); // AWS
+blocked.addAddress("fd00:ec2::23", "ipv6"); // AWS, for containers
 blocked.addAddress("fd20:ce::254", "ipv6"); // Google Cloud
 // IPv4 link-local written inside an IPv6 address. BlockList handles ::ffff: itself.
 blocked.addSubnet("::a9fe:0", 112, "ipv6");
@@ -71,8 +74,13 @@ export async function startAddressGuard(resolve: Resolve = systemResolve): Promi
       const url = new URL(req.url ?? "");
       const socket = await connect(url.hostname, Number(url.port) || 80);
       const upstream = http.request({ createConnection: () => socket, method: req.method, path: url.pathname + url.search, headers: { ...req.headers, connection: "close" } }, (reply) => {
-        res.writeHead(reply.statusCode ?? 502, reply.statusMessage, reply.headers);
-        reply.pipe(res);
+        reply.on("error", () => res.destroy());
+        try {
+          res.writeHead(reply.statusCode ?? 502, reply.statusMessage, reply.headers);
+          reply.pipe(res);
+        } catch {
+          res.destroy(); // a status or header that cannot be passed on
+        }
       });
       upstream.on("error", () => res.destroy());
       res.on("close", () => upstream.destroy());

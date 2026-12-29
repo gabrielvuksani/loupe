@@ -1,4 +1,4 @@
-import { cpSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EXTENSION_KEY } from "@loupe/engine";
@@ -30,6 +30,8 @@ export function installExtension(targetDir: string, sourceDir: string = bundledE
       return refuse(`${dir} is not empty and does not hold loupe's extension. Nothing was changed. Pick another folder with --dir.`);
     }
   }
+  // Only what loupe ships is replaced, so a file someone added stays.
+  for (const name of readdirSync(sourceDir)) rmSync(join(dir, name), { recursive: true, force: true });
   cpSync(sourceDir, dir, { recursive: true });
   return { ok: true, dir, message: `Extension written to ${dir}` };
 }

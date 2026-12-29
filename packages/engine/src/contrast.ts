@@ -7,7 +7,10 @@ const distance = differenceEuclidean("oklab");
 
 // Any CSS color the browser can report, including alpha and oklch(). Null if unreadable.
 export function parseColor(input: string): (Rgb & { alpha: number }) | null {
-  const color = toRgb(parse(input.trim()));
+  const text = input.trim();
+  // culori reads hex without its #. In CSS, 700 is a font weight and not a dark red.
+  if (/^[\da-f]+$/i.test(text)) return null;
+  const color = toRgb(parse(text));
   return color ? { ...clampRgb(color), alpha: color.alpha ?? 1 } : null;
 }
 

@@ -21,8 +21,9 @@ export interface ProfileDelta {
   common: Finding[]; // present in every profile
 }
 
-// A finding is the same issue across profiles when its rule and selector match.
-const keyOf = (f: Finding): string => `${f.ruleId}\0${f.selector}`;
+// The same advice about the same element. A failure on a phone and a note on a desktop differ, and
+// so do two measurements or two fixes: a color that works in light mode can fail in dark mode.
+const keyOf = (f: Finding): string => JSON.stringify([f.category, f.ruleId, f.selector, f.message, f.fix?.changes]);
 
 // Diff findings across render profiles. A finding present in every profile is
 // common; one present in some but not all is divergent (it depends on the viewport

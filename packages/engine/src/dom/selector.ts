@@ -2,6 +2,8 @@
 const INTO_SHADOW = " >>> ";
 // The element that holds loupe's own drawing on the page. Never checked or picked.
 export const OVERLAY_TAG = "loupe-overlay";
+// The color filter behind the color blindness preview. The checks look past it.
+export const VISION_FILTER_ID = "loupe-color-vision";
 
 type Root = Document | ShadowRoot;
 
@@ -64,6 +66,24 @@ export function findAll(selector: string): Element[] {
     roots = found.map((el) => el.shadowRoot);
   }
   return found;
+}
+
+// The element around this one, also from the top of a shadow root to the element that holds it.
+export function parentOf(el: Element): Element | null {
+  return el.parentElement ?? (el.getRootNode() as ShadowRoot).host ?? null;
+}
+
+export function isShown(el: Element): boolean {
+  if (!el.checkVisibility({ checkVisibilityCSS: true })) return false;
+  const { width, height } = el.getBoundingClientRect();
+  return width > 0 && height > 0;
+}
+
+// The text directly inside an element, not in its children.
+export function ownText(el: Element): string {
+  let text = "";
+  for (const node of el.childNodes) if (node.nodeType === Node.TEXT_NODE) text += node.nodeValue;
+  return text.trim();
 }
 
 // Every element at or under `scope`, through open shadow roots, without loupe's own.

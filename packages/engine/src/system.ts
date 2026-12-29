@@ -22,6 +22,9 @@ const GENERIC_FAMILIES = new Set([
 ]);
 const normalizeFamily = (f: string): string => f.trim().replace(/^["']|["']$/g, "").toLowerCase();
 
+// 1.4 x 10 is not quite 14 to a computer.
+export const hundredths = (n: number): number => Math.round(n * 100) / 100;
+
 function nearest(values: readonly number[], x: number): number {
   return values.reduce((best, v) => (Math.abs(v - x) < Math.abs(best - x) ? v : best), values[0]!);
 }
@@ -42,8 +45,8 @@ export function systemFindings(snapshot: ElementSnapshot, system: DesignSystem):
         severity: "low",
         selector: snapshot.selector,
         ...(snapshot.label ? { label: snapshot.label } : {}),
-        message: `font-size ${Math.round(fs)}px is off your type scale (${system.fontSizes.join(", ")}). Nearest token is ${to}px.`,
-        fix: { changes: [{ property: "font-size", from: `${Math.round(fs)}px`, to: `${to}px` }], rationale: "the nearest size on your scale" },
+        message: `font-size ${hundredths(fs)}px is off your type scale (${system.fontSizes.join(", ")}). Nearest token is ${to}px.`,
+        fix: { changes: [{ property: "font-size", from: `${hundredths(fs)}px`, to: `${to}px` }], rationale: "the nearest size on your scale" },
       });
     }
   }
@@ -79,9 +82,9 @@ const SPACE_NAME = /space|spacing|gap|gutter/i;
 // check works without a config file. Colors are taken from any property whose
 // value is a color (the name does not matter); lengths are taken only when the
 // name signals a category (font/text -> type scale, space/gap -> spacing), so a
-// --radius or --width is never miscategorized. rem is resolved at a 16px base.
+// --radius or --width is never miscategorized. `rootPx` is what 1rem is on that page.
 // This also covers Tailwind v4, whose @theme compiles to :root custom properties.
-export function tokensFromCss(css: string): DesignSystem {
+export function tokensFromCss(css: string, rootPx = 16): DesignSystem {
   const colors = new Set<string>();
   const fontSizes = new Set<number>();
   const spacing = new Set<number>();
@@ -97,7 +100,7 @@ export function tokensFromCss(css: string): DesignSystem {
     }
     const len = value.match(/^(-?\d*\.?\d+)(px|rem)$/);
     if (!len) continue;
-    const px = Number(len[1]) * (len[2] === "rem" ? 16 : 1);
+    const px = hundredths(Number(len[1]) * (len[2] === "rem" ? rootPx : 1));
     if (!Number.isFinite(px) || px <= 0) continue;
     if (name === "spacing") spacingStep = px;
     else if (FONT_NAME.test(name)) fontSizes.add(px);
@@ -144,7 +147,7 @@ export function systemPageFindings(page: PageSnapshot, system: DesignSystem): Fi
   const { spacing: scale = [], spacingStep: step } = system;
   if (scale.length || step) {
     // Tailwind's own classes use whole and half steps.
-    const onStep = (s: number): boolean => step !== undefined && Math.abs(s - Math.round(s / (step / 2)) * (step / 2)) < 0.01;
+    const onStep = (s: number): boolean => step !== undefined && Math.abs(s - Math.round(s / (step / 2)) * (step / 2)) < 0.02;
     const offScale = [...new Set(page.spacings)]
       .filter((s) => s > 0 && !onStep(s) && !scale.some((t) => Math.abs(t - s) <= SPACING_TOL))
       .sort((a, b) => a - b);

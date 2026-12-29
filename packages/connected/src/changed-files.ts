@@ -9,6 +9,7 @@ const BIG_FILE = 10_000_000;
 
 // Where a git project stands: its commit, and a fingerprint of every file that differs from it.
 export interface FolderSnapshot {
+  root: string;
   commit: string;
   files: Map<string, string>;
 }
@@ -26,7 +27,7 @@ export async function snapshotFolder(folder: string): Promise<FolderSnapshot | n
     const commit = await git(folder, "rev-parse", "--verify", "HEAD").catch(() => "");
     const status = await git(root, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all");
     const paths = status.split("\0").filter(Boolean).map((entry) => entry.slice(3));
-    return { commit: commit.trim(), files: new Map(await Promise.all(paths.map(async (p) => [p, await fingerprint(join(root, p))] as const))) };
+    return { root, commit: commit.trim(), files: new Map(await Promise.all(paths.map(async (p) => [p, await fingerprint(join(root, p))] as const))) };
   } catch {
     return null;
   }
@@ -41,14 +42,23 @@ async function fingerprint(path: string): Promise<string> {
   }
 }
 
+// The files in commits made since. Before the first commit there is nothing to compare with.
+function committedSince(root: string, before: string, after: string): Promise<string> {
+  return before ? git(root, "diff", "--name-only", "--no-renames", "-z", before, after) : git(root, "ls-tree", "-r", "--name-only", "-z", after);
+}
+
 // Files that changed since the snapshot, new and deleted ones too. Null when it cannot be known.
 export async function changedFiles(folder: string, before: FolderSnapshot | null): Promise<string[] | null> {
   const after = before && (await snapshotFolder(folder));
   if (!before || !after) return null;
-  const changed = new Set([...before.files.keys(), ...after.files.keys()].filter((p) => before.files.get(p) !== after.files.get(p)));
-  if (before.commit && before.commit !== after.commit) {
-    const committed = await git(folder, "diff", "--name-only", "--no-renames", "-z", before.commit, after.commit).catch(() => "");
-    for (const p of committed.split("\0").filter(Boolean)) changed.add(p);
-  }
-  return [...changed].sort();
+  const committed = before.commit === after.commit ? "" : await committedSince(after.root, before.commit, after.commit).catch(() => "");
+  const possible = new Set([...before.files.keys(), ...after.files.keys(), ...committed.split("\0").filter(Boolean)]);
+  const changed = await Promise.all(
+    [...possible].map(async (p) => {
+      const old = before.files.get(p);
+      // A file that differed from the commit before may only have been committed since.
+      return old === undefined || old !== (after.files.get(p) ?? (await fingerprint(join(after.root, p)))) ? p : null;
+    }),
+  );
+  return changed.filter((p) => p !== null).sort();
 }

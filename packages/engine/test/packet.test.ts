@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { elementPrompt, pagePrompt, packetToMarkdown, selectionText } from "../src/index";
+import { elementPrompt, MAX_PROMPT_BYTES, pagePrompt, packetToMarkdown, selectionText } from "../src/index";
 import type { ElementPacket, Finding } from "../src/index";
 
 const contrast: Finding = {
@@ -98,6 +98,34 @@ describe("prompts keep page text apart from instructions", () => {
     expect(split(selectionText(packet, "make it blue")).outside).toContain("User request: make it blue");
   });
 
+  it("leaves out control characters, which no program can be started with, and keeps the rest", () => {
+    for (const make of [(s: string) => elementPrompt({ ...packet, text: s, outerHTML: `<p>${s}</p>` }, s), (s: string) => pagePrompt([{ ...contrast, message: s }], s), (s: string) => selectionText({ ...packet, text: s }, s)]) {
+      const prompt = make("caf\u00e9 \0null \u001b[31mred \u0085 \u65e5\u672c");
+      expect(prompt).not.toMatch(/[\0\u001b\u0085]/);
+      expect(prompt).toMatch(/caf\u00e9 null \[31mred\s+\u65e5\u672c/);
+    }
+  });
+
+  it("only describes an element when nothing failed and nothing was asked for", () => {
+    const note: Finding = { ...contrast, category: "note", severity: "low", fix: undefined };
+    for (const findings of [[], [note]]) {
+      const { outside } = split(elementPrompt({ ...packet, findings }));
+      expect(outside).toMatch(/do not edit anything/);
+      expect(outside).not.toMatch(/fix the most serious/);
+    }
+    expect(split(elementPrompt({ ...packet, findings: [] }, "make it blue")).outside).toMatch(/make it blue[\s\S]*Make it in the source/);
+  });
+
+  it("says what was not checked, and never calls that all clear", () => {
+    const partly = { ...packet, findings: [], score: 100, notChecked: ["Contrast of 1 piece of text."] };
+    for (const text of [elementPrompt(partly), selectionText(partly, null), packetToMarkdown({ ...partly, findings: [contrast] }), pagePrompt([contrast], "", partly)]) {
+      expect(text).toMatch(/Not checked:\n- Contrast of 1 piece of text\./);
+      expect(text).not.toMatch(/found no problems here/);
+    }
+    expect(elementPrompt({ ...partly, score: null })).toMatch(/could not check this/);
+    expect(elementPrompt({ ...partly, notChecked: [] })).toMatch(/found no problems here/);
+  });
+
   it("asks for the listed fixes when there is no request", () => {
     expect(elementPrompt(packet)).toMatch(/most serious problem/i);
     expect(pagePrompt([contrast])).toMatch(/most serious first/i);
@@ -112,10 +140,37 @@ describe("pagePrompt", () => {
     expect(prompt).toContain("71 out of 100");
   });
 
-  it("stays short enough to start an agent with, and says what it left out", () => {
-    const lots = Array.from({ length: 5000 }, (_, i) => ({ ...contrast, selector: `#item-${i}` }));
-    const prompt = pagePrompt(lots);
-    expect(prompt.length).toBeLessThan(110_000);
-    expect(prompt).toMatch(/\d+ more problems are not listed/);
+});
+
+describe("a prompt is short enough to start an agent with", () => {
+  const bytes = (s: string): number => new TextEncoder().encode(s).length;
+  // Three bytes to a letter, so counting letters would be wrong.
+  const lots = Array.from({ length: 5000 }, (_, i) => ({ ...contrast, selector: `#item-${i}`, message: "\u65e5\u672c\u8a9e ".repeat(8) }));
+
+  it.each([
+    ["a page", (request: string) => pagePrompt(lots, request)],
+    ["one element", (request: string) => elementPrompt({ ...packet, findings: lots }, request)],
+  ])("%s: counts bytes, keeps the whole request, and says how much it left out", (_name, make) => {
+    const request = `\u8bf7 ${"make it blue ".repeat(4000)}end of request`;
+    for (const asked of ["", request]) {
+      const prompt = make(asked);
+      expect(bytes(prompt)).toBeLessThanOrEqual(MAX_PROMPT_BYTES);
+      expect(bytes(prompt)).toBeGreaterThan(MAX_PROMPT_BYTES * 0.9);
+      expect(prompt).toContain(asked);
+      const [, left] = prompt.match(/(\d+) more problems are not listed/)!;
+      expect(prompt.match(/Low text contrast/g)!.length + Number(left)).toBe(5000);
+      expect(prompt).toMatch(/end of page data/);
+    }
+  });
+
+  it("keeps one absurdly long name from pushing everything else out", () => {
+    const prompt = elementPrompt({ ...packet, selector: `#${"x".repeat(500_000)}`, styles: { fontFamily: "y".repeat(500_000) } });
+    expect(bytes(prompt)).toBeLessThan(10_000);
+    expect(prompt).toContain("Low text contrast");
+  });
+
+  it("gives an agent that asks a shorter answer still", () => {
+    expect(selectionText({ ...packet, findings: lots }, "make it blue").length).toBeLessThan(50_000);
+    expect(packetToMarkdown({ ...packet, findings: lots }).length).toBeLessThan(50_000);
   });
 });

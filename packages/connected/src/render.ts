@@ -7,20 +7,27 @@ import {
   responsiveFindings,
   tokensFromCss,
   type Audit,
-  type DesignSystem,
   type ProfileDelta,
 } from "@loupe/engine";
 import type { AppliedChange, Change } from "@loupe/engine/in-page";
-import { withBrowser } from "./browser";
+import { withBrowser, type Beside } from "./browser";
 import { loadDesignSystem } from "./design-system";
 import { probeFocus } from "./focus-probe";
 import type { LighthouseScores } from "./lighthouse-adapter";
+import { readAudit } from "./read-audit";
 import { visualDelta, type VisualDelta } from "./visual-delta";
+
+interface Visit {
+  url: string;
+  // Why this may not be the page that was asked for: an error answer, or another address.
+  notices: string[];
+}
+
+const auditPage = async (beside: Beside): Promise<Audit> => readAudit(await beside(() => __loupe.audit()));
 
 // The score comes from the check the panel runs too, so both show the same number. Focus, motion,
 // sideways scrolling and browser support need a browser loupe controls. They are listed, not scored.
-export interface UrlReport extends Audit {
-  url: string;
+export interface UrlReport extends Audit, Visit {
   browsers: string[];
   lighthouse: LighthouseScores | null;
 }
@@ -32,17 +39,19 @@ export async function renderAndAnalyze(url: string, projectRoot?: string): Promi
     // Large, and only this check needs them.
     const { crossBrowserFindings, resolveTargets } = await import("./cross-browser");
     const { runLighthouse } = await import("./lighthouse-adapter");
-    const page = await open();
-    const css = await page.evaluate(collectCss);
-    const audit = await page.evaluate((s) => __loupe.audit(s), projectRoot ? projectSystem(projectRoot, css) : undefined);
-    const focus = await probeFocus(page);
+    const { page, beside, notices } = await open();
+    const { css, rootPx } = await beside(collectCss);
+    const tokens = projectRoot ? loadDesignSystem(projectRoot) : null;
+    const system = tokens ? mergeDesignSystems(tokens.system, tokensFromCss(css, rootPx)) : undefined;
+    const audit = readAudit(await beside((s) => __loupe.audit(s), system));
+    const focus = await probeFocus(page, beside);
     const widths = [];
     for (const width of [375, 768, 1280]) {
       await page.setViewportSize({ width, height: 900 });
-      widths.push({ width, ...(await page.evaluate(() => __loupe.overflow())) });
+      widths.push({ width, ...(await beside(() => __loupe.overflow())) });
     }
     const browsers = resolveTargets(projectRoot);
-    const notChecked = [...audit.notChecked, ...refusals(guard.refused)];
+    const notChecked = [...audit.notChecked, ...(tokens?.problems ?? []), ...refusals(guard.refused)];
     if (focus.limited) notChecked.push(`Keyboard focus after the first ${focus.probes.length} controls.`);
     const lighthouse = await runLighthouse(url, guard.url).catch((e: unknown) => {
       notChecked.push(`Lighthouse, because it did not run (${e instanceof Error ? e.message : String(e)}).`);
@@ -50,6 +59,7 @@ export async function renderAndAnalyze(url: string, projectRoot?: string): Promi
     });
     return {
       url,
+      notices,
       ...audit,
       notChecked,
       findings: [...audit.findings, ...focusFindings(focus.probes), ...responsiveFindings(widths), ...crossBrowserFindings(usedProperties(css), browsers)],
@@ -59,8 +69,7 @@ export async function renderAndAnalyze(url: string, projectRoot?: string): Promi
   });
 }
 
-export interface ReverifyReport {
-  url: string;
+export interface ReverifyReport extends Visit {
   before: Audit;
   after: Audit;
   applied: AppliedChange[];
@@ -71,15 +80,15 @@ export interface ReverifyReport {
 // loupe worked out. An empty list just checks the page as it is now.
 export async function reverifyAfterFix(url: string, fixes?: Change[]): Promise<ReverifyReport> {
   return withBrowser(url, async (open) => {
-    const page = await open();
-    const before = await page.evaluate(() => __loupe.audit());
+    const { page, beside, notices } = await open();
+    const before = await auditPage(beside);
     const beforePicture = await page.screenshot({ animations: "disabled" });
     const failures = before.findings.filter((f) => f.category === "a11y");
     const changes = fixes ?? failures.flatMap((f) => (f.fix?.changes ?? []).map((c) => ({ selector: f.selector, property: c.property, to: c.to })));
-    const applied = await page.evaluate((c) => __loupe.apply(c), changes);
-    const after = await page.evaluate(() => __loupe.audit());
+    const applied = await beside((c) => __loupe.apply(c), changes);
+    const after = await auditPage(beside);
     const afterPicture = await page.screenshot({ animations: "disabled" });
-    return { url, before, after, applied, visualDelta: visualDelta(beforePicture, afterPicture) };
+    return { url, notices, before, after, applied, visualDelta: visualDelta(beforePicture, afterPicture) };
   });
 }
 
@@ -96,8 +105,7 @@ export interface ProfileReport extends Audit {
   screenshot?: string; // PNG data URL, only when asked for
 }
 
-export interface MultiProfileReport {
-  url: string;
+export interface MultiProfileReport extends Visit {
   profiles: ProfileReport[];
   delta: ProfileDelta;
 }
@@ -120,27 +128,25 @@ export async function renderProfiles(
 ): Promise<MultiProfileReport> {
   return withBrowser(url, async (open, guard) => {
     const reports: ProfileReport[] = [];
+    const notices = new Set<string>();
     for (const { name, viewport, colorScheme = "light", reducedMotion = "no-preference" } of profiles) {
-      const page = await open({ viewport, colorScheme, reducedMotion });
-      const audit = await page.evaluate(() => __loupe.audit());
-      const findings = [...audit.findings, ...responsiveFindings([{ width: viewport.width, ...(await page.evaluate(() => __loupe.overflow())) }])];
+      const { page, beside, notices: here } = await open({ viewport, colorScheme, reducedMotion });
+      for (const notice of here) notices.add(notice);
+      const audit = await auditPage(beside);
+      const findings = [...audit.findings, ...responsiveFindings([{ width: viewport.width, ...(await beside(() => __loupe.overflow())) }])];
       // Only when less motion was asked for. Otherwise an animation is not a fault.
-      if (reducedMotion === "reduce") findings.push(...reducedMotionFindings(await page.evaluate(() => __loupe.runningAnimations())));
+      if (reducedMotion === "reduce") findings.push(...reducedMotionFindings(await beside(() => __loupe.runningAnimations())));
       const picture = screenshots ? { screenshot: `data:image/png;base64,${(await page.screenshot()).toString("base64")}` } : {};
       reports.push({ profile: name, ...audit, notChecked: [...audit.notChecked, ...refusals(guard.refused)], findings, ...picture });
       await page.context().close();
     }
-    return { url, profiles: reports, delta: profileDelta(reports) };
+    return { url, notices: [...notices], profiles: reports, delta: profileDelta(reports) };
   });
 }
 
 function refusals(refused: readonly string[]): string[] {
   const hosts = [...new Set(refused)];
   return hosts.length ? [`Parts of the page from ${hosts.join(", ")}, which loupe will not open.`] : [];
-}
-
-function projectSystem(projectRoot: string, css: string): DesignSystem {
-  return mergeDesignSystems(loadDesignSystem(projectRoot) ?? {}, tokensFromCss(css));
 }
 
 function usedProperties(css: string): string[] {
@@ -151,8 +157,9 @@ function usedProperties(css: string): string[] {
   }
 }
 
-// The text of every stylesheet the page can read. Ones from other sites are closed to it.
-function collectCss(): string {
+// The text of every stylesheet the page can read, and what 1rem is there. Sheets from other sites
+// are closed to it.
+function collectCss(): { css: string; rootPx: number } {
   let css = "";
   for (const sheet of Array.from(document.styleSheets)) {
     try {
@@ -161,5 +168,5 @@ function collectCss(): string {
       continue;
     }
   }
-  return css;
+  return { css, rootPx: Number.parseFloat(getComputedStyle(document.documentElement).fontSize) };
 }

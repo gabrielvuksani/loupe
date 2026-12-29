@@ -1,8 +1,8 @@
 import { apcaContrast, contrastRatio, nearestPassingColor } from "./contrast";
 import type { ElementSnapshot, ElementStyles, Finding, Problem, Severity, StyleChange } from "./types";
 
-const MIN_TARGET_PX = 24; // WCAG 2.2 AA, 2.5.8
-const EASY_TARGET_PX = 44; // WCAG 2.2 AAA, 2.5.5
+export const MIN_TARGET_PX = 24; // WCAG 2.2 AA, 2.5.8
+export const EASY_TARGET_PX = 44; // WCAG 2.2 AAA, 2.5.5
 const MAX_LINE_CHARS = 75;
 const GLYPH_WIDTH = 0.5; // An average letter is about half as wide as the font size.
 const TARGET_TAGS = new Set(["button", "a", "input", "select", "textarea", "summary"]);
@@ -33,7 +33,9 @@ export function contrastFailure(r: ContrastReading): Problem {
   };
 }
 
-export function targetFailure({ width, height, inline }: { width: number; height: number; inline: boolean }): Problem {
+// A control the page scales up or down does not end up at the size its styles ask for, so then
+// there is no exact size to offer.
+export function targetFailure({ width, height, inline, scaled = false }: { width: number; height: number; inline: boolean; scaled?: boolean }): Problem {
   const changes: StyleChange[] = [];
   if (inline) changes.push({ property: "display", from: "inline", to: "inline-block" });
   if (width < MIN_TARGET_PX) changes.push({ property: "min-width", from: px(width), to: px(MIN_TARGET_PX) });
@@ -44,7 +46,7 @@ export function targetFailure({ width, height, inline }: { width: number; height
     category: "a11y",
     severity: "high",
     message: `This control is ${size(width, height)} and too close to others. WCAG AA needs ${MIN_TARGET_PX} x ${MIN_TARGET_PX}px, or clear space around it.`,
-    ...(changes.some((c) => c.property.startsWith("min-"))
+    ...(!scaled && changes.some((c) => c.property.startsWith("min-"))
       ? { fix: { changes, rationale: `the smallest size that passes, ${MIN_TARGET_PX} x ${MIN_TARGET_PX}px` } }
       : {}),
   };

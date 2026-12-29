@@ -28,7 +28,23 @@ function fail(message: string): never {
 // The heavier parts are loaded only by the commands that use them.
 async function mcp(): Promise<void> {
   const { runMcp } = await import("./mcp-server");
+  endOnSignal(async () => {});
   await runMcp();
+}
+
+// The first Ctrl+C lets `finish` end things properly. The next one does not wait for it.
+// The browsers loupe opened end with the process.
+function endOnSignal(finish: () => Promise<void>): void {
+  let first = 0;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      if (!first) {
+        first = Date.now();
+        void finish().finally(() => process.exit(0));
+        // npm passes on the same key press, so with npx one Ctrl+C arrives twice.
+      } else if (Date.now() - first > 250) process.exit(130);
+    });
+  }
 }
 
 async function serve(): Promise<void> {
@@ -49,10 +65,9 @@ async function serve(): Promise<void> {
   });
   http.on("listening", () => console.error(`Agents connect to http://127.0.0.1:${DEFAULT_HTTP_PORT}/mcp`));
 
-  // Agents run in their own process group, so loupe stops them before it ends.
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.once(signal, () => void bridge.jobs.stopAll().then(() => process.exit(0)));
-  }
+  // Agents run in their own process group, so they would outlive loupe. However it ends, they end.
+  process.on("exit", bridge.jobs.killAll);
+  endOnSignal(bridge.jobs.stopAll);
 }
 
 function extension(): void {
