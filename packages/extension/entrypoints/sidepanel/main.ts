@@ -1,4 +1,4 @@
-import { elementPrompt, pagePrompt, type ElementPacket, type Finding } from "@loupe/engine";
+import { elementPrompt, pagePrompt, type Finding } from "@loupe/engine";
 import { addressOf } from "../lib/address";
 import { AnswerError, createBridgeClient, type BridgeState } from "../lib/bridge-client";
 import { count, renderInto } from "../lib/html";
@@ -16,6 +16,7 @@ const request = $<HTMLTextAreaElement>("request");
 const title = $("results-title");
 
 // ---------- what the panel knows ----------
+type Picked = Extract<Result, { kind: "element" }>;
 // What was found belongs to the tab it was found in, to one load of its page, and to one address.
 interface Tab {
   page?: string;
@@ -23,8 +24,8 @@ interface Tab {
   inspecting: boolean;
   numbered: boolean;
   vision: string;
-  // The last pick this panel has seen.
-  pick: CheckId;
+  // The last pick on this page, with its request. The panel may be showing something else.
+  picked: Picked | null;
   result: Result;
   // Counts checks, so a slow answer to an earlier one is dropped.
   turn: number;
@@ -39,9 +40,9 @@ let agent = "Claude Code";
 let link: BridgeState = "off";
 // The last element picked in this window and what to do with it, for agents that ask. It lasts until
 // its page goes away.
-let shared: { tab: number; check: CheckId; packet: ElementPacket; request: string } | null = null;
+let shared: { tab: number; picked: Picked } | null = null;
 
-const freshTab = (): Tab => ({ inspecting: false, numbered: false, vision: "", pick: "", result: { kind: "empty" }, turn: 0 });
+const freshTab = (): Tab => ({ inspecting: false, numbered: false, vision: "", picked: null, result: { kind: "empty" }, turn: 0 });
 function tabFor(id: number): Tab {
   if (!tabs.has(id)) tabs.set(id, freshTab());
   return tabs.get(id)!;
@@ -157,10 +158,9 @@ async function check(loading: string, failed: string, work: (id: number, tab: Ta
   say(result.kind === "problem" ? result.title : done(result));
 }
 
-// The request stays when the same page or element is checked again.
+// The request stays when the same page is checked again.
 function keepRequest(last: Result, next: Result): Result {
-  const about = (r: Result): string => (r.kind === "page" ? addressOf(r.url) : r.kind === "element" ? `${addressOf(r.url)} ${r.packet.selector}` : "");
-  if ("request" in last && "request" in next && last.kind === next.kind && about(last) === about(next)) next.request = last.request;
+  if (last.kind === "page" && next.kind === "page" && addressOf(last.url) === addressOf(next.url)) next.request = last.request;
   return next;
 }
 
@@ -209,16 +209,19 @@ function onPageState(id: number, state: PageState): void {
   Object.assign(tab, { page: state.page, inspecting: state.inspecting, numbered: state.numbered, vision: state.vision });
   if (state.inspecting) holdLine(id);
   const { pick } = state;
-  const news = pick !== null && pick.check !== tab.pick;
+  const news = pick !== null && pick.check !== tab.picked?.check;
   if (news) {
-    tab.pick = pick.check;
     tab.turn++;
-    // Picked again, by hand or after a preview. The panel may have shown the whole page in between.
-    const wanted = shared?.tab === id && shared.packet.selector === pick.packet.selector ? shared.request : "";
-    const result = keepRequest(tab.result, { kind: "element", request: wanted, url: state.url, ...pick }) as Extract<Result, { kind: "element" }>;
-    tab.result = result;
-    shared = { tab: id, check: pick.check, packet: pick.packet, request: result.request };
-    publish();
+    // A preview checks the same pick again, so its request stays. A new pick starts without one, also
+    // when it is the same element.
+    const request = tab.picked?.pick === pick.pick ? tab.picked.request : "";
+    const picked: Picked = { kind: "element", request, url: state.url, ...pick };
+    tab.picked = tab.result = picked;
+    // Only a pick made just now takes over from another one.
+    if (state.justPicked || !shared || shared.tab === id) {
+      shared = { tab: id, picked };
+      publish({ again: !state.justPicked });
+    }
   }
   if (id !== tabId) return;
   render();
@@ -243,6 +246,7 @@ function movedTo(id: number, url: string): void {
   if (tab.address === address) return;
   if (tab.address !== undefined) {
     if ("url" in tab.result) tab.result.earlier = true;
+    tab.picked = null;
     forget(id);
   }
   tab.address = address;
@@ -268,8 +272,7 @@ async function sync(): Promise<void> {
     render();
   }
   try {
-    const { result } = tabFor(id);
-    const wanted = result.kind === "element" ? result.request : shared?.tab === id ? shared.request : "";
+    const wanted = tabFor(id).picked?.request ?? "";
     const reply = (await browser.tabs.sendMessage(id, { type: "sync", connected, request: wanted } satisfies ToPage)) as Reply<PageState>;
     if ("ok" in reply) onPageState(id, reply.ok);
   } catch {
@@ -325,10 +328,10 @@ function forget(id: number): void {
   shared = null;
   publish();
 }
-// `again` is for after connecting: loupe keeps what another panel may have shared since.
+// `again` is for a pick that was there before: loupe keeps what another panel may have shared since.
 function publish({ again = false } = {}): void {
   if (link !== "connected" || (again && !shared)) return;
-  void bridge.ask({ type: "select", packet: shared?.packet ?? null, request: shared?.request, again }).catch(() => {}); // sent again on reconnect
+  void bridge.ask({ type: "select", packet: shared?.picked.packet ?? null, request: shared?.picked.request, again }).catch(() => {}); // sent again on reconnect
 }
 
 function clearErrors(): void {
@@ -435,7 +438,7 @@ token.addEventListener("input", afterTyping(() => {
   if (connected) bridge.connect(token.value.trim());
 }));
 const passOnRequest = afterTyping(() => {
-  if (shared && link === "connected") void bridge.ask({ type: "request", request: shared.request }).catch(() => {});
+  if (shared && link === "connected") void bridge.ask({ type: "request", request: shared.picked.request }).catch(() => {});
   void sync();
 });
 request.addEventListener("input", () => {
@@ -443,7 +446,6 @@ request.addEventListener("input", () => {
   const { result } = tabFor(tabId);
   if (!("request" in result)) return;
   result.request = request.value;
-  if (shared && result.check === shared.check) shared.request = request.value;
   passOnRequest();
 });
 

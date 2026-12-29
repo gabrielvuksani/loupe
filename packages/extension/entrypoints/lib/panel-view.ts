@@ -1,7 +1,7 @@
-import type { Audit, ElementPacket, Finding, ProfileDelta } from "@loupe/engine";
+import type { Audit, Finding, ProfileDelta } from "@loupe/engine";
 import { addressOf } from "./address";
 import { cautionHtml, count, escapeHtml, fixHtml, nothingFailed, scoreHtml, severityHtml } from "./html";
-import type { CheckId } from "./messages";
+import type { CheckId, PagePick } from "./messages";
 
 export interface ResponsiveReport {
   url: string;
@@ -16,7 +16,7 @@ export type Result =
   | { kind: "loading"; text: string }
   | { kind: "problem"; title: string; detail: string }
   | ({ kind: "page"; audit: Audit; before?: number } & Found)
-  | ({ kind: "element"; packet: ElementPacket; before?: number } & Found)
+  | ({ kind: "element" } & PagePick & Found)
   | { kind: "responsive"; report: ResponsiveReport; url: string; earlier?: boolean };
 
 interface Found {

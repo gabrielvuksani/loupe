@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ServerResponse } from "node:http";
-import type { BrowserContext, CDPSession, Page } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { PNG } from "pngjs";
-import { EXTENSION_ID } from "@loupe/engine";
-import { openBrowser, openPanel, Popover } from "./helpers/extension";
+import { openBrowser, openPanel, Popover, scriptOf } from "./helpers/extension";
 import { serve, type Site } from "./helpers/serve";
 
 // What a page can do to a field that holds typed text. {v} is what was typed.
@@ -115,18 +114,6 @@ async function visit(path: string): Promise<Page> {
   return page;
 }
 
-// loupe's own script in a page, to ask for a picture the way it does.
-async function loupeIn(page: Page): Promise<(expression: string) => Promise<unknown>> {
-  const cdp: CDPSession = await context.newCDPSession(page);
-  let world = 0;
-  const { frameTree } = await cdp.send("Page.getFrameTree");
-  cdp.on("Runtime.executionContextCreated", ({ context: c }) => {
-    if (c.origin === `chrome-extension://${EXTENSION_ID}` && (c.auxData as { frameId?: string }).frameId === frameTree.frame.id) world = c.id;
-  });
-  await cdp.send("Runtime.enable");
-  await expect.poll(() => world).toBeGreaterThan(0);
-  return async (expression) => (await cdp.send("Runtime.evaluate", { contextId: world, expression, awaitPromise: true, returnByValue: true })).result.value;
-}
 const ASK = `chrome.runtime.sendMessage({ type: "picture", rect: { left: 0, top: 0, width: 990, height: 700 }, dpr: 1 }).then((r) => r.ok?.image ?? "")`;
 const read = (picture: string): PNG => PNG.sync.read(Buffer.from(picture.split(",")[1]!, "base64"));
 
@@ -149,7 +136,7 @@ describe("what a person typed is not in the picture", () => {
     for (const which of [0, 1]) {
       const page = await visit(`/painted?which=${which}${chosen}`);
       seen.push(PNG.sync.read(await page.screenshot({ caret: "initial" })));
-      const loupe = await loupeIn(page);
+      const loupe = await scriptOf(page);
       await quota();
       taken.push(read((await loupe(ASK)) as string));
       await wait(700);
@@ -201,7 +188,7 @@ describe("a pick does not depend on its picture", () => {
 
   it("a picture that Chrome refused, because two came just before, is taken a moment later", async () => {
     const page = await visit("/plain");
-    const loupe = await loupeIn(page);
+    const loupe = await scriptOf(page);
     await quota();
     const panel = await openPanel(context);
     await page.bringToFront();
@@ -220,7 +207,7 @@ describe("a pick does not depend on its picture", () => {
     const panel = await openPanel(context);
     const page = await visit("/hangs");
     const fill = (): Promise<string> => page.$eval("#card", (el) => getComputedStyle(el).webkitTextFillColor);
-    const loupe = await loupeIn(page);
+    const loupe = await scriptOf(page);
     // The frame keeps the picture waiting. Meanwhile the background goes away, as Chrome may decide.
     await loupe(`void (globalThis.asked = ${ASK}.catch((e) => "ended: " + e))`);
     await wait(150);

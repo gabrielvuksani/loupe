@@ -9,8 +9,8 @@ import { inPageScript } from "../src/in-page-script";
 import { renderProfiles } from "../src/render";
 import { startBridge } from "../src/ws-bridge";
 import { EXTENSION_ID } from "@loupe/engine";
-import { portOf } from "./helpers/daemon";
-import { connectPanel, openBrowser, openPanel, Popover } from "./helpers/extension";
+import { packet, Panel, portOf } from "./helpers/daemon";
+import { connectPanel, openBrowser, openPanel, Popover, scriptOf } from "./helpers/extension";
 import { useFakeAgents, type FakeAgents } from "./helpers/fake-agents";
 import { page as html, serve, type Site } from "./helpers/serve";
 
@@ -38,6 +38,7 @@ const PAGES = {
     `<button aria-label="a"></button><button aria-label="b"></button><button aria-label="c"></button><p style="color:#bbb">Pale</p>`,
     `button{display:block;width:16px;height:18px;padding:0;border:0;margin:0;background:#111}`,
   ),
+  "/offer": html(`<div id="shop"><button id="offer" style="color:#bbb;background:#fff;padding:20px">Start trial</button></div>`),
   "/app": html(`<p id="text" style="color:#bbb">Page A</p>`),
   // Its HTML is there, and a picture never arrives.
   "/slow": html(`<p style="color:#bbb">Slow page</p><img src="/never" alt="Slow">`),
@@ -464,6 +465,65 @@ describe("a pick, its request and its page stay together", () => {
     await expect.poll(() => store.get()).toBeNull();
   });
 
+  it("a pick that was there before does not push out another panel's, and a new one does", async () => {
+    const { page, panel } = await open();
+    await connectPanel(panel, project);
+    await pick(page, panel, ".ghost", "button.ghost");
+    await expect.poll(() => store.get()?.label).toBe("button.ghost");
+    await panel.close();
+    await expect.poll(() => store.get()).toBeNull();
+
+    const other = (await Panel.open(await portOf(bridge)))!;
+    await other.ask({ id: 1, type: "select", packet: { ...packet, label: "h1.newer" }, request: "Newer work" });
+    // The first panel again, opened on another tab. Back on the first tab it finds the old pick.
+    const blog = await context.newPage();
+    await blog.goto(`${site.url}/other`);
+    const again = await openPanel(context);
+    await blog.bringToFront();
+    await connectPanel(again, project);
+    await page.bringToFront();
+    await again.locator("#summary h3", { hasText: "button.ghost" }).waitFor();
+    await again.waitForTimeout(500);
+    expect([store.get()?.label, store.getRequest()]).toEqual(["h1.newer", "Newer work"]);
+
+    await pick(page, again, "h1", "h1");
+    await expect.poll(() => [store.get()?.label, store.getRequest()]).toEqual(["h1", null]);
+    other.socket.close();
+  });
+
+  it("a request is not for another button that took the first one's place, or for the same one picked again", async () => {
+    const { page, panel } = await open("/offer");
+    await connectPanel(panel, project);
+    await pick(page, panel, "#offer", "button#offer");
+    await wish(panel).fill("Make trial free");
+    await expect.poll(shared).toEqual(["#offer", "Make trial free"]);
+    await page.evaluate(() => (document.querySelector("#shop")!.innerHTML = `<button id="offer" style="padding:20px">Renew annual plan</button>`));
+    await page.click("#offer");
+    await expect.poll(() => store.get()?.text, { timeout: 5000 }).toBe("Renew annual plan");
+    expect([await wish(panel).inputValue(), store.getRequest()]).toEqual(["", null]);
+
+    await wish(panel).fill("Make it blue");
+    await expect.poll(() => store.getRequest()).toBe("Make it blue");
+    await page.click("#offer");
+    await expect.poll(shared, { timeout: 5000 }).toEqual(["#offer", null]);
+    expect(await wish(panel).inputValue()).toBe("");
+  });
+
+  it("a request stays with its pick when a preview finds it somewhere else on the page", async () => {
+    const { page, panel, popover } = await open("/plans");
+    await connectPanel(panel, project);
+    await pick(page, panel, "section:nth-of-type(2) p", "p");
+    const before = store.get()!.selector;
+    await wish(panel).fill("Make it bold");
+    await expect.poll(() => store.getRequest()).toBe("Make it bold");
+    await page.evaluate(() => document.querySelector("#list")!.insertAdjacentHTML("afterbegin", "<section><p>Free</p></section>"));
+    await popover.press("preview");
+    await popover.waitFor(/Fixed on the page/);
+    await expect.poll(() => store.get()?.score).toBe(100);
+    expect(store.get()!.selector).not.toBe(before);
+    expect([store.getRequest(), await wish(panel).inputValue()]).toEqual(["Make it bold", "Make it bold"]);
+  });
+
   it("a token applies without leaving the field", async () => {
     const { panel } = await open("/other");
     await connectPanel(panel, project);
@@ -534,6 +594,80 @@ describe("results belong to one address", () => {
     await panel.locator("#status", { hasText: /^Checked \d+ elements/ }).waitFor({ timeout: 15_000 });
     expect(await panel.locator("#summary h3").textContent()).toBe("This page");
     expect(await panel.locator("#findings").textContent()).toMatch(/Low text contrast/);
+  });
+});
+
+describe("the popover", () => {
+  const move = (page: Page, url: string): Promise<void> => page.evaluate((u) => history.pushState({}, "", u), url);
+
+  it("closes when the app moves to another page, also while a pick is under way, and not for a place on the same page", async () => {
+    const { page, panel, popover } = await open("/app");
+    await pick(page, panel, "#text", "p#text");
+    await page.evaluate(() => void (location.hash = "part"));
+    await page.waitForTimeout(200);
+    expect(await popover.text()).toMatch(/Copy for your agent/);
+    await move(page, "/app-b");
+    await expect.poll(() => popover.text(), { timeout: 1000 }).toBe("");
+
+    await page.waitForTimeout(1100); // so Chrome takes the next picture at once
+    await page.click("#text");
+    await move(page, "/app-c");
+    await page.waitForTimeout(1000);
+    expect(await popover.text()).toBe("");
+    // The way back does not bring it up again.
+    await page.goBack();
+    await page.waitForTimeout(200);
+    expect(await popover.text()).toBe("");
+  });
+
+  it("stays closed when a preview comes from the panel, and says nothing less there", async () => {
+    const { page, panel, popover } = await open();
+    await pick(page, panel, ".ghost", "button.ghost");
+    await panel.getByRole("button", { name: "Stop inspecting" }).click();
+    await expect.poll(() => popover.text()).toBe("");
+    await page.focus("#icon");
+    await panel.locator("#findings [data-do=preview]").click();
+    await panel.locator("#status", { hasText: "Fixed on the page" }).waitFor();
+    await panel.locator(".card .score", { hasText: "88 → 100/100" }).waitFor();
+    expect(await popover.text()).toBe("");
+    await scan(panel);
+    await panel.locator("#findings [data-do=preview]").first().click();
+    await panel.locator("#status", { hasText: "Fixed on the page" }).waitFor();
+    expect(await popover.text()).toBe("");
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("icon");
+  });
+
+  it("is brought up to date by a preview from the panel when it is open, and leaves focus where it is", async () => {
+    const { page, panel, popover } = await open();
+    await pick(page, panel, ".ghost", "button.ghost");
+    await page.focus("#icon");
+    await panel.locator("#findings [data-do=preview]").click();
+    await popover.waitFor(/88 → 100\/100/);
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("icon");
+  });
+
+  it("closes with Escape in the middle of a preview, which still finishes", async () => {
+    const { page, panel, popover } = await open();
+    await pick(page, panel, ".ghost", "button.ghost");
+    await popover.press("preview");
+    await page.keyboard.press("Escape");
+    expect(await popover.text()).toBe("");
+    await panel.locator(".card .score", { hasText: "88 → 100/100" }).waitFor();
+    expect(await popover.text()).toBe("");
+  });
+
+  it("says why it cannot preview", async () => {
+    const { page, panel, popover } = await open("/offer");
+    await pick(page, panel, "#offer", "button#offer");
+    await page.evaluate(() => (document.querySelector("#shop")!.innerHTML = document.querySelector("#shop")!.innerHTML));
+    await popover.press("preview");
+    await popover.waitFor(/That element is no longer on the page\. Check it again\./);
+
+    await pick(page, panel, "#offer", "button#offer");
+    await popover.waitFor(/Copy for your agent/);
+    await (await scriptOf(page))(`void (globalThis.__loupe = { ...__loupe, apply() { throw new Error("Something went wrong here."); } })`);
+    await popover.press("preview");
+    await popover.waitFor(/Something went wrong here\./);
   });
 });
 
@@ -660,20 +794,16 @@ describe("nothing leaks", () => {
   it("two pictures at once both hide it, and both put it back", async () => {
     const { page } = await open("/fields");
     const before = reds(await page.locator("#box").screenshot());
-    // Ask the way loupe's own script in the page does, from the world it runs in.
-    const cdp = await context.newCDPSession(page);
-    let world = 0;
-    cdp.on("Runtime.executionContextCreated", ({ context: c }) => void (c.origin === `chrome-extension://${EXTENSION_ID}` && (world ||= c.id)));
-    await cdp.send("Runtime.enable");
+    const loupe = await scriptOf(page);
     await page.waitForTimeout(1100); // Chrome allows two pictures a second, and the last test took one
-    const expression = `(async () => {
+    // Ask the way loupe's own script in the page does.
+    const pictures = (await loupe(`(async () => {
       const ask = () => chrome.runtime.sendMessage({ type: "picture", rect: { left: 0, top: 0, width: 600, height: 400 }, dpr: 1 });
       const first = ask();
       await new Promise((r) => setTimeout(r, 30));
       return (await Promise.all([first, ask()])).map((r) => r.ok?.image);
-    })()`;
-    const { result } = await cdp.send("Runtime.evaluate", { contextId: world, expression, awaitPromise: true, returnByValue: true });
-    expect((result.value as string[]).map((picture) => reds(decoded(picture)))).toEqual([0, 0]);
+    })()`)) as string[];
+    expect(pictures.map((picture) => reds(decoded(picture)))).toEqual([0, 0]);
     expect(reds(await page.locator("#box").screenshot())).toBe(before);
   });
 

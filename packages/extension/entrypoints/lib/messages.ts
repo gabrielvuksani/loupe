@@ -8,6 +8,8 @@ export type PageId = string;
 export type CheckId = string;
 
 export interface PagePick {
+  // Names this one pick. A preview checks it again, and that is still the same pick.
+  pick: string;
   check: CheckId;
   packet: ElementPacket;
   // The score before a preview changed the element.
@@ -25,6 +27,8 @@ export interface PageState {
   // The kind of color blindness being shown, or "".
   vision: string;
   pick: PagePick | null;
+  // The person picked it just now. Otherwise it was there before.
+  justPicked?: true;
 }
 
 export interface Preview {

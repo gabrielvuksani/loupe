@@ -18,8 +18,11 @@ interface Check {
   seen: Seen;
 }
 interface Picked {
+  // The id of its first check. It stays the same when a preview checks it again.
+  id: string;
   el: Element;
   check: Check;
+  // Null until the check is done.
   packet: ElementPacket | null;
   // After a preview: the score before it, and what came of it.
   before?: number;
@@ -68,10 +71,10 @@ export default defineContentScript({
     }
 
     function state(): PageState {
-      const pick = picked?.packet && isHere(picked.check) ? { check: picked.check.id, packet: picked.packet, ...(picked.before === undefined ? {} : { before: picked.before }) } : null;
+      const pick = picked?.packet && isHere(picked.check) ? { pick: picked.id, check: picked.check.id, packet: picked.packet, ...(picked.before === undefined ? {} : { before: picked.before }) } : null;
       return { type: "page-state", page, url: location.href, inspecting, numbered, vision, pick };
     }
-    const tellPanel = (): void => void browser.runtime.sendMessage(state()).catch(() => {}); // no panel is open
+    const tellPanel = (more: Pick<PageState, "justPicked"> = {}): void => void browser.runtime.sendMessage({ ...state(), ...more }).catch(() => {}); // no panel is open
 
     async function background<T>(message: ToBackground): Promise<T> {
       const reply = (await browser.runtime.sendMessage(message)) as Reply<T>;
@@ -137,12 +140,6 @@ export default defineContentScript({
 
     function onKey(e: KeyboardEvent): void {
       if (!e.isTrusted) return;
-      if (previewing) {
-        // The popover is out of sight for its picture, so a held key would land on the page.
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -175,37 +172,62 @@ export default defineContentScript({
     const visible = (els: Iterable<Element>): Element[] => [...els].filter((el) => el.checkVisibility() && el.getBoundingClientRect().width > 0);
     const nameOf = (el: Element): string => `${el.localName} ${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 60)}`;
 
-    async function pick(el: Element, attempt?: Attempt): Promise<void> {
-      const mine = ++turn;
+    async function pick(el: Element): Promise<void> {
       if (!overlay.isPopoverOpen()) returnFocus = document.activeElement as HTMLElement | null;
+      overlay.closePopover();
+      request = ""; // it was about the pick before
+      const mine = ++turn;
+      const check = newCheck();
+      picked = { id: check.id, el, check, packet: null };
       const name = shared.__loupe?.describe(el).label ?? el.localName;
+      const checking = (): void => draw({ checking: name });
+      // Before the popover opens, so it does not come and go.
+      const image = await pictureOf(el, () => mine === turn, checking);
+      if (mine !== turn) return;
+      checking();
       try {
-        if (!attempt) {
-          overlay.closePopover();
-          request = ""; // it was about the element before
-        }
-        // Before the popover opens, so it does not come and go.
-        const image = await pictureOf(el, () => mine === turn);
-        if (mine !== turn) return;
-        const check = newCheck();
-        if (!attempt) {
-          picked = { el, check, packet: null };
-          draw({ checking: name });
-        }
         const packet = await (await checks()).inspect(el, check.seen);
         if (mine !== turn) return;
-        const outcome = attempt?.applied.length ? previewOutcome(attempt.applied, packet, matches(attempt.tried, check.seen)) : undefined;
-        picked = { el, check, packet: { ...packet, ...(image ? { screenshot: image } : {}) }, ...(attempt?.before === undefined ? {} : { before: attempt.before }), ...(outcome ? { said: PREVIEW_SAYS[outcome] } : {}) };
+        picked = { ...picked, packet: withPicture(packet, image) };
         drawPacket();
-        if (picked.said) overlay.announce(picked.said);
+        tellPanel({ justPicked: true });
       } catch (e) {
-        if (mine === turn) draw({ checking: name, problem: `This could not be checked. ${e instanceof Error ? e.message : ""}` });
+        if (mine === turn) draw({ checking: name, problem: `This could not be checked. ${reason(e)}` });
       }
+    }
+
+    // The same pick, after fixes were tried on it. The popover shows it when it is open.
+    async function checkAgain({ before, applied, tried }: Attempt): Promise<void> {
+      if (!picked) return;
+      const { el } = picked;
+      const mine = ++turn;
+      const image = await pictureOf(el, () => mine === turn);
+      if (mine !== turn) return;
+      const check = newCheck();
+      const packet = await (await checks()).inspect(el, check.seen);
+      if (mine !== turn) return;
+      const said = applied.length ? { said: PREVIEW_SAYS[previewOutcome(applied, packet, matches(tried, check.seen))] } : {};
+      picked = { id: picked.id, el, check, packet: withPicture(packet, image), ...(before === undefined ? {} : { before }), ...said };
+      drawPacket();
+      if (picked.said) overlay.announce(picked.said);
       tellPanel();
     }
 
+    const withPicture = (packet: ElementPacket, image: string | null): ElementPacket => (image ? { ...packet, screenshot: image } : packet);
+    const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
     // Null when there is none to be had. A pick goes on without it.
-    async function pictureOf(el: Element, wanted: () => boolean, again = true): Promise<string | null> {
+    async function pictureOf(el: Element, wanted: () => boolean, meanwhile = (): void => {}): Promise<string | null> {
+      let picture = await takePicture(el);
+      if (picture === "refused" && wanted()) {
+        meanwhile();
+        await new Promise((r) => setTimeout(r, PICTURE_PAUSE_MS));
+        if (wanted()) picture = await takePicture(el);
+      }
+      return picture === "refused" ? null : picture;
+    }
+
+    async function takePicture(el: Element): Promise<string | "refused" | null> {
       const { left, top, width, height } = el.getBoundingClientRect();
       overlay.unseen(true);
       try {
@@ -213,29 +235,39 @@ export default defineContentScript({
       } catch (e) {
         // Chrome can end the background halfway, and then the page is still covered.
         await background({ type: "uncover" }).catch(() => {});
-        if (!again || !/MAX_CAPTURE_VISIBLE_TAB/.test(String(e))) return null;
+        return /MAX_CAPTURE_VISIBLE_TAB/.test(reason(e)) ? "refused" : null;
       } finally {
         overlay.unseen(false);
       }
-      await new Promise((r) => setTimeout(r, PICTURE_PAUSE_MS));
-      return wanted() ? pictureOf(el, wanted, false) : null;
     }
 
     function draw(popover: PopoverState): void {
       if (picked) overlay.openPopover(picked.el, picked.packet?.label ?? "checking", popoverHtml(popover, connected));
     }
+    // Brings the popover up to date. It never opens one that is closed.
     function drawPacket(): void {
-      if (picked?.packet) draw({ ...picked, packet: picked.packet });
+      if (picked?.packet && overlay.isPopoverOpen()) draw({ ...picked, packet: picked.packet });
     }
 
     function closePopover(): void {
-      turn++;
       const wasOpen = overlay.isPopoverOpen();
       overlay.closePopover();
       overlay.measure(null);
       if (wasOpen) returnFocus?.focus({ preventScroll: true });
-      if (picked && !picked.packet) picked = null;
+      // A pick that is still being checked is called off. One that is checked stays picked.
+      if (picked && !picked.packet) forgetPick();
     }
+    function forgetPick(): void {
+      turn++;
+      picked = null;
+    }
+
+    // The app moved on, so what was picked is on a page that is no longer there.
+    navigation.addEventListener("currententrychange", () => {
+      if (!picked || isHere(picked.check)) return;
+      forgetPick();
+      closePopover();
+    });
 
     // ---------- the popover's buttons ----------
     function onPopoverAction(action: string, button: HTMLElement): void {
@@ -247,7 +279,12 @@ export default defineContentScript({
       if (action !== "preview" || previewing) return;
       previewing = true;
       void previewAll(packet)
-        .catch(() => flash(button, "Could not preview"))
+        .catch((e: unknown) => {
+          if (!picked) return;
+          picked.said = reason(e);
+          drawPacket();
+          overlay.announce(picked.said);
+        })
         .finally(() => (previewing = false));
     }
 
@@ -271,8 +308,9 @@ export default defineContentScript({
     async function previewAll(packet: ElementPacket): Promise<void> {
       if (!picked) return;
       const { seen } = checkFor(picked.check.id);
+      if (!picked.el.isConnected) throw new Error(PREVIEW_SAYS["not found"]);
       const fixes = packet.findings.filter((f) => f.category === "a11y" && f.fix).map((f) => ({ ...f, changes: f.fix!.changes }));
-      await pick(picked.el, { before: packet.score ?? undefined, ...(await tryFixes(fixes, seen)) });
+      await checkAgain({ before: packet.score ?? undefined, ...(await tryFixes(fixes, seen)) });
     }
 
     async function tryFixes(fixes: ReadonlyArray<Omit<Preview, "check">>, seen: Seen): Promise<Pick<Attempt, "applied" | "tried">> {
@@ -289,7 +327,7 @@ export default defineContentScript({
       const { applied, tried } = await tryFixes([fix], seen);
       const after: Seen = new Map();
       const outcome = previewOutcome(applied, await (await checks()).inspect(el, after), matches(tried, after));
-      if (picked?.packet && isInside(el, picked.el)) await pick(picked.el, { before: picked.packet.score ?? undefined, applied: [], tried: [] });
+      if (picked?.packet && isInside(el, picked.el)) await checkAgain({ before: picked.packet.score ?? undefined, applied: [], tried: [] });
       return { outcome };
     }
 
@@ -330,7 +368,7 @@ export default defineContentScript({
       switch (message.type) {
         case "sync":
           ({ connected, request } = message);
-          if (overlay.isPopoverOpen()) drawPacket();
+          drawPacket();
           return state();
         case "inspect":
           setInspecting(message.on);

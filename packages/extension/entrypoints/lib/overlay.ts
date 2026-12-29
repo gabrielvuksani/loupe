@@ -123,7 +123,8 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
     return el;
   }
   function place(): void {
-    if (popover.hidden || !anchor) return;
+    // When its element has gone, it stays where it was.
+    if (popover.hidden || !anchor?.isConnected) return;
     const { width, height } = popover.getBoundingClientRect();
     const { top, left } = placePopover(anchor.getBoundingClientRect(), { width, height }, { width: window.innerWidth, height: window.innerHeight });
     Object.assign(popover.style, { top: px(top), left: px(left) });

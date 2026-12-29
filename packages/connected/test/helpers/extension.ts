@@ -49,6 +49,23 @@ export async function connectPanel(panel: Page, folder: string): Promise<void> {
   await panel.getByText("Connected", { exact: true }).and(panel.locator("#connection")).waitFor();
 }
 
+// Runs code as loupe's own script in a page, in the world it lives in.
+export async function scriptOf(page: Page): Promise<(expression: string) => Promise<unknown>> {
+  const cdp = await page.context().newCDPSession(page);
+  const { frameTree } = await cdp.send("Page.getFrameTree");
+  let world = 0;
+  cdp.on("Runtime.executionContextCreated", ({ context: c }) => {
+    if (c.origin === `chrome-extension://${EXTENSION_ID}` && (c.auxData as { frameId?: string }).frameId === frameTree.frame.id) world = c.id;
+  });
+  await cdp.send("Runtime.enable");
+  for (let i = 0; !world && i < 100; i++) await page.waitForTimeout(50);
+  return async (expression) => {
+    const { result, exceptionDetails } = await cdp.send("Runtime.evaluate", { contextId: world, expression, awaitPromise: true, returnByValue: true });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  };
+}
+
 interface Node {
   nodeId: number;
   nodeName: string;

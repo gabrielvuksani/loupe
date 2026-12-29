@@ -15,7 +15,7 @@ interface Message {
   packet?: ElementPacket | null;
   page?: { url?: string; score?: number | null; notChecked?: string[]; findings: Finding[] };
   request?: string;
-  // This pick was made before the panel connected.
+  // This pick was there before. It was not made just now.
   again?: boolean;
   agent?: string;
   folder?: string;
