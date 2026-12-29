@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { PNG } from "pngjs";
-import { visualDelta } from "../src/playwright-adapter";
+import { visualDelta } from "../src/visual-delta";
 
 // Build a solid-color PNG buffer of the given size.
 function solidPng(width: number, height: number, rgb: [number, number, number]): Buffer {

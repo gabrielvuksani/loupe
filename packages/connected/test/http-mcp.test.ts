@@ -1,123 +1,95 @@
-import { describe, it, expect } from "vitest";
-import type { Server as HttpServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import WebSocket from "ws";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as http from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { analyzeElement, buildPacket } from "@loupe/engine";
-import { startHttpMcp } from "../src/http-mcp";
 import { startBridge } from "../src/ws-bridge";
+import { startHttpMcp } from "../src/http-mcp";
 import { createSelectionStore } from "../src/selection-store";
+import { packet, Panel, portOf } from "./helpers/daemon";
 
-const badButton = {
-  selector: ".ghost",
-  tag: "button",
-  styles: { color: "rgb(174, 182, 194)", backgroundColor: "rgb(255, 255, 255)" },
-};
+let server: http.Server;
+let port = 0;
+const store = createSelectionStore();
+beforeEach(async () => {
+  store.set(null);
+  server = startHttpMcp(0, store);
+  port = await portOf(server);
+});
+afterEach(async () => {
+  server.closeAllConnections();
+  await new Promise<void>((r) => void server.close(() => r()));
+});
 
-function httpPort(server: HttpServer): Promise<number> {
-  return new Promise((resolve) => {
-    const a = server.address();
-    if (a && typeof a === "object") return resolve(a.port);
-    server.once("listening", () => resolve((server.address() as AddressInfo).port));
-  });
-}
-
-// The WS bridge binds 127.0.0.1, so address() is null until the listening event.
-function bridgePort(wss: ReturnType<typeof startBridge>): Promise<number> {
-  return new Promise((resolve) => {
-    const a = wss.address();
-    if (a && typeof a === "object") return resolve(a.port);
-    wss.once("listening", () => resolve((wss.address() as AddressInfo).port));
-  });
-}
-
-async function connectClient(port: number): Promise<Client> {
-  const client = new Client({ name: "test", version: "0" }, { capabilities: {} });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
-  return client;
-}
-
-describe("HTTP MCP daemon", () => {
-  it("carries a tool call over a real HTTP connection", async () => {
-    const httpServer = startHttpMcp(0);
-    const port = await httpPort(httpServer);
-    const client = await connectClient(port);
-
-    const tools = await client.listTools();
-    expect(tools.tools.map((t) => t.name)).toContain("loupe_get_selection");
-
-    const res = await client.callTool({
-      name: "loupe_analyze_element",
-      arguments: { snapshot: badButton },
+const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } };
+const json = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+function request(method: string, path: string, headers: Record<string, string> = {}, body?: string): Promise<{ status: number; body: string }> {
+  return new Promise((done, fail) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+      let text = "";
+      res.on("data", (d) => (text += d)).on("end", () => done({ status: res.statusCode!, body: text }));
     });
-    const text = (res.content as Array<{ text: string }>)[0]?.text ?? "";
-    expect(text).toMatch(/contrast/i);
+    req.on("error", fail).end(body);
+  });
+}
 
+describe("the HTTP endpoint agents connect to", () => {
+  it("gives an agent what the panel selected, over two real connections", async () => {
+    const client = new Client({ name: "test", version: "0" }, { capabilities: {} });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
+    const bridge = startBridge(0, store);
+    const panel = (await Panel.open(await portOf(bridge)))!;
+    await panel.ask({ id: 1, type: "select", packet, request: "make it blue" });
+    const result = await client.callTool({ name: "loupe_get_selection", arguments: {} });
+    const text = (result.content as Array<{ text: string }>)[0]!.text;
+    expect(text).toMatch(/main > button[\s\S]*User request: make it blue/);
+    panel.socket.terminate();
     await client.close();
-    await new Promise<void>((r) => httpServer.close(() => r()));
+    await new Promise<void>((r) => void bridge.close(() => r()));
   });
 
-  it("flows a Lens selection published over WS into an agent's HTTP MCP get_selection", async () => {
-    // One shared store, two separate processes-in-spirit: the browser's WS bridge
-    // and the agent's HTTP MCP endpoint. This is the headline pull flow, proven
-    // across two real socket connections rather than one in-process seam.
-    const store = createSelectionStore();
-    const httpServer = startHttpMcp(0, store);
-    const port = await httpPort(httpServer);
-    const wss = startBridge(0, store);
-    const wsPort = await bridgePort(wss);
+  it("answers a health check", async () => {
+    expect(await request("GET", "/health")).toMatchObject({ status: 200, body: expect.stringContaining('"service":"loupe"') });
+  });
 
-    const client = await connectClient(port);
+  it("refuses browsers, and names that are not this computer, on every path", async () => {
+    for (const path of ["/health", "/mcp"]) {
+      expect((await request("GET", path, { origin: "https://evil.example" })).status).toBe(403);
+      expect((await request("GET", path, { host: `evil.rebind:${port}` })).status).toBe(403);
+    }
+    expect((await request("GET", "/health", { host: `localhost:${port}` })).status).toBe(200);
+  });
 
-    const empty = await client.callTool({ name: "loupe_get_selection", arguments: {} });
-    expect((empty.content as Array<{ text: string }>)[0]?.text ?? "").toMatch(/no element/i);
+  it("answers 404 to a session it does not know, so the agent starts a new one, and 400 to none at all", async () => {
+    const list = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const stale = { ...json, "mcp-session-id": "from-before-the-restart" };
+    expect((await request("POST", "/mcp", stale, list)).status).toBe(404);
+    expect((await request("GET", "/mcp", stale)).status).toBe(404);
+    expect((await request("DELETE", "/mcp", stale)).status).toBe(404);
+    expect((await request("POST", "/mcp", json, list)).status).toBe(400);
+  });
 
-    // the Lens publishes the current selection over the WS bridge
-    const ws = new WebSocket(`ws://127.0.0.1:${wsPort}`);
-    const packet = buildPacket(badButton, analyzeElement(badButton));
-    await new Promise<void>((resolve, reject) => {
-      ws.on("open", () => ws.send(JSON.stringify({ type: "publish-selection", id: 1, packet })));
-      ws.on("message", () => resolve());
-      ws.on("error", reject);
+  it("refuses a body that is too big and stops reading it", async () => {
+    let sent = 0;
+    const status = await new Promise<number>((done) => {
+      const req = http.request({ host: "127.0.0.1", port, method: "POST", path: "/mcp", headers: json }, (res) => done(res.statusCode!));
+      req.on("error", () => {});
+      const chunk = Buffer.alloc(500_000, 97);
+      const push = (): void => {
+        if (sent >= 60_000_000 || req.destroyed) return;
+        sent += chunk.length;
+        req.write(chunk, () => setImmediate(push));
+      };
+      push();
     });
-
-    // the agent pulls it from its own HTTP MCP session
-    const res = await client.callTool({ name: "loupe_get_selection", arguments: {} });
-    const text = (res.content as Array<{ text: string }>)[0]?.text ?? "";
-    expect(text).toMatch(/contrast/i);
-    expect(text).toMatch(/\.ghost/);
-
-    await client.close();
-    ws.close();
-    await new Promise<void>((r) => wss.close(() => r()));
-    await new Promise<void>((r) => httpServer.close(() => r()));
+    expect(status).toBe(413);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(sent).toBeLessThan(60_000_000);
+    expect((await request("GET", "/health")).status).toBe(200);
   });
 
-  it("rejects a request that carries a browser Origin header", async () => {
-    const httpServer = startHttpMcp(0);
-    const port = await httpPort(httpServer);
-
-    const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: "https://evil.example" },
-      body: JSON.stringify({ jsonrpc: "2.0", method: "initialize", id: 1, params: {} }),
-    });
-    expect(res.status).toBe(403);
-
-    await new Promise<void>((r) => httpServer.close(() => r()));
-  });
-
-  it("answers a health check so users can confirm the daemon is up", async () => {
-    const httpServer = startHttpMcp(0);
-    const port = await httpPort(httpServer);
-
-    const res = await fetch(`http://127.0.0.1:${port}/health`);
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { ok?: boolean; service?: string };
-    expect(body.ok).toBe(true);
-    expect(body.service).toBe("loupe");
-
-    await new Promise<void>((r) => httpServer.close(() => r()));
+  it("reads characters split across packets, and answers 400 to broken JSON", async () => {
+    const named = JSON.stringify({ ...initialize, params: { ...initialize.params, clientInfo: { name: "\u{1F50D}".repeat(50_000), version: "0" } } });
+    expect((await request("POST", "/mcp", json, named)).status).toBe(200);
+    expect((await request("POST", "/mcp", json, "{nope")).status).toBe(400);
   });
 });

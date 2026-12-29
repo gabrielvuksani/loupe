@@ -1,27 +1,61 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EXTENSION_KEY } from "@loupe/engine";
 import { installExtension } from "../src/extension-install";
 
-describe("installExtension", () => {
-  it("copies the bundled extension tree to the target directory", () => {
-    const src = mkdtempSync(join(tmpdir(), "loupe-ext-src-"));
-    mkdirSync(join(src, "icon"), { recursive: true });
-    writeFileSync(join(src, "manifest.json"), '{"name":"Loupe"}');
-    writeFileSync(join(src, "icon", "16.png"), "x");
-    const dest = join(mkdtempSync(join(tmpdir(), "loupe-ext-dst-")), "loupe-extension");
+const temp = (): string => mkdtempSync(join(tmpdir(), "loupe-ext-"));
 
-    const r = installExtension(dest, src);
-    expect(r.ok).toBe(true);
-    expect(r.dir).toBe(dest);
-    expect(existsSync(join(dest, "manifest.json"))).toBe(true);
-    expect(existsSync(join(dest, "icon", "16.png"))).toBe(true);
+function builtExtension(): string {
+  const dir = temp();
+  mkdirSync(join(dir, "icon"));
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ name: "Loupe", version: "2", key: EXTENSION_KEY }));
+  writeFileSync(join(dir, "icon", "16.png"), "x");
+  return dir;
+}
+
+describe("installExtension", () => {
+  it("writes every file to a new folder, and to an empty one", () => {
+    for (const dest of [join(temp(), "loupe-extension"), temp()]) {
+      expect(installExtension(dest, builtExtension())).toMatchObject({ ok: true, dir: dest });
+      expect(existsSync(join(dest, "manifest.json"))).toBe(true);
+      expect(existsSync(join(dest, "icon", "16.png"))).toBe(true);
+    }
   });
 
-  it("fails with a helpful message when the bundled extension is missing", () => {
-    const r = installExtension(join(tmpdir(), "loupe-x"), join(tmpdir(), "nope-missing-9d3f1a"));
-    expect(r.ok).toBe(false);
-    expect(r.message).toMatch(/not found|build/i);
+  it("refuses a folder that holds something else, and leaves it exactly as it was", () => {
+    const manifest = '{"name":"Somebody else\'s extension"}';
+    for (const [file, text] of [["manifest.json", manifest], ["manifest.json", "not json"], ["notes.txt", "mine"]] as const) {
+      const dest = temp();
+      writeFileSync(join(dest, file), text);
+      const result = installExtension(dest, builtExtension());
+      expect(result.ok).toBe(false);
+      expect(result.message).toMatch(/not empty/);
+      expect(readdirSync(dest)).toEqual([file]);
+      expect(readFileSync(join(dest, file), "utf8")).toBe(text);
+    }
+  });
+
+  it("updates a folder that already holds loupe, with or without the newer fixed key", () => {
+    for (const old of [{ name: "Loupe", version: "1", key: EXTENSION_KEY }, { name: "Loupe", version: "1", side_panel: { default_path: "sidepanel.html" } }]) {
+      const dest = temp();
+      writeFileSync(join(dest, "manifest.json"), JSON.stringify(old));
+      expect(installExtension(dest, builtExtension()).ok).toBe(true);
+      expect(JSON.parse(readFileSync(join(dest, "manifest.json"), "utf8")).version).toBe("2");
+    }
+  });
+
+  it("refuses a path that is a file", () => {
+    const file = join(temp(), "file");
+    writeFileSync(file, "mine");
+    expect(installExtension(file, builtExtension()).ok).toBe(false);
+    expect(readFileSync(file, "utf8")).toBe("mine");
+  });
+
+  it("says how to build the extension when it is missing", () => {
+    const result = installExtension(join(temp(), "x"), join(tmpdir(), "nope-missing-9d3f1a"));
+    expect(result.ok).toBe(false);
+    expect(result.message).toMatch(/build/i);
   });
 });

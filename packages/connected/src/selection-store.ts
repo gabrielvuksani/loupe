@@ -5,10 +5,8 @@ export interface TasteScore {
   notes: string;
 }
 
-// The current Lens selection, the agent's optional taste read, and the user's
-// optional request ("what they want changed"), shared between the WS bridge
-// (which writes them when the browser publishes or dispatches) and the MCP
-// server (which reads them when the agent pulls). One instance per process.
+// What is picked in the browser panel, what the user wants done with it, and the agent's own
+// rating of it. The panel's connection writes it and the agents' endpoint reads it.
 export interface SelectionStore {
   get(): ElementPacket | null;
   set(packet: ElementPacket | null): void;
@@ -26,8 +24,8 @@ export function createSelectionStore(): SelectionStore {
     get: () => current,
     set: (packet) => {
       current = packet;
-      taste = null; // a new selection invalidates the prior taste read
-      request = null; // and the prior request
+      taste = null; // it was about the last selection
+      request = null; // so was the request
     },
     getTaste: () => taste,
     setTaste: (t) => {

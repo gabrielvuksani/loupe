@@ -2,10 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DesignSystem } from "@loupe/engine";
 
-// Load the project's authored tokens from loupe.tokens.json at the given root.
-// Returns null when the file is absent, unreadable, or declares nothing usable,
-// so the design-system check stays silent unless the project opted in. Each
-// field is validated, so a malformed file degrades to null rather than throwing.
+// The project's own tokens from loupe.tokens.json. Null when the file is missing, broken or empty.
 export function loadDesignSystem(root: string): DesignSystem | null {
   let raw: unknown;
   try {
@@ -31,7 +28,5 @@ export function loadDesignSystem(root: string): DesignSystem | null {
   const fontFamilies = strs(r["fontFamilies"]);
   if (fontFamilies.length) system.fontFamilies = fontFamilies;
 
-  return system.fontSizes || system.colors || system.spacing || system.fontFamilies
-    ? system
-    : null;
+  return Object.keys(system).length ? system : null;
 }

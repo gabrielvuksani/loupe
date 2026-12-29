@@ -1,60 +1,52 @@
 import { describe, it, expect } from "vitest";
-import { crossBrowserFindings, resolveTargets, bcdBrowser } from "../src/cross-browser";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { crossBrowserFindings, resolveTargets } from "../src/cross-browser";
 
-describe("connected · crossBrowserFindings (pure, BCD-backed)", () => {
-  it("flags a property unsupported in an old target and stays silent on a universal one", () => {
-    // gap: version_added === false on ie. color: supported on ie since v3.
-    // Targeting ie 11 + a modern chrome, only gap should produce a finding.
-    const findings = crossBrowserFindings(["gap", "color"], ["ie 11", "chrome 120"]);
+const flagged = (properties: string[], targets: string[]): string[] => crossBrowserFindings(properties, targets).map((f) => f.message);
 
-    const gap = findings.filter((f) => f.selector.includes("gap"));
-    const color = findings.filter((f) => f.selector.includes("color"));
-
-    expect(gap).toHaveLength(1);
-    expect(color).toHaveLength(0);
-
-    const finding = gap[0]!;
-    expect(finding.category).toBe("cross-browser");
-    expect(finding.ruleId).toBe("cross-browser");
-    expect(["low", "medium"]).toContain(finding.severity);
-    // the message names the property and the unsupported browser
-    expect(finding.message).toContain("gap");
-    expect(finding.message.toLowerCase()).toContain("ie");
+describe("crossBrowserFindings", () => {
+  it("compares versions: container-type arrived in Chrome 105", () => {
+    expect(flagged(["container-type"], ["chrome 99"])).toHaveLength(1);
+    expect(flagged(["container-type"], ["chrome 104"])).toHaveLength(1);
+    expect(flagged(["container-type"], ["chrome 105"])).toEqual([]);
+    expect(flagged(["container-type"], ["chrome 110"])).toEqual([]);
   });
 
-  it("emits nothing when every used property is supported by every target", () => {
-    expect(crossBrowserFindings(["color", "display"], ["chrome 120", "safari 15"])).toHaveLength(0);
+  it("compares by number, not by text, and uses the oldest version in a range", () => {
+    expect(flagged(["aspect-ratio"], ["safari 9.1"])).toHaveLength(1);
+    expect(flagged(["aspect-ratio"], ["ios_saf 14.5-14.8"])).toHaveLength(1);
+    expect(flagged(["aspect-ratio"], ["ios_saf 15.0-15.1"])).toEqual([]);
   });
 
-  it("ignores unknown or custom properties without throwing", () => {
-    // a CSS custom property and a nonexistent property must not crash BCD lookup
-    expect(crossBrowserFindings(["--brand-color", "not-a-real-property"], ["ie 11"])).toEqual([]);
+  it("flags a property a browser never had, and names every browser in one finding", () => {
+    const [message, ...rest] = flagged(["gap", "color"], ["ie 11", "ie 10", "chrome 120"]);
+    expect(rest).toEqual([]);
+    expect(message).toMatch(/gap.*ie 11.*ie 10/);
   });
 
-  it("emits one finding per property even when several targets lack support", () => {
-    // gap is unsupported on both ie 11 and ie 10; still a single finding that
-    // names both browsers, not one per browser.
-    const findings = crossBrowserFindings(["gap"], ["ie 11", "ie 10", "chrome 120"]);
-    expect(findings).toHaveLength(1);
-    expect(findings[0]!.message.toLowerCase()).toContain("ie 11");
-    expect(findings[0]!.message.toLowerCase()).toContain("ie 10");
+  it("does not guess: unknown properties, browsers and versions are left out", () => {
+    expect(flagged(["--brand", "not-a-real-property"], ["ie 11"])).toEqual([]);
+    expect(flagged(["container-type"], ["op_mini all", "kaios 2.5"])).toEqual([]);
+    expect(flagged(["container-type"], ["safari TP"])).toEqual([]);
+  });
+
+  it("does not guess about vendor prefixes", () => {
+    expect(flagged(["user-select"], ["safari 17"])).toEqual([]);
   });
 });
 
-describe("connected · resolveTargets (browserslist wrapper)", () => {
-  it("returns a non-empty list of '<browser> <version>' tokens for the default query", () => {
+describe("resolveTargets", () => {
+  it("reads the project's own list", () => {
+    const project = mkdtempSync(join(tmpdir(), "loupe-targets-"));
+    writeFileSync(join(project, ".browserslistrc"), "chrome 99\n");
+    expect(resolveTargets(project)).toEqual(["chrome 99"]);
+  });
+
+  it("uses the common defaults without a project, wherever the daemon was started", () => {
     const targets = resolveTargets();
-    expect(targets.length).toBeGreaterThan(0);
+    expect(targets.length).toBeGreaterThan(5);
     expect(targets.every((t) => /\S+\s+\S+/.test(t))).toBe(true);
-  });
-});
-
-describe("connected · bcdBrowser (name mapping)", () => {
-  it("maps browserslist names to BCD keys and drops unmappable ones", () => {
-    expect(bcdBrowser("ie")).toBe("ie");
-    expect(bcdBrowser("ios_saf")).toBe("safari_ios");
-    expect(bcdBrowser("and_chr")).toBe("chrome_android");
-    expect(bcdBrowser("samsung")).toBe("samsunginternet_android");
-    expect(bcdBrowser("op_mini")).toBeUndefined();
   });
 });

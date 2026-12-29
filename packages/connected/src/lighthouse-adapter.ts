@@ -1,7 +1,6 @@
 import { launch } from "chrome-launcher";
-import { chromium } from "playwright";
-// lighthouse ships ESM; its default export is the runner function.
 import lighthouse from "lighthouse";
+import { chromium } from "playwright";
 
 export interface LighthouseScores {
   performance: number | null;
@@ -10,33 +9,29 @@ export interface LighthouseScores {
   seo: number | null;
 }
 
-// Lighthouse audit driving Playwright's bundled Chromium via chrome-launcher.
-export async function runLighthouse(url: string): Promise<LighthouseScores> {
+const CATEGORIES = ["performance", "accessibility", "best-practices", "seo"] as const;
+
+// Lighthouse drives its own browser, so it gets the same address guard and sandbox.
+export async function runLighthouse(url: string, proxy: string): Promise<LighthouseScores> {
   const chrome = await launch({
     chromePath: chromium.executablePath(),
-    chromeFlags: ["--headless=new", "--no-sandbox", "--disable-gpu"],
+    chromeFlags: [
+      "--headless=new",
+      "--disable-gpu",
+      `--proxy-server=${proxy}`,
+      "--proxy-bypass-list=<-loopback>",
+      ...(process.env["LOUPE_NO_SANDBOX"] ? ["--no-sandbox"] : []),
+    ],
   });
   try {
-    const runner = lighthouse as unknown as (
-      u: string,
-      flags: Record<string, unknown>,
-    ) => Promise<{ lhr: { categories: Record<string, { score: number | null } | undefined> } } | undefined>;
-    const result = await runner(url, {
-      port: chrome.port,
-      output: "json",
-      onlyCategories: ["performance", "accessibility", "best-practices", "seo"],
-      logLevel: "silent",
-    });
-    const cats = result?.lhr?.categories ?? {};
-    const pct = (c?: { score: number | null }): number | null =>
-      c && c.score != null ? Math.round(c.score * 100) : null;
-    return {
-      performance: pct(cats["performance"]),
-      accessibility: pct(cats["accessibility"]),
-      "best-practices": pct(cats["best-practices"]),
-      seo: pct(cats["seo"]),
+    const result = await lighthouse(url, { port: chrome.port, output: "json", onlyCategories: [...CATEGORIES], logLevel: "silent" });
+    if (result?.lhr.runtimeError) throw new Error(result.lhr.runtimeError.message);
+    const score = (id: string): number | null => {
+      const value = result?.lhr.categories[id]?.score;
+      return value == null ? null : Math.round(value * 100);
     };
+    return Object.fromEntries(CATEGORIES.map((id) => [id, score(id)])) as unknown as LighthouseScores;
   } finally {
-    await chrome.kill();
+    chrome.kill();
   }
 }

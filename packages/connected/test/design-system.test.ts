@@ -1,22 +1,22 @@
 import { describe, it, expect } from "vitest";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { loadDesignSystem } from "../src/design-system";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const systemApp = join(here, "fixtures", "system-app");
+function project(tokens?: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "loupe-tokens-"));
+  if (tokens) writeFileSync(join(dir, "loupe.tokens.json"), tokens);
+  return dir;
+}
 
 describe("loadDesignSystem", () => {
-  it("reads loupe.tokens.json from the project root", () => {
-    const sys = loadDesignSystem(systemApp);
-    expect(sys).not.toBeNull();
-    expect(sys?.fontSizes).toContain(16);
-    expect(sys?.colors).toContain("#2563eb");
-    expect(sys?.spacing).toContain(8);
-    expect(sys?.fontFamilies).toContain("Inter");
+  it("reads every list in loupe.tokens.json and skips values of the wrong kind", () => {
+    const tokens = '{"fontSizes":[16,"x",24],"colors":["#2563eb",3],"spacing":[8],"fontFamilies":["Inter"]}';
+    expect(loadDesignSystem(project(tokens))).toEqual({ fontSizes: [16, 24], colors: ["#2563eb"], spacing: [8], fontFamilies: ["Inter"] });
   });
 
-  it("returns null when no tokens file is present", () => {
-    expect(loadDesignSystem(here)).toBeNull();
+  it("is null when the file is missing, broken or empty", () => {
+    for (const tokens of [undefined, "not json", "[]", "null", '{"colors":[]}']) expect(loadDesignSystem(project(tokens))).toBeNull();
   });
 });

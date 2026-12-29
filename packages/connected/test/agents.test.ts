@@ -1,156 +1,144 @@
-import { describe, it, expect } from "vitest";
-import { analyzeElement, buildPacket } from "@loupe/engine";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  composeDispatch,
-  composeBatchDispatch,
-  composeTastePrompt,
-  runCommand,
-  gitDiffSummary,
-  augmentedPath,
-  agentNotFoundMessage,
-} from "../src/agents";
+import { agentCommand, augmentedPath, isAgent, projectFolder, run } from "../src/agents";
+import { changedFiles, snapshotFolder } from "../src/changed-files";
+import { useFakeAgents, type FakeAgents } from "./helpers/fake-agents";
 
-const packet = buildPacket(
-  { selector: ".ghost", tag: "button", styles: { color: "rgb(174, 182, 194)", backgroundColor: "rgb(255, 255, 255)" } },
-  analyzeElement({ selector: ".ghost", tag: "button", styles: { color: "rgb(174, 182, 194)", backgroundColor: "rgb(255, 255, 255)" } }),
-);
+const temp = (): string => realpathSync(mkdtempSync(join(tmpdir(), "loupe-agent-test-")));
+let agents: FakeAgents | undefined;
+afterEach(() => (agents?.restore(), (agents = undefined)));
 
-describe("composeDispatch: existing-session spawn fallback per agent", () => {
-  it("composes a headless Claude Code apply in the project root, carrying the packet", () => {
-    const d = composeDispatch("Claude Code", packet, "/repo");
-    expect(d.cmd).toBe("claude");
-    expect(d.args).toContain("-p");
-    expect(d.cwd).toBe("/repo");
-    expect(d.args.join("\n")).toMatch(/contrast/i);
+describe("which agent runs, and how", () => {
+  it("knows three agents and nothing else", () => {
+    for (const name of ["Claude Code", "Codex", "OpenCode"]) expect(isAgent(name)).toBe(true);
+    for (const name of ["BogusAgent", "toString", "", undefined, 3]) expect(isAgent(name)).toBe(false);
   });
 
-  it("composes codex exec with a writable sandbox", () => {
-    const d = composeDispatch("Codex", packet, "/repo");
-    expect(d.cmd).toBe("codex");
-    expect(d.args.slice(0, 3)).toEqual(["exec", "--sandbox", "workspace-write"]);
-    expect(d.cwd).toBe("/repo");
-  });
-
-  it("composes an opencode run", () => {
-    const d = composeDispatch("OpenCode", packet, "/repo");
-    expect(d.cmd).toBe("opencode");
-    expect(d.args[0]).toBe("run");
+  it("starts each one without a terminal, allowed to edit files", () => {
+    expect(agentCommand("Claude Code", "do it")).toEqual({ cmd: "claude", args: ["-p", "do it", "--permission-mode", "acceptEdits"] });
+    expect(agentCommand("Codex", "do it")).toEqual({ cmd: "codex", args: ["exec", "--sandbox", "workspace-write", "do it"] });
+    expect(agentCommand("OpenCode", "do it")).toEqual({ cmd: "opencode", args: ["run", "do it"] });
   });
 });
 
-describe("composeDispatch · user request", () => {
-  it("carries the user's requested change into the prompt alongside the context", () => {
-    const d = composeDispatch("Claude Code", packet, "/repo", "make it the primary blue and bigger");
-    const prompt = d.args.join("\n");
-    expect(prompt).toMatch(/make it the primary blue and bigger/);
-    expect(prompt).toMatch(/contrast/i);
+describe("projectFolder", () => {
+  it("accepts a folder, and opens ~ to the home folder", () => {
+    const dir = temp();
+    expect(projectFolder(dir)).toEqual({ folder: dir });
+    expect(projectFolder(`  ${dir}/  `)).toEqual({ folder: dir });
+    expect(projectFolder("~")).toEqual({ folder: realpathSync(homedir()) });
   });
 
-  it("falls back to fixing the findings when no request is given", () => {
-    const d = composeDispatch("Claude Code", packet, "/repo");
-    expect(d.args.join("\n")).toMatch(/highest-severity fix/i);
-  });
-});
-
-describe("composeBatchDispatch: fix everything from a page audit", () => {
-  const findings = analyzeElement({
-    selector: ".ghost",
-    tag: "button",
-    styles: { color: "rgb(174, 182, 194)", backgroundColor: "rgb(255, 255, 255)" },
-  });
-
-  it("composes a Claude Code apply carrying every finding and the page score", () => {
-    const d = composeBatchDispatch("Claude Code", findings, "/repo", undefined, {
-      url: "https://x.test",
-      score: 60,
-    });
-    expect(d.cmd).toBe("claude");
-    expect(d.cwd).toBe("/repo");
-    const prompt = d.args.join("\n");
-    expect(prompt).toMatch(/page audit/i);
-    expect(prompt).toMatch(/contrast/i);
-    expect(prompt).toMatch(/score 60\/100/);
-  });
-
-  it("carries the user's request across the whole page", () => {
-    const d = composeBatchDispatch("Codex", findings, "/repo", "tighten the visual hierarchy");
-    expect(d.cmd).toBe("codex");
-    expect(d.args.join("\n")).toMatch(/tighten the visual hierarchy/);
+  it("explains what is wrong with anything else", () => {
+    const file = join(temp(), "file");
+    writeFileSync(file, "");
+    expect(projectFolder("/no/such/folder")).toMatchObject({ problem: expect.stringMatching(/no folder at \/no\/such\/folder/) });
+    expect(projectFolder(file)).toMatchObject({ problem: expect.stringMatching(/is a file/) });
+    expect(projectFolder("code/app")).toMatchObject({ problem: expect.stringMatching(/full path/) });
+    expect(projectFolder("")).toMatchObject({ problem: expect.stringMatching(/project folder/i) });
   });
 });
 
-describe("runCommand: live output streaming", () => {
-  it("streams child output to onOutput as it runs and resolves ok on success", async () => {
-    const chunks: string[] = [];
-    const result = await runCommand(
-      { cmd: process.execPath, args: ["-e", "process.stdout.write('hello loupe')"], cwd: process.cwd() },
-      10000,
-      (c) => chunks.push(c),
-    );
-    expect(result.ok).toBe(true);
-    expect(chunks.join("")).toMatch(/hello loupe/);
-    expect(result.stdout).toMatch(/hello loupe/);
+describe("run", () => {
+  it("streams what the agent says and reports how it ended", async () => {
+    agents = useFakeAgents("echo hello; echo oops >&2; exit 3");
+    let said = "";
+    const job = run(agentCommand("Claude Code", "the prompt"), temp(), (chunk) => (said += chunk));
+    expect(await job.done).toEqual({ end: "failed", message: expect.stringMatching(/code 3/) });
+    expect(said).toMatch(/hello/);
+    expect(said).toMatch(/oops/);
+    expect(agents.starts()).toHaveLength(1);
+    expect(agents.prompt()).toContain("the prompt");
   });
 
-  it("resolves ok:false for a non-zero exit instead of throwing", async () => {
-    const result = await runCommand(
-      { cmd: process.execPath, args: ["-e", "process.exit(3)"], cwd: process.cwd() },
-      10000,
-    );
-    expect(result.ok).toBe(false);
-    expect(result.code).toBe(3);
+  it("stops the agent and everything it started", async () => {
+    const dir = temp();
+    // The agent starts a helper of its own that would write a file two seconds from now.
+    agents = useFakeAgents(`(sleep 2; touch "${dir}/late") & sleep 30`);
+    const job = run(agentCommand("Codex", "x"), dir, () => {});
+    await new Promise((r) => setTimeout(r, 300));
+    job.stop();
+    expect(await job.done).toEqual({ end: "stopped" });
+    await new Promise((r) => setTimeout(r, 2200));
+    expect(() => realpathSync(join(dir, "late"))).toThrow();
   });
-});
 
-describe("gitDiffSummary", () => {
-  it("returns a string inside a git repo and null outside one", async () => {
-    const inRepo = await gitDiffSummary(process.cwd());
-    expect(typeof inRepo).toBe("string");
-    const notRepo = mkdtempSync(join(tmpdir(), "loupe-nogit-"));
-    expect(await gitDiffSummary(notRepo)).toBeNull();
+  it("names the program when it is not installed", async () => {
+    const job = run({ cmd: "loupe-no-such-agent", args: [] }, temp(), () => {});
+    expect(await job.done).toEqual({ end: "failed", message: expect.stringMatching(/could not find the program "loupe-no-such-agent"/) });
   });
-});
 
-describe("composeTastePrompt", () => {
-  it("asks for a 0 to 10 taste score and points back at the score tool", () => {
-    const p = composeTastePrompt(packet);
-    expect(p).toMatch(/0 to 10/);
-    expect(p).toMatch(/loupe_score_taste/);
-    expect(p).toMatch(/\.ghost/);
+  it("ends when the agent does, even if it left something running", async () => {
+    agents = useFakeAgents("sleep 5 & exit 0");
+    const started = Date.now();
+    expect(await run(agentCommand("Claude Code", "x"), temp(), () => {}).done).toEqual({ end: "finished" });
+    expect(Date.now() - started).toBeLessThan(3000);
   });
 });
 
-describe("augmentedPath: resolve agent CLIs under a stripped daemon PATH", () => {
-  it("appends common CLI bin dirs missing from PATH", () => {
-    const p = augmentedPath({ PATH: "/usr/bin", HOME: "/Users/x" });
-    expect(p).toMatch(/(^|:)\/opt\/homebrew\/bin(:|$)/);
-    expect(p).toContain("/Users/x/.local/bin");
-  });
-
-  it("keeps the existing PATH entries first so the user's PATH wins resolution", () => {
-    const p = augmentedPath({ PATH: "/usr/local/bin:/usr/bin", HOME: "/Users/x" });
-    expect(p.split(":")[0]).toBe("/usr/local/bin");
-  });
-
-  it("does not duplicate a dir already on PATH", () => {
-    const p = augmentedPath({ PATH: "/opt/homebrew/bin:/usr/bin", HOME: "/Users/x" });
-    expect(p.split(":").filter((d) => d === "/opt/homebrew/bin").length).toBe(1);
-  });
-
-  it("still adds system dirs when HOME is unset", () => {
-    const p = augmentedPath({ PATH: "/usr/bin" });
-    expect(p).toContain("/opt/homebrew/bin");
+describe("augmentedPath", () => {
+  it("keeps the user's own order first and adds the usual places once", () => {
+    const path = augmentedPath({ PATH: "/opt/homebrew/bin:/usr/bin", HOME: "/Users/x" }).split(":");
+    expect(path.slice(0, 2)).toEqual(["/opt/homebrew/bin", "/usr/bin"]);
+    expect(path).toContain("/Users/x/.local/bin");
+    expect(path.filter((d) => d === "/opt/homebrew/bin")).toHaveLength(1);
   });
 });
 
-describe("agentNotFoundMessage", () => {
-  it("names the missing command and includes the PATH the daemon saw", () => {
-    const msg = agentNotFoundMessage("claude", "/usr/bin:/opt/homebrew/bin");
-    expect(msg).toMatch(/claude/);
-    expect(msg).toMatch(/PATH=\/usr\/bin:\/opt\/homebrew\/bin/);
-    expect(msg).toMatch(/loupe serve/);
+describe("changedFiles: only what changed while the agent ran", () => {
+  const git = (cwd: string, ...args: string[]): string =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+  function repo(): string {
+    const dir = temp();
+    git(dir, "init", "-q");
+    for (const f of ["a.css", "b.css", "c.css"]) writeFileSync(join(dir, f), "1");
+    writeFileSync(join(dir, ".gitignore"), "node_modules\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "start");
+    return dir;
+  }
+
+  it("lists edited, new and deleted files, and leaves out edits made before", async () => {
+    const dir = repo();
+    writeFileSync(join(dir, "a.css"), "my own edit");
+    writeFileSync(join(dir, "mine.txt"), "my own new file");
+    const before = await snapshotFolder(dir);
+    writeFileSync(join(dir, "b.css"), "agent");
+    mkdirSync(join(dir, "new dir"));
+    writeFileSync(join(dir, "new dir", "made it.tsx"), "agent");
+    mkdirSync(join(dir, "node_modules"));
+    writeFileSync(join(dir, "node_modules", "x"), "ignored");
+    rmSync(join(dir, "c.css"));
+    expect(await changedFiles(dir, before)).toEqual(["b.css", "c.css", "new dir/made it.tsx"]);
+  });
+
+  it("notices a second edit to a file that was already changed", async () => {
+    const dir = repo();
+    writeFileSync(join(dir, "a.css"), "my own edit");
+    const before = await snapshotFolder(dir);
+    expect(await changedFiles(dir, before)).toEqual([]);
+    writeFileSync(join(dir, "a.css"), "agent on top");
+    expect(await changedFiles(dir, before)).toEqual(["a.css"]);
+  });
+
+  it("includes files the agent committed", async () => {
+    const dir = repo();
+    const before = await snapshotFolder(dir);
+    writeFileSync(join(dir, "b.css"), "agent");
+    git(dir, "commit", "-qam", "agent commit");
+    expect(await changedFiles(dir, before)).toEqual(["b.css"]);
+  });
+
+  it("works before the first commit, and is null outside git", async () => {
+    const fresh = temp();
+    git(fresh, "init", "-q");
+    const before = await snapshotFolder(fresh);
+    writeFileSync(join(fresh, "x"), "1");
+    expect(await changedFiles(fresh, before)).toEqual(["x"]);
+    expect(await snapshotFolder(temp())).toBeNull();
+    expect(await changedFiles(temp(), null)).toBeNull();
   });
 });

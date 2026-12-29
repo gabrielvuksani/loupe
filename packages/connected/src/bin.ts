@@ -1,93 +1,85 @@
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { runMcp } from "./mcp-server";
-import { startBridge } from "./ws-bridge";
-import { startHttpMcp, DEFAULT_HTTP_PORT } from "./http-mcp";
-import { createSelectionStore } from "./selection-store";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { installExtension } from "./extension-install";
+import { createSelectionStore } from "./selection-store";
 
-const mode = process.argv[2];
-const store = createSelectionStore();
+const BRIDGE_PORT = 8791;
+const HELP = `loupe finds accessibility and design problems on web pages, for you and your coding agent.
 
-// Opt-in via `serve --token`: the bridge then requires a matching ?token= from
-// the Lens. Off by default so Connected mode works with no extra step.
-const token = process.argv.includes("--token") ? randomUUID() : undefined;
+  npx loupe-cli extension [--dir <folder>]   Write the Chrome extension to ./loupe-extension
+  npx loupe-cli serve [--token]              Connect the extension and your agents on this computer
+  npx loupe-cli install-browser              Get the browser loupe opens pages in
+  npx loupe-cli mcp                          Talk to one agent over standard input and output
 
-// All logs go to stderr: in stdio MCP mode stdout is the protocol channel.
-function launchBridge(): void {
-  const wss = startBridge(8791, store, token);
-  wss.on("error", (e: unknown) => console.error(`loupe · bridge error: ${String(e)}`));
-  wss.on("listening", () => {
-    console.error("loupe · WebSocket bridge on ws://127.0.0.1:8791");
-    if (token) console.error(`loupe · bridge token (paste into the Lens panel): ${token}`);
-  });
-}
-
-function launchHttpMcp(): void {
-  const server = startHttpMcp(DEFAULT_HTTP_PORT, store);
-  server.on("error", (e: unknown) => console.error(`loupe · http mcp error: ${String(e)}`));
-  server.on("listening", () =>
-    console.error(`loupe · MCP over HTTP on http://127.0.0.1:${DEFAULT_HTTP_PORT}/mcp`),
-  );
-}
-
-const HELP = `loupe-cli · deterministic design + accessibility detection for your coding agent
-
-Usage:
-  npx loupe-cli serve          Start the daemon: WebSocket bridge (browser) + MCP over HTTP (agent)
-  npx loupe-cli extension      Unpack the Lens to ./loupe-extension to load in Chrome
-  npx loupe-cli mcp            Speak MCP over stdio (for: claude mcp add --transport stdio)
-  npx loupe-cli serve --token  Print a one-time token the bridge then requires
-
-After 'serve', register the MCP endpoint with your agent:
+While "serve" runs, add loupe to your agent once:
   claude mcp add --transport http loupe http://127.0.0.1:8792/mcp
-  codex  mcp add loupe --url http://127.0.0.1:8792/mcp
+  codex mcp add loupe --url http://127.0.0.1:8792/mcp
 
-Docs: https://github.com/gabrielvuksani/loupe
+More: https://github.com/gabrielvuksani/loupe
 `;
-function printHelp(): void {
-  console.log(HELP);
+
+function fail(message: string): never {
+  console.error(message);
+  process.exit(1);
 }
 
-if (mode === "help" || mode === "--help" || mode === "-h") {
-  printHelp();
-} else if (mode === "--bridge") {
-  launchBridge();
-} else if (mode === "--mcp" || mode === "mcp") {
-  runMcp(store).catch((e: unknown) => {
-    console.error(e);
-    process.exit(1);
-  });
-} else if (mode === "serve" || mode === "--serve") {
-  // The daemon: one process the user runs once. The browser connects to the WS
-  // bridge; every agent attaches to the HTTP MCP endpoint. They share one store,
-  // so an agent pulls exactly what the Lens selected. Run once, attach many.
-  launchBridge();
-  launchHttpMcp();
-} else if (mode === "extension") {
-  // Unpack the bundled Lens to a folder the user loads in Chrome, so the
-  // extension is one `npx loupe-cli extension` away with no repo clone or build.
-  const i = process.argv.indexOf("--dir");
-  const target = i > -1 && process.argv[i + 1] ? process.argv[i + 1]! : "loupe-extension";
-  const result = installExtension(target);
-  if (!result.ok) {
-    console.error(result.message);
-    process.exit(1);
+// The heavier parts are loaded only by the commands that use them.
+async function mcp(): Promise<void> {
+  const { runMcp } = await import("./mcp-server");
+  await runMcp();
+}
+
+async function serve(): Promise<void> {
+  const { startBridge } = await import("./ws-bridge");
+  const { startHttpMcp, DEFAULT_HTTP_PORT } = await import("./http-mcp");
+  const token = process.argv.includes("--token") ? randomUUID() : undefined;
+  const store = createSelectionStore();
+  const bridge = startBridge(BRIDGE_PORT, store, token);
+  const http = startHttpMcp(DEFAULT_HTTP_PORT, store);
+  for (const server of [bridge, http]) {
+    server.on("error", (e: NodeJS.ErrnoException) =>
+      fail(e.code === "EADDRINUSE" ? `Port ${(e as { port?: number }).port} is in use. Is loupe already running?` : `loupe could not start: ${e.message}`),
+    );
   }
-  console.log(`\nLoupe extension written to:\n  ${result.dir}\n`);
-  console.log("Load it in Chrome:");
-  console.log("  1. Open chrome://extensions");
-  console.log("  2. Turn on Developer mode (top right)");
-  console.log("  3. Click 'Load unpacked' and select the folder above");
-  console.log("  4. Click the Loupe icon to open the side panel\n");
-} else {
-  // No subcommand: print usage in an interactive terminal, but speak stdio MCP
-  // when piped, so `claude mcp add --transport stdio -- npx loupe-cli` still works.
-  if (process.stdin.isTTY) {
-    printHelp();
-  } else {
-    runMcp(store).catch((e: unknown) => {
-      console.error(e);
-      process.exit(1);
-    });
+  bridge.on("listening", () => {
+    console.error("loupe is running. Open the loupe panel in Chrome and choose Connected.");
+    if (token) console.error(`Token to paste into the panel: ${token}`);
+  });
+  http.on("listening", () => console.error(`Agents connect to http://127.0.0.1:${DEFAULT_HTTP_PORT}/mcp`));
+
+  // Agents run in their own process group, so loupe stops them before it ends.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.once(signal, () => void bridge.jobs.stopAll().then(() => process.exit(0)));
   }
 }
+
+function extension(): void {
+  const i = process.argv.indexOf("--dir");
+  const result = installExtension((i > -1 && process.argv[i + 1]) || "loupe-extension");
+  if (!result.ok) fail(result.message);
+  console.log(`The extension is in ${result.dir}
+
+To load it in Chrome:
+  1. Open chrome://extensions
+  2. Turn on Developer mode (top right)
+  3. Click "Load unpacked" and pick that folder
+  4. Click the loupe icon in the toolbar
+
+If loupe was already loaded from this folder, click its reload button instead.`);
+}
+
+// Playwright only runs the exact browser build it was made with, so use the copy loupe came with.
+function installBrowser(): void {
+  const cli = join(dirname(createRequire(import.meta.url).resolve("playwright/package.json")), "cli.js");
+  process.exit(spawnSync(process.execPath, [cli, "install", "chromium"], { stdio: "inherit" }).status ?? 1);
+}
+
+const command = process.argv[2]?.replace(/^--/, "");
+if (command === "mcp" || (command === undefined && !process.stdin.isTTY)) await mcp();
+else if (command === "serve") await serve();
+else if (command === "extension") extension();
+else if (command === "install-browser") installBrowser();
+else if (command === undefined || command === "help" || command === "-h") console.log(HELP);
+else fail(`loupe has no command "${process.argv[2]}".\n\n${HELP}`);

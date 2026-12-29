@@ -1,0 +1,117 @@
+import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium, type BrowserContext, type CDPSession, type Page } from "playwright";
+import { EXTENSION_ID } from "@loupe/engine";
+
+const BUILT = fileURLToPath(new URL("../../../extension/.output/chrome-mv3", import.meta.url));
+
+// The real built extension in a real browser. Only the port is changed, in a copy, so a test never
+// talks to a loupe that is running on this computer.
+export async function openBrowser(bridgePort = 1): Promise<BrowserContext> {
+  const dir = mkdtempSync(join(tmpdir(), "loupe-extension-"));
+  cpSync(BUILT, dir, { recursive: true });
+  let changed = 0;
+  for (const file of readdirSync(join(dir, "chunks"))) {
+    const path = join(dir, "chunks", file);
+    const code = readFileSync(path, "utf8");
+    if (!code.includes("127.0.0.1:8791")) continue;
+    writeFileSync(path, code.replaceAll("127.0.0.1:8791", `127.0.0.1:${bridgePort}`));
+    changed++;
+  }
+  if (changed !== 1) throw new Error("expected the bridge address in exactly one built file");
+  // The full browser: the smaller headless one cannot load extensions.
+  return chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), "loupe-profile-")), {
+    channel: "chromium",
+    headless: true,
+    viewport: { width: 1000, height: 800 },
+    args: [`--disable-extensions-except=${dir}`, `--load-extension=${dir}`],
+  });
+}
+
+// The panel, opened as a tab. It follows whichever tab is in front, like the real one.
+export async function openPanel(context: BrowserContext, width = 400): Promise<Page> {
+  const panel = await context.newPage();
+  await panel.setViewportSize({ width, height: 900 });
+  await panel.goto(`chrome-extension://${EXTENSION_ID}/sidepanel.html`);
+  return panel;
+}
+
+export async function connectPanel(panel: Page, folder: string): Promise<void> {
+  await panel.getByRole("radio", { name: "Connected" }).check();
+  // The panel remembers the last agent.
+  await panel.getByRole("radio", { name: "Claude Code" }).check();
+  await panel.getByLabel("Project folder").fill(folder);
+  await panel.getByLabel("Project folder").blur();
+  await panel.getByText("Connected", { exact: true }).and(panel.locator("#connection")).waitFor();
+}
+
+interface Node {
+  nodeId: number;
+  nodeName: string;
+  nodeValue: string;
+  attributes?: string[];
+  children?: Node[];
+  shadowRoots?: Node[];
+}
+
+// The popover sits in a closed shadow root, so scripts cannot reach it. The browser's own debugging
+// connection can see it, and clicks it with a real mouse press.
+export class Popover {
+  private constructor(private readonly page: Page, private readonly cdp: CDPSession) {}
+  static async of(page: Page): Promise<Popover> {
+    return new Popover(page, await page.context().newCDPSession(page));
+  }
+  private async find(match: (n: Node) => boolean): Promise<Node | undefined> {
+    const { root } = (await this.cdp.send("DOM.getDocument", { depth: -1, pierce: true })) as { root: Node };
+    const search = (n: Node, inside: boolean): Node | undefined => {
+      const here = inside || n.nodeName === "LOUPE-OVERLAY";
+      if (here && match(n)) return n;
+      for (const c of [...(n.shadowRoots ?? []), ...(n.children ?? [])]) {
+        const found = search(c, here);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    return search(root, false);
+  }
+  private attr = (n: Node, name: string): string | undefined => {
+    const i = (n.attributes ?? []).indexOf(name);
+    return i % 2 === 0 ? n.attributes![i + 1] : undefined;
+  };
+  private box = (): Promise<Node | undefined> => this.find((n) => this.attr(n, "class") === "popover" && this.attr(n, "hidden") === undefined);
+  // Its text, or "" when it is closed.
+  async text(): Promise<string> {
+    const read = (n: Node): string => (n.nodeName === "#text" ? n.nodeValue : (n.children ?? []).map(read).join(" "));
+    const box = await this.box();
+    return box ? read(box).replace(/\s+/g, " ").trim() : "";
+  }
+  async waitFor(pattern: RegExp): Promise<string> {
+    let text = "";
+    for (let i = 0; i < 200; i++) {
+      text = await this.text();
+      if (pattern.test(text)) return text;
+      await this.page.waitForTimeout(50);
+    }
+    throw new Error(`the popover never said ${pattern}. It says: "${text}"`);
+  }
+  async rect(): Promise<{ left: number; top: number; right: number; bottom: number }> {
+    const { model } = await this.cdp.send("DOM.getBoxModel", { nodeId: (await this.box())!.nodeId });
+    const [left, top, , , right, bottom] = model.border as [number, number, number, number, number, number, number, number];
+    return { left, top, right, bottom };
+  }
+  async press(action: string): Promise<void> {
+    const button = await this.find((n) => this.attr(n, "data-do") === action);
+    if (!button) throw new Error(`the popover has no "${action}" button`);
+    await this.cdp.send("DOM.scrollIntoViewIfNeeded", { nodeId: button.nodeId });
+    const { model } = await this.cdp.send("DOM.getBoxModel", { nodeId: button.nodeId });
+    const [x1, y1, , , x2, y2] = model.border as [number, number, number, number, number, number];
+    await this.page.mouse.click((x1 + x2) / 2, (y1 + y2) / 2);
+  }
+  // Which button has focus, by what it does.
+  async focused(): Promise<string | undefined> {
+    const { nodes } = (await this.cdp.send("Accessibility.getFullAXTree")) as { nodes: Array<{ properties?: Array<{ name: string; value: { value: unknown } }>; name?: { value: string } }> };
+    return nodes.filter((n) => n.properties?.some((p) => p.name === "focused" && p.value.value === true)).at(-1)?.name?.value;
+  }
+}
