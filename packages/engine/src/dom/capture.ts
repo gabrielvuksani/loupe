@@ -1,7 +1,7 @@
 import { parseColor } from "../contrast";
 import type { ElementSnapshot, PageSnapshot, SourceLocation } from "../types";
 import { hundredths } from "../system";
-import { describe, elementsIn, ownText } from "./selector";
+import { childrenOf, describe, elementsIn, idOf, ownText } from "./selector";
 
 const IDENTIFYING_ATTRS = ["id", "data-testid", "data-test", "data-cy", "name", "type", "href", "aria-label", "placeholder", "role", "title", "for"];
 const LANDMARKS = new Set(["header", "nav", "main", "footer", "aside", "section", "article", "form", "ul", "ol", "table"]);
@@ -18,7 +18,7 @@ export function captureElement(el: Element): ElementSnapshot {
   const source = sourceOf(el);
   const attrs = attrsOf(el);
   const ancestors = ancestorsOf(el);
-  const twins = Array.from(el.parentElement?.children ?? []).filter((c) => c.localName === el.localName);
+  const twins = (el.parentElement ? childrenOf(el.parentElement) : []).filter((c) => c.localName === el.localName);
   const snapshot: ElementSnapshot = {
     ...describe(el),
     tag: el.localName,
@@ -101,7 +101,7 @@ function attrsOf(el: Element): Record<string, string> {
 function ancestorsOf(el: Element): NonNullable<ElementSnapshot["ancestors"]> {
   const path: NonNullable<ElementSnapshot["ancestors"]> = [];
   for (let n = el.parentElement; n && n.localName !== "html" && path.length < 4; n = n.parentElement) {
-    const id = n.id || undefined;
+    const id = idOf(n) || undefined;
     const role = n.getAttribute("role") || undefined;
     const cls = n.classList[0];
     if (LANDMARKS.has(n.localName) || id || role || cls) {

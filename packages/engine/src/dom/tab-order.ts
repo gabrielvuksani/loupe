@@ -1,4 +1,4 @@
-import { OVERLAY_TAG } from "./selector";
+import { childrenOf, OVERLAY_TAG } from "./selector";
 
 const NATIVE = 'a[href], button, input:not([type="hidden"]), select, textarea, iframe, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"])';
 
@@ -24,7 +24,7 @@ function stopsIn(els: Iterable<Element>): Element[] {
     const tabindex = tabindexOf(el);
     const own = isStop(el) ? [el] : [];
     if (el.shadowRoot) {
-      const stops = [...(el.shadowRoot.delegatesFocus ? [] : own), ...stopsIn(el.shadowRoot.children)];
+      const stops = [...(el.shadowRoot.delegatesFocus ? [] : own), ...stopsIn(childrenOf(el.shadowRoot))];
       places.push({ tabindex, stops });
       return;
     }
@@ -32,7 +32,7 @@ function stopsIn(els: Iterable<Element>): Element[] {
     if (slotted.length) places.push({ tabindex, stops: stopsIn(slotted) });
     else {
       if (own.length) places.push({ tabindex, stops: own });
-      for (const child of el.children) visit(child);
+      childrenOf(el).forEach(visit);
     }
   };
   for (const el of els) visit(el);
@@ -50,7 +50,7 @@ function isStop(el: Element): boolean {
   if (el.matches('input[type="radio"]')) return isRadioStop(el as HTMLInputElement);
   if (el.matches(NATIVE) || /^\s*-?\d/.test(el.getAttribute("tabindex") ?? "")) return true;
   if (el.localName === "summary") return el.parentElement?.querySelector(":scope > summary") === el && el.parentElement.localName === "details";
-  return isScrollArea(el) && !stopsIn(el.children).length;
+  return isScrollArea(el) && !stopsIn(childrenOf(el)).length;
 }
 
 // A group of radio buttons is one stop: the chosen one, or the first when none is.

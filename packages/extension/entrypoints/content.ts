@@ -1,4 +1,4 @@
-import { elementPrompt, parentOf, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
+import { childrenOf, elementPrompt, parentOf, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
 import type { AppliedChange, InPage } from "@loupe/engine/in-page";
 import { addressOf } from "./lib/address";
 import { simulate } from "./lib/color-vision";
@@ -164,8 +164,8 @@ export default defineContentScript({
     // Move through the page's structure: up to the parent, down into the first child, or sideways.
     function step(el: Element, key: string): Element | undefined {
       if (key === "ArrowUp") return el === document.body ? undefined : (el.parentElement ?? undefined);
-      if (key === "ArrowDown") return visible(el.children)[0];
-      const row = visible(el.parentElement?.children ?? []);
+      if (key === "ArrowDown") return visible(childrenOf(el))[0];
+      const row = visible(el.parentElement ? childrenOf(el.parentElement) : []);
       if (key === "ArrowLeft") return row[row.indexOf(el) - 1];
       if (key === "ArrowRight") return row[row.indexOf(el) + 1];
       return undefined;

@@ -7,6 +7,15 @@ export const VISION_FILTER_ID = "loupe-color-vision";
 
 type Root = Document | ShadowRoot;
 
+// A form answers to the names of its fields, so form.children can be a field called "children", and
+// form.id one called "id". These two ask in a way no field can answer.
+export function childrenOf(parent: ParentNode): Element[] {
+  const children: Element[] = [];
+  for (let c = parent.firstElementChild; c; c = c.nextElementSibling) children.push(c);
+  return children;
+}
+export const idOf = (el: Element): string => el.getAttribute("id") ?? "";
+
 export interface Place {
   selector: string;
   label: string;
@@ -21,7 +30,8 @@ function exactSelector(el: Element): string {
   const root = el.getRootNode() as Root;
   const path: string[] = [];
   for (let node: Element | null = el; node; node = node.parentElement) {
-    const byId = node.id ? `#${CSS.escape(node.id)}` : "";
+    const id = idOf(node);
+    const byId = id ? `#${CSS.escape(id)}` : "";
     path.unshift(byId && matchesOnly(root, byId, node) ? byId : step(node));
     if (matchesOnly(root, path.join(" > "), el)) break;
     // Pin the top of a shadow root, in case the same path also exists deeper down.
@@ -33,7 +43,7 @@ function exactSelector(el: Element): string {
 
 function step(el: Element): string {
   const tag = CSS.escape(el.localName);
-  const siblings = Array.from(el.parentNode?.children ?? []).filter((c) => c.localName === el.localName);
+  const siblings = (el.parentNode ? childrenOf(el.parentNode) : []).filter((c) => c.localName === el.localName);
   return siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(el) + 1})` : tag;
 }
 
@@ -44,7 +54,7 @@ function matchesOnly(root: Root, selector: string, el: Element): boolean {
 
 function shortLabel(el: Element): string {
   if (el === el.ownerDocument.documentElement) return "Whole page";
-  if (el.id) return `${el.localName}#${el.id}`;
+  if (idOf(el)) return `${el.localName}#${idOf(el)}`;
   return el.classList[0] ? `${el.localName}.${el.classList[0]}` : step(el);
 }
 
@@ -101,5 +111,5 @@ export function* elementsIn(scope: Element | ShadowRoot): Generator<Element> {
     yield scope;
     if (scope.shadowRoot) yield* elementsIn(scope.shadowRoot);
   }
-  for (const child of Array.from(scope.children)) yield* elementsIn(child);
+  for (const child of childrenOf(scope)) yield* elementsIn(child);
 }

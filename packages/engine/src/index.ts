@@ -10,7 +10,7 @@ export { focusFindings } from "./focus";
 export { profileDelta } from "./viewport";
 export { reducedMotionFindings } from "./motion";
 export { EXTENSION_ID, EXTENSION_KEY } from "./identity";
-export { OVERLAY_TAG, parentOf, seenElement, VISION_FILTER_ID } from "./dom/selector";
+export { childrenOf, OVERLAY_TAG, parentOf, seenElement, VISION_FILTER_ID } from "./dom/selector";
 export type {
   Audit,
   ComputedFix,

@@ -319,6 +319,17 @@ describe("a whole page", () => {
     expect(a.findings[0]!.selector).toMatch(/my-card >>> /);
   });
 
+  it("looks inside a form whose fields are called children and id", async () => {
+    await load(`<form class="book"><input name="children" id="n" aria-label="Children"><input name="id" type="hidden"><a id="more" href="/x" style="display:block;height:50px">click here</a></form>`);
+    const seen = await page.evaluate(async () => ({
+      notes: (await __loupe.audit()).findings.map((f) => `${f.ruleId} ${f.selector}`),
+      stops: __loupe.tabStops().map((s) => s.el.getAttribute("id")),
+      form: __loupe.describe(document.querySelector("form")!),
+      around: (await __loupe.inspect(document.querySelector("#more")!)).ancestors,
+    }));
+    expect(seen).toEqual({ notes: ["link-text #more"], stops: ["n", "more"], form: { selector: "form", label: "form.book" }, around: [{ tag: "main" }, { tag: "form", cls: "book" }] });
+  });
+
   it("says that embedded frames were not checked", async () => {
     const a = await audit(`<iframe title="ad" srcdoc="<p style='color:#eee'>hi</p>" width="200" height="100"></iframe>`);
     expect(a.notChecked.join()).toMatch(/1 embedded frame/);
