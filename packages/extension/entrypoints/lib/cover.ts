@@ -48,10 +48,17 @@ export async function coverTyped({ typedField, visionFilter, hide, until, grace,
     // An editor can hold anything, so it always counts.
     const holdsTyped = (el: Element): boolean =>
       el.matches(typedField) ? (el as HTMLInputElement).value !== "" || (el as HTMLInputElement).validity.badInput || el.matches(":autofill") : el.matches(EDITOR) && !el.parentElement?.matches(EDITOR);
+    // Many code fields are clear, and an element right beside them shows the same text in colors.
+    const letters = (text: string): string => text.replace(/\s+/g, "");
+    const paintedBeside = (field: Element): Element[] => {
+      const text = letters((field as HTMLInputElement).value ?? "");
+      return [field.previousElementSibling, field.nextElementSibling].filter((el) => el !== null && text !== "" && letters(el.textContent) === text) as Element[];
+    };
     const typed = (): Element[] => {
       all.length = 0;
       walk(document);
-      return all.filter((el) => holdsTyped(el) && (el.checkVisibility() || getComputedStyle(el).display === "contents"));
+      const held = all.filter(holdsTyped);
+      return [...held, ...held.flatMap(paintedBeside)].filter((el) => el.checkVisibility() || getComputedStyle(el).display === "contents");
     };
     // The page's own style can be stronger, an element can have no box to cut, and an open menu is
     // drawn apart from the editor it is in.

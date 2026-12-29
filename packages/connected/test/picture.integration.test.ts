@@ -53,6 +53,8 @@ const PAINTED: Record<string, string> = {
   "a part of a date": `<input type="date" class="part" data-type="{p}" style="${BOX}">`,
   "a number that is none": `<input type="number" class="part" data-type="{n}e" style="${BOX}">`,
   "a chosen file": `<input type="file" style="${BOX}">`,
+  // The way many code fields are made: the letters are in an element behind or over a clear field.
+  "words in colors behind a clear field": `<div style="position:relative"><pre style="position:absolute;inset:0;margin:0;font:26px Arial;pointer-events:none"><b style="color:#c00">{v}</b><br></pre><textarea style="${BOX}position:relative;color:transparent;background:none">{v}</textarea></div>`,
 };
 const CSS = `
   body{margin:0} .row{position:absolute;width:320px;height:46px;overflow:hidden}
@@ -129,7 +131,7 @@ beforeAll(async () => {
       case "/framed-insists": return html(`<!doctype html>${typed}${button}<iframe src="${other}/insists"></iframe>`);
       // Filled in, and not to be seen. Many sites keep their sign-in form like this.
       case "/unseen": return html(`<!doctype html>${typed}${button}<form style="display:none"><input value="jane@site.test"></form><input type="hidden" value="tok"><div style="content-visibility:hidden"><input value="x"></div>`);
-      case "/form": return html(`<!doctype html><style>input,textarea{display:block;margin:10px;width:300px;height:40px;box-sizing:border-box;border:4px solid #0a0;background:#fff}</style><div id="box" style="width:340px"><input id="full" value="Jane Doe"><input id="empty" placeholder="City"><input id="filled-in"><input type="checkbox" checked><input type="range"><button id="go">Go</button></div>`);
+      case "/form": return html(`<!doctype html><style>input,textarea{display:block;margin:10px;width:300px;height:40px;box-sizing:border-box;border:4px solid #0a0;background:#fff}</style><div id="box" style="width:340px"><input id="full" value="Jane Doe"><input id="empty" placeholder="City"><input id="filled-in"><input type="checkbox" checked><input type="range"><button id="go">Go</button></div><nav id="next" style="position:absolute;left:500px;top:20px;width:200px;height:60px;background:#0a0">Jane Doe and others</nav>`);
       case "/busy": return html(`<!doctype html><input id="card" value="4111"><script>setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end; ); }, 300)</script>`);
       case "/never-ends": return void (waiting.add(res), res.writeHead(200, { "content-type": "text/html" }).write("<!doctype html><p>And then nothing"));
       default: return void waiting.add(res);
@@ -465,6 +467,8 @@ describe("what the picture does show", () => {
     const boxes = await page.$$eval("#full, #empty, #filled-in", (els) => els.map((el) => { const { x, y, width, height } = el.getBoundingClientRect(); return { x, y, width, height }; }));
     expect(boxes.map((box) => colors(seen, box) > 1000)).toEqual([true, true, true]);
     expect(boxes.map((box) => colors(png, box) > 1000)).toEqual([false, true, false]);
+    // What only mentions the same words is the page's own.
+    expect(colors(png, { x: 510, y: 60, width: 100, height: 15 })).toBeGreaterThan(1000);
     // Everything below the fields is the same, to the last pixel.
     const below = Math.ceil(boxes[2]!.y + boxes[2]!.height) * png.width * 4;
     expect(png.data.subarray(below, 700 * png.width * 4).equals(seen.data.subarray(below, 700 * png.width * 4))).toBe(true);
