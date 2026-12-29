@@ -1,29 +1,13 @@
-import { VISION_FILTER_ID } from "@loupe/engine";
+import { TYPED_FIELD, VISION_FILTER_ID } from "@loupe/engine";
+import { coverTyped, type Cover, type CoverOptions } from "./lib/cover";
 import { cropRect } from "./lib/crop";
-import { replyWith, type ToBackground } from "./lib/messages";
-
-// Only for the function below that runs in the page, where this is what Chrome calls it.
-declare const chrome: { dom: { openOrClosedShadowRoot(el: HTMLElement): ShadowRoot | null } };
+import { replyWith, type Picture, type ToBackground } from "./lib/messages";
 
 const PICTURE_MARGIN = 6;
-// Long enough on a busy computer. A frame that never answers costs this much, and only the picture.
+// Long enough on a busy computer. It starts when a picture is asked for. A frame that never answers
+// costs this much, and only the picture.
 const PICTURE_LIMIT_MS = 1000;
 const UNCOVER_LIMIT_MS = 200;
-
-// While the picture is taken, nothing shows what people typed. A field keeps its box, and every way
-// its letters can be painted is off. An editor can hold anything, so it is left out as a whole.
-const FIELD = ":is(input:not([type=submit], [type=button], [type=reset]), textarea):not(:placeholder-shown)";
-const EDITOR = ":read-write:not(input, textarea)";
-const NO_LETTERS = "-webkit-text-fill-color: transparent !important; text-shadow: none !important; -webkit-text-stroke-width: 0 !important;";
-// Without the end of the transitions the old color would stay on screen for a moment.
-const COVERED = "{ opacity: 0 !important; transition: none !important; }";
-const FOR_PICTURE = `
-  ${FIELD} { ${NO_LETTERS} background-clip: border-box !important; caret-color: transparent !important; transition: none !important; }
-  ${FIELD}::selection { ${NO_LETTERS} color: transparent !important; }
-  ${FIELD}::-webkit-datetime-edit, ${EDITOR} ${COVERED}
-  html[style*="${VISION_FILTER_ID}"] { filter: none !important; }`;
-// How far a highlight reaches says how long the text is. Chrome only clears it for a style of the page.
-const NO_HIGHLIGHT = `${FIELD}::selection { color: transparent !important; background: transparent !important; }`;
 
 export default defineBackground(() => {
   void browser.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
@@ -32,8 +16,8 @@ export default defineBackground(() => {
     const tab = sender.tab;
     if (tab?.id === undefined) return undefined;
     if (message.type === "load-checks") return replyWith(browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["/in-page.js"] }).then(() => ({})), reply);
-    if (message.type === "picture") return replyWith(inTurn(tab.id, () => picture(tab.id!, tab.windowId, message)).then((image) => ({ image })), reply);
-    if (message.type === "uncover") return replyWith(uncover(tab.id), reply);
+    if (message.type === "picture") return replyWith(picture(tab.id, tab.windowId, message), reply);
+    if (message.type === "no-picture") return replyWith(callOff(tab.id), reply);
     return undefined;
   });
 
@@ -41,6 +25,8 @@ export default defineBackground(() => {
     if (command === "toggle-inspect") void toggleInspect();
   });
 });
+
+type Asked = Extract<ToBackground, { type: "picture" }>;
 
 // One picture of a tab at a time. The end of one would show again what the next is still hiding.
 const last = new Map<number, Promise<unknown>>();
@@ -51,45 +37,81 @@ function inTurn<T>(tabId: number, job: () => Promise<T>): Promise<T> {
   return next;
 }
 
-// Fields for a card number are often in a frame of their own.
-const everyFrame = (tabId: number) => ({ tabId, allFrames: true });
-const styles = (tabId: number) => [
-  { target: everyFrame(tabId), css: FOR_PICTURE, origin: "USER" as const },
-  { target: everyFrame(tabId), css: NO_HIGHLIGHT, origin: "AUTHOR" as const },
-];
+// How to end the pictures that are waiting or being taken, by tab.
+const underWay = new Map<number, Set<() => void>>();
+// Nobody wants them any more, or Chrome ended this script halfway through one.
+async function callOff(tabId: number): Promise<void> {
+  for (const end of underWay.get(tabId) ?? []) end();
+  await uncover(tabId);
+}
 
-// What is on screen in this tab, without what people typed. Null when it is not on screen, when
-// something typed could still be seen, or when a frame takes too long.
-async function screenOf(tabId: number, windowId: number): Promise<string | null> {
-  const take = async (): Promise<string | null> => {
-    await Promise.all(styles(tabId).map((css) => browser.scripting.insertCSS(css)));
-    // Now, and not when the frame has loaded: some never do.
-    const frames = await browser.scripting.executeScript({ target: everyFrame(tabId), injectImmediately: true, func: coverInShadowRoots, args: [`${FIELD}, ${EDITOR}`, COVERED, PICTURE_LIMIT_MS] });
-    // A frame without an answer has gone, or is loading another page, as advertising often does.
-    if (frames.some((f) => f.result === false) || !(await isOnScreen(tabId))) return null;
-    const screen = await browser.tabs.captureVisibleTab(windowId, { format: "png" });
-    return (await isOnScreen(tabId)) ? screen : null;
-  };
+// A picture of one element, without what people typed. Null when it is not on screen, when something
+// typed could still be seen, or when its time is up. After that nothing more is hidden or taken.
+async function picture(tabId: number, windowId: number, asked: Asked): Promise<Picture> {
+  const until = Date.now() + PICTURE_LIMIT_MS;
+  let over = false;
+  let started = false;
+  let end = (): void => {};
+  const ended = new Promise<null>((done) => {
+    end = () => {
+      over = true;
+      done(null);
+    };
+  });
+  const timer = setTimeout(end, PICTURE_LIMIT_MS);
+  const ends = underWay.get(tabId) ?? new Set();
+  underWay.set(tabId, ends.add(end));
+  const job = inTurn(tabId, async () => {
+    if (over) return null;
+    started = true;
+    try {
+      return await Promise.race([take(tabId, windowId, asked, until, () => over), ended]);
+    } finally {
+      // The check that follows reads the page's styles, so nothing may be hidden by then.
+      await uncover(tabId);
+    }
+  });
   try {
-    return await Promise.race([take(), nothingAfter(PICTURE_LIMIT_MS)]);
+    await Promise.race([job, ended]);
+    return ((started && (await job)) || { image: null, fieldsLeftOut: false });
   } finally {
-    // The check that follows reads the page's styles, so these have to be gone. A frame that is late
-    // with everything else is late with this too, and is not waited for.
-    await Promise.race([uncover(tabId).catch(() => {}), nothingAfter(UNCOVER_LIMIT_MS)]);
+    clearTimeout(timer);
+    ends.delete(end);
+    if (!ends.size) underWay.delete(tabId);
   }
 }
-const nothingAfter = (ms: number): Promise<null> => new Promise((r) => setTimeout(() => r(null), ms));
 
-const uncover = (tabId: number): Promise<unknown> =>
-  Promise.all([
-    ...styles(tabId).map((css) => browser.scripting.removeCSS(css)),
-    browser.scripting.executeScript({ target: everyFrame(tabId), injectImmediately: true, func: () => (globalThis as { __loupeUncover?: () => void }).__loupeUncover?.() }),
-  ]);
+async function take(tabId: number, windowId: number, { rect, dpr }: Asked, until: number, isOver: () => boolean): Promise<Picture | null> {
+  const area = { left: rect.left - PICTURE_MARGIN, top: rect.top - PICTURE_MARGIN, right: rect.left + rect.width + PICTURE_MARGIN, bottom: rect.top + rect.height + PICTURE_MARGIN };
+  // Null when a frame said no. One without an answer has gone, or is loading another page, as
+  // advertising often does.
+  const look = async (hide: boolean): Promise<Cover[] | null> => {
+    const options: CoverOptions = { typedField: TYPED_FIELD, visionFilter: VISION_FILTER_ID, hide, until, grace: UNCOVER_LIMIT_MS, area };
+    // Now, and not when a frame has loaded: some never do.
+    const frames = await browser.scripting.executeScript({ target: everyFrame(tabId), injectImmediately: true, func: coverTyped, args: [options] });
+    return frames.some((f) => f.result === false) ? null : frames.flatMap((f) => (f.result as Cover | undefined) ?? []);
+  };
+  if (!(await look(true)) || !(await isOnScreen(tabId)) || isOver()) return null;
+  const screen = await browser.tabs.captureVisibleTab(windowId, { format: "png" });
+  // Again, because something can be typed or filled in at any moment.
+  const covers = isOver() ? null : await look(false);
+  if (!covers || !(await isOnScreen(tabId)) || isOver()) return null;
+  const image = await crop(screen, rect, dpr);
+  const frameInArea = covers.some((c) => c.isTop && c.frameInArea);
+  return { image, fieldsLeftOut: covers.some((c) => c.inArea && (c.isTop || frameInArea)) };
+}
 
-// A picture of one element.
-async function picture(tabId: number, windowId: number, { rect, dpr }: Extract<ToBackground, { type: "picture" }>): Promise<string | null> {
-  const screen = await screenOf(tabId, windowId);
-  if (!screen) return null;
+// Fields for a card number are often in a frame of their own.
+const everyFrame = (tabId: number) => ({ tabId, allFrames: true });
+const isOnScreen = async (tabId: number): Promise<boolean> => (await browser.tabs.get(tabId)).active;
+
+// A frame that is late with everything else is late with this too, and is not waited for.
+async function uncover(tabId: number): Promise<void> {
+  const shown = browser.scripting.executeScript({ target: everyFrame(tabId), injectImmediately: true, func: () => (globalThis as { __loupeUncover?: () => void }).__loupeUncover?.() });
+  await Promise.race([shown.catch(() => {}), new Promise((done) => setTimeout(done, UNCOVER_LIMIT_MS))]);
+}
+
+async function crop(screen: string, rect: Asked["rect"], dpr: number): Promise<string | null> {
   const image = await createImageBitmap(await (await fetch(screen)).blob());
   const { sx, sy, sw, sh } = cropRect(rect, dpr, image, PICTURE_MARGIN);
   if (sw < 1 || sh < 1) return null;
@@ -100,39 +122,6 @@ async function picture(tabId: number, windowId: number, { rect, dpr }: Extract<T
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return `data:image/png;base64,${btoa(binary)}`;
 }
-
-// Runs in every frame. Styles put into a page leave what its shadow roots already show as it is, so
-// each root gets its own for the moment of the picture. The layer makes them win from the root's own
-// styles. The answer is whether everything typed is out of sight, once that has been drawn.
-async function coverInShadowRoots(typed: string, covered: string, limit: number): Promise<boolean> {
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(`@layer { ${typed} ${covered} }`);
-  const roots: ShadowRoot[] = [];
-  const look = (within: Document | ShadowRoot): void => {
-    for (const el of within.querySelectorAll<HTMLElement>("*")) {
-      const root = el instanceof HTMLElement ? chrome.dom.openOrClosedShadowRoot(el) : null;
-      if (!root) continue;
-      root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
-      roots.push(root);
-      look(root);
-    }
-  };
-  look(document);
-  const uncover = (): void => {
-    for (const root of roots.splice(0)) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet);
-  };
-  Object.assign(globalThis, { __loupeUncover: uncover });
-  // In case nobody asks for it: this frame can be so late that the picture is long over.
-  setTimeout(uncover, limit);
-  // Two frames, so everything has been drawn without them. A frame that is out of view never draws.
-  await new Promise<void>((done) => {
-    setTimeout(done, 200);
-    requestAnimationFrame(() => requestAnimationFrame(() => done()));
-  });
-  return roots.every((root) => [...root.querySelectorAll(typed)].every((el) => getComputedStyle(el).opacity === "0"));
-}
-
-const isOnScreen = async (tabId: number): Promise<boolean> => (await browser.tabs.get(tabId)).active;
 
 // The keyboard shortcut. It works without the panel, and on tabs that were open before loupe was.
 async function toggleInspect(): Promise<void> {

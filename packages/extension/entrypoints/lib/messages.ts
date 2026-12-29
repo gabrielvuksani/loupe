@@ -68,8 +68,15 @@ export interface Replies {
 export type ToBackground =
   | { type: "load-checks" }
   | { type: "picture"; rect: { left: number; top: number; width: number; height: number }; dpr: number }
-  // Show again what was hidden for a picture, when that ended halfway.
-  | { type: "uncover" };
+  // Nobody waits for the pictures of this page any more. What was hidden for one shows again.
+  | { type: "no-picture" };
+
+export interface Picture {
+  // Null when there is none to be had.
+  image: string | null;
+  // It has empty spaces where filled fields are.
+  fieldsLeftOut: boolean;
+}
 
 export type Reply<T> = { ok: T } | { error: string };
 

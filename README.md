@@ -122,7 +122,7 @@ loupe has no server, no account and no analytics.
   - **An agent that asks for your pick:** the same as with an element, and a picture of it. This can be any agent you added loupe to, not only the one chosen in the panel.
 
   Agents send what they get to their own AI provider, like everything else you give them.
-- What people typed into form fields is left out of the text, the names, the HTML and the picture.
+- What people typed into form fields is left out of the text, the names, the HTML and the picture. In the picture a filled field is an empty space.
 
 The extension asks for access to every site because you can use it on any page. It only reads a page when you scan it or pick something on it.
 

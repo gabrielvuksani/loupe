@@ -165,9 +165,10 @@ export function pagePrompt(findings: readonly Finding[], request?: string, page:
   );
 }
 
-// What an agent gets when it asks what the user picked.
+// What an agent gets when it asks what the user picked, together with the picture.
 export function selectionText(packet: ElementPacket, request: string | null): string {
-  return prompt(packetBlocks(packet), request?.trim() ? `User request: ${request.trim()}` : "", MAX_ANSWER_BYTES, "The user's request is too long to give to you together with the element they picked. Ask them to make it shorter.");
+  const after = [packet.fieldsLeftOut ? "The picture has empty spaces where fields hold something typed. loupe leaves those out." : "", request?.trim() ? `User request: ${request.trim()}` : ""];
+  return prompt(packetBlocks(packet), after.filter(Boolean).join("\n\n"), MAX_ANSWER_BYTES, "The user's request is too long to give to you together with the element they picked. Ask them to make it shorter.");
 }
 
 // 1st, 2nd, 3rd, 11th

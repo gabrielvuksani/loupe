@@ -97,6 +97,16 @@ describe("prompts keep page text apart from instructions", () => {
     expect(split(pagePrompt([contrast], "tighten it")).outside).toContain("tighten it");
     expect(split(selectionText(packet, "make it blue")).outside).toContain("User request: make it blue");
   });
+  it("says that filled fields are left out of the picture, only when they are, and only next to the picture", () => {
+    const words = /The picture has empty spaces where fields hold something typed\. loupe leaves those out\./;
+    const covered: ElementPacket = { ...packet, screenshot: "data:image/png;base64,AA", fieldsLeftOut: true };
+    expect(split(selectionText(covered, "make it blue")).outside).toMatch(new RegExp(`${words.source}\\n\\nUser request: make it blue$`));
+    expect(split(selectionText(covered, null)).outside).toMatch(words);
+    expect(selectionText({ ...packet, screenshot: "data:image/png;base64,AA" }, null)).not.toMatch(words);
+    // These go without a picture.
+    expect(elementPrompt(covered, "make it blue") + packetToMarkdown(covered)).not.toMatch(words);
+  });
+
 
   it("leaves out control characters, which no program can be started with, and keeps the rest", () => {
     for (const make of [(s: string) => elementPrompt({ ...packet, text: s, outerHTML: `<p>${s}</p>` }, s), (s: string) => pagePrompt([{ ...contrast, message: s }], s), (s: string) => selectionText({ ...packet, text: s }, s)]) {

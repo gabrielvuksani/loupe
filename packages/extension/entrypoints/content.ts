@@ -1,7 +1,7 @@
 import { addressOf, childrenOf, elementPrompt, isInside, isShown, nothingSeen, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
 import type { AppliedChange, InPage } from "@loupe/engine/in-page";
 import { simulate } from "./lib/color-vision";
-import { replyWith, type CheckId, type PageState, type Preview, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
+import { replyWith, type CheckId, type PageState, type Picture, type Preview, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
 import { createOverlay } from "./lib/overlay";
 import { popoverHtml, type PopoverState } from "./lib/popover-view";
 import { PREVIEW_SAYS, previewOutcome, verdictOn, type Tried } from "./lib/preview";
@@ -9,6 +9,7 @@ import { PREVIEW_SAYS, previewOutcome, verdictOn, type Tried } from "./lib/previ
 const NOTICE_MS = 1600;
 // Chrome takes two pictures a second and refuses the next.
 const PICTURE_PAUSE_MS = 1100;
+const NO_PICTURE: Picture = { image: null, fieldsLeftOut: false };
 
 // One check, the address it was made at, and the elements it found.
 interface Check {
@@ -55,6 +56,7 @@ export default defineContentScript({
     let checksMade = 0;
     // Counts picks, so a slow answer about an earlier one is dropped.
     let turn = 0;
+    let picturesAsked = 0;
     let returnFocus: HTMLElement | null = null;
     let previewing = false;
     let connected = false;
@@ -175,23 +177,28 @@ export default defineContentScript({
     const visible = (els: Iterable<Element>): Element[] => [...els].filter((el) => el.checkVisibility() && el.getBoundingClientRect().width > 0);
     const nameOf = (el: Element): string => `${el.localName} ${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 60)}`;
 
+    function nextTurn(): number {
+      if (picturesAsked) void background({ type: "no-picture" }).catch(() => {});
+      return ++turn;
+    }
+
     async function pick(el: Element): Promise<void> {
       if (!overlay.isPopoverOpen()) returnFocus = document.activeElement as HTMLElement | null;
       overlay.closePopover();
       request = ""; // it was about the pick before
-      const mine = ++turn;
+      const mine = nextTurn();
       const check = newCheck();
       picked = { id: check.id, el, check, packet: null };
       const name = shared.__loupe?.describe(el).label ?? el.localName;
       const checking = (): void => draw({ checking: name });
       // Before the popover opens, so it does not come and go.
-      const image = await pictureOf(el, () => mine === turn, checking);
+      const picture = await pictureOf(el, () => mine === turn, checking);
       if (mine !== turn) return;
       checking();
       try {
         const packet = await (await checks()).inspect(el, check.seen);
         if (mine !== turn) return;
-        picked = { ...picked, packet: withPicture(packet, image) };
+        picked = { ...picked, packet: withPicture(packet, picture) };
         drawPacket();
         tellPanel({ justPicked: true });
       } catch (e) {
@@ -203,8 +210,8 @@ export default defineContentScript({
     async function checkAgain({ before, applied, tried }: Attempt): Promise<void> {
       if (!picked) return;
       const { el } = picked;
-      const mine = ++turn;
-      const image = await pictureOf(el, () => mine === turn);
+      const mine = nextTurn();
+      const picture = await pictureOf(el, () => mine === turn);
       if (mine !== turn) return;
       const check = newCheck();
       const packet = await (await checks()).inspect(el, check.seen);
@@ -214,7 +221,7 @@ export default defineContentScript({
         id: picked.id,
         el,
         check,
-        packet: withPicture(packet, image),
+        packet: withPicture(packet, picture),
         // A higher score means nothing when the check could not decide.
         ...(before === undefined || outcome === "not checked" ? {} : { before }),
         ...(outcome ? { said: PREVIEW_SAYS[outcome] } : {}),
@@ -224,30 +231,34 @@ export default defineContentScript({
       tellPanel();
     }
 
-    const withPicture = (packet: ElementPacket, image: string | null): ElementPacket => (image ? { ...packet, screenshot: image } : packet);
+    const withPicture = (packet: ElementPacket, { image, fieldsLeftOut }: Picture): ElementPacket =>
+      image ? { ...packet, screenshot: image, ...(fieldsLeftOut ? { fieldsLeftOut } : {}) } : packet;
     const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-    // Null when there is none to be had. A pick goes on without it.
-    async function pictureOf(el: Element, wanted: () => boolean, meanwhile = (): void => {}): Promise<string | null> {
+    // A pick goes on without a picture when there is none to be had.
+    async function pictureOf(el: Element, wanted: () => boolean, meanwhile = (): void => {}): Promise<Picture> {
       let picture = await takePicture(el);
       if (picture === "refused" && wanted()) {
         meanwhile();
         await new Promise((r) => setTimeout(r, PICTURE_PAUSE_MS));
         if (wanted()) picture = await takePicture(el);
       }
-      return picture === "refused" ? null : picture;
+      return picture === "refused" ? NO_PICTURE : picture;
     }
 
-    async function takePicture(el: Element): Promise<string | "refused" | null> {
+    async function takePicture(el: Element): Promise<Picture | "refused"> {
       const { left, top, width, height } = el.getBoundingClientRect();
       overlay.unseen(true);
+      picturesAsked++;
       try {
-        return (await background<{ image: string | null }>({ type: "picture", rect: { left, top, width, height }, dpr: window.devicePixelRatio })).image;
+        return await background<Picture>({ type: "picture", rect: { left, top, width, height }, dpr: window.devicePixelRatio });
       } catch (e) {
+        if (/MAX_CAPTURE_VISIBLE_TAB/.test(reason(e))) return "refused";
         // Chrome can end the background halfway, and then the page is still covered.
-        await background({ type: "uncover" }).catch(() => {});
-        return /MAX_CAPTURE_VISIBLE_TAB/.test(reason(e)) ? "refused" : null;
+        await background({ type: "no-picture" }).catch(() => {});
+        return NO_PICTURE;
       } finally {
+        picturesAsked--;
         overlay.unseen(false);
       }
     }
@@ -271,7 +282,7 @@ export default defineContentScript({
       if (picked && !picked.packet) forgetPick();
     }
     function forgetPick(): void {
-      turn++;
+      nextTurn();
       picked = null;
     }
 
