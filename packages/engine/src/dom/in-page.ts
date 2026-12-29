@@ -5,8 +5,9 @@ import { systemFindings, systemPageFindings, type DesignSystem } from "../system
 import type { AnimationProbe } from "../motion";
 import type { A11yNode, Audit, ElementPacket, ElementSnapshot, Finding, Severity } from "../types";
 import { captureElement, capturePage, nameWithoutTyped } from "./capture";
-import { activeElement, describe, elementsIn, find, findAll, isClear, isShown, OVERLAY_TAG, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Place, type Seen } from "./selector";
+import { activeElement, describe, elementsIn, find, findAll, isClear, isShown, letterColor, OVERLAY_TAG, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Place, type Seen } from "./selector";
 import { tabStops } from "./tab-order";
+import { copiedBy, typedOnPage, withoutCopies, type Typed } from "./typed";
 
 // WCAG 2.0, 2.1 and 2.2, levels A and AA.
 const WCAG_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
@@ -65,14 +66,16 @@ export function createInPage(axe: Axe) {
   };
 
   // A page, or one element and everything in it.
-  async function check(scope: Element, system: DesignSystem | undefined, seen: Seen | undefined): Promise<Audit & { a11y?: A11yNode }> {
+  async function check(scope: Element, typed: readonly Typed[], system: DesignSystem | undefined, seen: Seen | undefined): Promise<Audit & { a11y?: A11yNode }> {
     const locate: Locator = (el) => {
       const place = describe(el);
       seen?.elements.set(place.selector, new WeakRef(el));
       return place;
     };
-    const looked = lookThrough(axe, scope, locate, system);
+    const looked = lookThrough(axe, scope, typed, locate, system);
     const page = scope === document.documentElement ? capturePage() : null;
+    // Some of axe's messages quote an attribute.
+    const quote = (el: Element, message: string): string => withoutCopies(message, page ? copiedBy(el, typed) : typed);
     const notes = page ? [...analyzePage(page), ...(system ? systemPageFindings(page, system) : [])] : [];
     const notChecked: string[] = [];
     let failures: Finding[] = [];
@@ -82,7 +85,7 @@ export function createInPage(axe: Axe) {
         { include: [scope], exclude: Array.from(document.querySelectorAll(OVERLAY_TAG)) },
         { runOnly: { type: "tag", values: WCAG_AA }, resultTypes: ["violations", "incomplete"], elementRef: true, iframes: false, preload: false },
       );
-      failures = results.violations.flatMap((r) => toFindings(r, locate));
+      failures = results.violations.flatMap((r) => toFindings(r, locate, quote));
       notChecked.push(...undecided(results.incomplete));
       for (const r of results.incomplete) for (const { element } of r.nodes) if (element) seen?.undecided.push({ ruleId: ruleIdOf(r.id), el: new WeakRef(element) });
     } catch (e) {
@@ -125,19 +128,20 @@ export function createInPage(axe: Axe) {
     // `seen` is filled with the elements that were found.
     audit: (system?: DesignSystem, seen?: Seen): Promise<Audit> =>
       inTurn(async () => {
-        const { a11y: _ofThePage, ...audit } = await check(document.documentElement, system, seen);
+        const { a11y: _ofThePage, ...audit } = await check(document.documentElement, typedOnPage(), system, seen);
         return audit;
       }),
     inspect: (el: Element, seen?: Seen): Promise<ElementPacket> =>
       inTurn(async () => {
-        const snapshot = captureElement(el);
-        return { ...snapshot, ...(await check(el, undefined, seen)) };
+        const typed = typedOnPage();
+        const snapshot = captureElement(el, typed);
+        return { ...snapshot, ...(await check(el, typed, undefined, seen)) };
       }),
   };
 }
 
 // loupe's own look at every visible element, with axe's help for names, roles and visibility.
-function lookThrough(axe: Axe, scope: Element, locate: Locator, system?: DesignSystem): { notes: Finding[]; checked: number; frames: number; a11y?: A11yNode } {
+function lookThrough(axe: Axe, scope: Element, typed: readonly Typed[], locate: Locator, system?: DesignSystem): { notes: Finding[]; checked: number; frames: number; a11y?: A11yNode } {
   const notes: Finding[] = [];
   const offSystem = new Map<string, { finding: Finding; places: number }>();
   let checked = 0;
@@ -155,8 +159,8 @@ function lookThrough(axe: Axe, scope: Element, locate: Locator, system?: DesignS
         notes.push(...problems.map((p) => at(place, p)));
       }
       if (system && showsText(el)) {
-        const cs = getComputedStyle(el);
-        for (const f of systemFindings({ selector: "", tag: el.localName, styles: { color: cs.color, fontSize: cs.fontSize } }, system)) {
+        const color = letterColor(el);
+        for (const f of systemFindings({ selector: "", tag: el.localName, styles: { ...(color ? { color } : {}), fontSize: getComputedStyle(el).fontSize } }, system)) {
           const seen = offSystem.get(f.message);
           if (seen) seen.places++;
           else offSystem.set(f.message, { finding: { ...f, ...locate(el) }, places: 1 });
@@ -167,7 +171,7 @@ function lookThrough(axe: Axe, scope: Element, locate: Locator, system?: DesignS
       notes.push(places === 1 ? finding : { ...finding, message: `${finding.message} Used in ${places} places.` });
     }
     const role = axe.commons.aria.getRole(scope);
-    const name = role ? nameWithoutTyped(axe.commons.text.accessibleText(scope), scope).slice(0, 120) : "";
+    const name = role ? nameWithoutTyped(axe.commons.text.accessibleText(scope), scope, typed).slice(0, 120) : "";
     return { notes, checked, frames, ...(role ? { a11y: { role, name } } : {}) };
   } finally {
     axe.teardown();
@@ -199,7 +203,7 @@ function factsFor(axe: Axe, el: Element): ElementSnapshot | null {
 const OWN_RULES: Record<string, string> = { "color-contrast": "contrast", "target-size": "target-size" };
 const ruleIdOf = (axeId: string): string => OWN_RULES[axeId] ?? `axe:${axeId}`;
 
-function toFindings(result: AxeResult, locate: Locator): Finding[] {
+function toFindings(result: AxeResult, locate: Locator, quote: (el: Element, message: string) => string): Finding[] {
   return result.nodes.flatMap((node): Finding[] => {
     const el = node.element;
     if (!el) return [];
@@ -233,7 +237,7 @@ function toFindings(result: AxeResult, locate: Locator): Finding[] {
         title: result.help,
         category: "a11y",
         severity: SEVERITY[node.impact ?? result.impact ?? "minor"] ?? "low",
-        message: `${checks[0]?.message ?? result.help}.`.replace(/\.\.$/, "."),
+        message: quote(el, `${checks[0]?.message ?? result.help}.`.replace(/\.\.$/, ".")),
       }),
     ];
   });

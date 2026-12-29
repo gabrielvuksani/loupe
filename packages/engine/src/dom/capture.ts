@@ -1,21 +1,20 @@
 import type { ElementSnapshot, PageSnapshot, SourceLocation } from "../types";
 import { hundredths } from "../system";
-import { childrenOf, describe, elementsIn, idOf, isClear, isSeen, OVERLAY_TAG, showsText } from "./selector";
+import { childrenOf, describe, elementsIn, idOf, isClear, isSeen, letterColor, OVERLAY_TAG, showsText } from "./selector";
+import { removeCopies, TYPED, withoutCopies, type Typed } from "./typed";
 
 const IDENTIFYING_ATTRS = ["id", "data-testid", "data-test", "data-cy", "name", "type", "href", "aria-label", "placeholder", "role", "title", "for"];
 const LANDMARKS = new Set(["header", "nav", "main", "footer", "aside", "section", "article", "form", "ul", "ol", "table"]);
 const BUTTON_INPUTS = "[type=submit], [type=button], [type=reset]";
-// Fields that hold what a person typed. Their values never leave the page.
-const TYPED = `input:not(${BUTTON_INPUTS}), textarea, [contenteditable]:not([contenteditable="false"])`;
 
 // Everything an agent needs to find this element in the source, except its role and name.
-export function captureElement(el: Element): ElementSnapshot {
+export function captureElement(el: Element, typed: readonly Typed[]): ElementSnapshot {
   const cs = getComputedStyle(el);
   const rect = el.getBoundingClientRect();
-  const safe = withoutTypedValues(el);
+  const safe = withoutTyped(el, typed);
   const text = (safe.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
   const source = sourceOf(el);
-  const attrs = attrsOf(el);
+  const attrs = attrsOf(safe);
   const ancestors = ancestorsOf(el);
   const twins = (el.parentElement ? childrenOf(el.parentElement) : []).filter((c) => c.localName === el.localName);
   const snapshot: ElementSnapshot = {
@@ -44,7 +43,8 @@ export function captureElement(el: Element): ElementSnapshot {
   return snapshot;
 }
 
-function withoutTypedValues(el: Element): Element {
+// A copy of an element with nothing in it that a person typed.
+function withoutTyped(el: Element, typed: readonly Typed[]): Element {
   // A document with no window: copying a custom element into it does not run its code.
   const copy = document.implementation.createHTMLDocument("").importNode(el, true);
   const fields = [...(copy.matches(TYPED) ? [copy] : []), ...copy.querySelectorAll(TYPED)];
@@ -54,26 +54,28 @@ function withoutTypedValues(el: Element): Element {
     field.textContent = "";
   }
   for (const other of copy.querySelectorAll(`script, style, ${OVERLAY_TAG}`)) other.remove();
+  removeCopies(copy, typed);
   return copy;
 }
 
 // axe reads typed text as part of a name: from the element itself, from a field inside it, or from
 // the labels and other elements that name it. A name that could hold any is built again without.
-export function nameWithoutTyped(name: string, el: Element): string {
+export function nameWithoutTyped(name: string, el: Element, typed: readonly Typed[]): string {
   const root = el.getRootNode() as Document | ShadowRoot;
   const pointedAt = (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).flatMap((id) => (id && root.getElementById(id)) || []);
   const labels = Array.from((el as HTMLInputElement).labels ?? []);
-  if (![el, ...pointedAt, ...labels].some(holdsTyped)) return name;
-  const written = (source: Element): string => source.getAttribute("aria-label") ?? withoutTypedValues(source).textContent ?? "";
-  const read = (sources: Element[]): string => sources.map(written).join(" ").replace(/\s+/g, " ").trim();
-  return read(pointedAt) || el.getAttribute("aria-label") || read(labels) || read([el]) || el.getAttribute("title") || el.getAttribute("placeholder") || "";
+  const tidy = (text: string): string => withoutCopies(text, typed).replace(/\s+/g, " ").trim();
+  if (![el, ...pointedAt, ...labels].some(holdsTyped)) return tidy(name);
+  const written = (source: Element): string => source.getAttribute("aria-label") ?? withoutTyped(source, typed).textContent ?? "";
+  const read = (sources: Element[]): string => tidy(sources.map(written).join(" "));
+  const attr = (name: string): string => tidy(el.getAttribute(name) ?? "");
+  return read(pointedAt) || attr("aria-label") || read(labels) || read([el]) || attr("title") || attr("placeholder");
 }
 
 function holdsTyped(source: Element): boolean {
   if (source.parentElement?.closest(TYPED)) return true;
   for (const el of elementsIn(source)) {
-    // The value of a checkbox comes from the page.
-    if (el.matches(TYPED) && !el.matches("[type=checkbox], [type=radio]") && ((el as HTMLInputElement).value ?? el.textContent)) return true;
+    if (el.matches(TYPED) && ((el as HTMLInputElement).value ?? el.textContent)) return true;
   }
   return false;
 }
@@ -91,7 +93,7 @@ function attrsOf(el: Element): Record<string, string> {
   const out: Record<string, string> = {};
   for (const name of el.matches(`input:is(${BUTTON_INPUTS})`) ? [...IDENTIFYING_ATTRS, "value"] : IDENTIFYING_ATTRS) {
     const value = el.getAttribute(name);
-    if (value) out[name] = value.slice(0, 80);
+    if (value?.trim()) out[name] = value.slice(0, 80);
   }
   return out;
 }
@@ -130,8 +132,11 @@ export function capturePage(): PageSnapshot {
       if (family) fontFamilies.add(family);
       fontSizesPx.add(hundredths(Number.parseFloat(cs.fontSize)));
       fontWeights.add(Number(cs.fontWeight));
-      if (!isClear(cs.color)) textColors.add(cs.color);
-      count(cs.color);
+      const color = letterColor(el);
+      if (color) {
+        textColors.add(color);
+        count(color);
+      }
     }
     count(cs.backgroundColor);
     for (const value of [cs.marginTop, cs.paddingTop, cs.columnGap]) {

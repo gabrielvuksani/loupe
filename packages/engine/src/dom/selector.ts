@@ -166,8 +166,16 @@ export function isSeen(el: Element): boolean {
 // Text of its own that a visitor sees. Clear text only shows when it is cut out of a background.
 export function showsText(el: Element): boolean {
   if (!ownText(el) || !isSeen(el)) return false;
-  const { webkitTextFillColor, backgroundClip } = getComputedStyle(el);
-  return !isClear(webkitTextFillColor) || backgroundClip.includes("text");
+  return letterFill(el) !== "none" && (!isClear(letterFill(el)) || getComputedStyle(el).backgroundClip.includes("text"));
+}
+
+// What the letters are filled with. The color property says it only when nothing else does.
+const letterFill = (el: Element): string => getComputedStyle(el)[el instanceof SVGElement ? "fill" : "webkitTextFillColor"];
+
+// The color of the letters. Null when they have none of their own, like letters cut out of a gradient.
+export function letterColor(el: Element): string | null {
+  const fill = letterFill(el);
+  return parseColor(fill)?.alpha ? fill : null;
 }
 
 export function isClear(color: string): boolean {

@@ -285,6 +285,61 @@ describe("typed values stay on the page", () => {
     });
     expect(names).toEqual({ title: "", own: "", by: "Account", by2: "Go", by3: "Go", seat: "Seat and aisle", deep: "Pay", on: "Turn on", hint: "Your name" });
   });
+
+  // Pages keep a copy of what is typed next to the field, to size it or to paint it in colors.
+  const PIN = "my PIN is 4471";
+  it.each([
+    ["an attribute around it", `<div class="grow" data-replicated-value="${PIN}"><textarea aria-label="Message">${PIN}</textarea></div>`, "div"],
+    ["a hidden element beside it", `<div><textarea aria-label="Message">${PIN}</textarea><div style="visibility:hidden">${PIN}&nbsp;</div></div>`, "div"],
+    ["the hidden element itself", `<textarea aria-label="Message">${PIN}</textarea><div id="t" style="visibility:hidden">${PIN}</div>`, "#t"],
+    ["words in colors", `<div><textarea aria-label="Code">${PIN}</textarea><pre><b>my</b> <i>PIN</i> is <u>44</u><u>71</u></pre></div>`, "div"],
+    ["other line breaks", `<div><textarea aria-label="Message">my PIN\nis 4471</textarea><p>my PIN<br>is 4471</p></div>`, "div"],
+    ["a sentence far away, in capitals", `<input aria-label="Message" value="${PIN}"><section><div id="t" title="You wrote: ${PIN}!">You wrote &ldquo;MY PIN IS 4471&rdquo;.</div></section>`, "#t"],
+    ["an address", `<input aria-label="Search" value="${PIN}"><a id="t" href="/find?q=my+PIN+is+4471&amp;page=2">Next</a>`, "#t"],
+    ["an address, spelled another way", `<input aria-label="Search" value="${PIN} caf\u00e9"><a id="t" href="/find?q=my%20PIN%20is%204471%20caf%C3%A9">Next</a>`, "#t"],
+    ["data", `<textarea aria-label="Message">my PIN\nis 4471</textarea><div id="t" data-state='{"draft":"my PIN\\nis 4471"}'>x</div>`, "#t"],
+    ["the name of a button", `<input aria-label="Tag" value="${PIN}"><button id="t" aria-label="Add ${PIN}">+</button>`, "#t"],
+    ["a card number in groups", `<input aria-label="Card" value="4471447144714471"><div id="t">4471 4471 4471 4471</div>`, "#t"],
+    ["the attribute of a web component", `<x-field id="t" value="${PIN}"></x-field><script>document.querySelector("x-field").attachShadow({ mode: "open" }).innerHTML = '<input value="${PIN}">'</script>`, "#t"],
+  ])("are left out where the page has a copy in %s", async (_name, body, selector) => {
+    await load(body);
+    const packet = await inspect(`main > ${selector}, main > section > ${selector}`);
+    expect(JSON.stringify(packet)).not.toMatch(/4471|44<|71</);
+  });
+
+  it("are left out of the name of a chosen file", async () => {
+    await load(`<div id="t"><input type="file" aria-label="Resume"><span>Jane Doe.pdf</span></div>`);
+    await page.setInputFiles("[type=file]", { name: "Jane Doe.pdf", mimeType: "text/plain", buffer: Buffer.from("x") });
+    expect(JSON.stringify(await inspect("#t"))).not.toMatch(/Jane/);
+  });
+
+  it("take nothing else along: not a part of a word, not one or two letters, and not what the site calls its elements", async () => {
+    await load(
+      `<input aria-label="a" value="art"><input aria-label="b" value="on"><input aria-label="c" value="save">
+       <form id="t" class="save"><p>Start on the art of saving</p><button id="save" type="button" name="save" data-testid="save">Save now</button></form>`,
+    );
+    const { text, outerHTML } = await inspect("#t");
+    expect(text).toBe("Start on the of saving now");
+    expect(outerHTML).toContain(`<button id="save" type="button" name="save" data-testid="save">`);
+    expect(await page.evaluate(() => __loupe.find(__loupe.describe(document.querySelector("#save")!).selector)?.id)).toBe("save");
+    expect((await inspect("#save")).attrs).toMatchObject({ id: "save", name: "save", "data-testid": "save" });
+  });
+
+  it("cost a scan none of the page's own words", async () => {
+    // axe quotes the attribute in its message.
+    const words = (typed: string) => `<input id="search" aria-label="Search" value="${typed}"><nav><a id="pricing" href="/pricing" style="display:block;height:50px">Pricing</a><a href="/more" style="display:block;height:50px">Learn more</a></nav><button id="plan" style="height:50px" aria-expanded="pricing menu">Pricing</button><p style="color:#bbb">pricing</p>`;
+    const said = async (typed: string): Promise<string[]> => (await audit(words(typed))).findings.map((f) => `${f.selector} ${f.label} ${f.message}`);
+    const plain = await said("");
+    expect(plain.join()).toMatch(/"Learn more" does not say/);
+    expect(plain.join()).toMatch(/aria-expanded="pricing menu"/);
+    for (const typed of ["pricing", "Pricing", "learn more", "menu"]) expect(await said(typed), typed).toEqual(plain);
+  });
+
+  it("are left out of a scan where the page has the whole of it, or something with it beside the field", async () => {
+    const a = await audit(`<div><input aria-label="Message" value="${PIN}"></div><section><button aria-expanded="${PIN}">Far</button></section><div><button aria-expanded="draft: ${PIN}">Near</button><input aria-label="Again" value="${PIN}"></div>`);
+    expect(a.findings.filter((f) => /aria-expanded/.test(f.message))).toHaveLength(2);
+    expect(JSON.stringify(a)).not.toMatch(/4471/);
+  });
 });
 
 describe("the exact element", () => {
@@ -447,10 +502,30 @@ describe("notes about design tokens", () => {
     ["for screen readers only", `<p style="${odd};position:absolute;width:1px;height:1px;overflow:hidden">Text</p>`, []],
     ["painted with nothing", `<p style="${odd};color:transparent">Text</p>`, []],
     ["cut out of a gradient", `<p style="${odd};color:transparent;background:linear-gradient(#00f,#0a0);-webkit-background-clip:text">Text</p>`, ["system-font-size"]],
+    ["cut out of a gradient, with another color for old browsers", `<p style="${odd};-webkit-text-fill-color:transparent;background:linear-gradient(#00f,#0a0);-webkit-background-clip:text">Text</p>`, ["system-font-size"]],
+    ["filled with a color of the palette", `<p style="${odd};-webkit-text-fill-color:#2563eb">Text</p>`, ["system-font-size"]],
+    ["in a drawing", `<svg width="90" height="30" style="font-size:16px"><text y="20" fill="#2563eb" color="#0a0">Text</text></svg>`, []],
   ])("are about text that is %s only when a visitor sees it", async (_name, body, expected) => {
     await load(body, "h1{font-size:32px;color:#000}");
     const a = await page.evaluate((s) => __loupe.audit(s), system);
     expect(rules(a, "note").filter((r) => r.startsWith("system")).sort()).toEqual(expected);
+  });
+});
+
+describe("the colors of a page", () => {
+  it("are the ones its letters have, not the ones behind a gradient or in place of a fill", async () => {
+    const spans = Array.from({ length: 12 }, (_, i) => `<b style="font-weight:400;color:rgb(${i * 9},0,0);-webkit-text-fill-color:#111">x</b><i style="font-style:normal;color:rgb(0,${i * 9},0);-webkit-text-fill-color:transparent;background:linear-gradient(#00f,#0a0);-webkit-background-clip:text">y</i>`).join("");
+    expect(rules(await audit(`<p>${spans}</p>`, "*{color:#111}"), "note")).not.toContain("color-count");
+    expect(rules(await audit(`<p>${spans.replaceAll("-webkit-text-fill-color:#111", "")}</p>`, "*{color:#111}"), "note")).toContain("color-count");
+  });
+});
+
+describe("a note about the palette", () => {
+  it("never offers a color that could make text unreadable", async () => {
+    await load(`<p style="color:#666">On white</p><p style="color:#666;background:#000">On black</p>`);
+    const a = await page.evaluate(() => __loupe.audit({ colors: ["#000", "#fff"] }));
+    const notes = a.findings.filter((f) => f.ruleId === "system-color");
+    expect(notes.map((f) => [f.message, f.fix])).toEqual([["color rgb(102, 102, 102) is not in your palette. Nearest token is #fff. Before you use it, check that the text can still be read on what is behind it. Used in 2 places.", undefined]]);
   });
 });
 
