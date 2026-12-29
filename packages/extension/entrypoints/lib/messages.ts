@@ -1,38 +1,46 @@
 import type { Audit, ElementPacket, StyleChange } from "@loupe/engine";
+import type { PreviewOutcome } from "./preview";
 
-// Each copy of the content script makes up its own id. A reloaded page has a new one, so work
-// meant for the page before it is refused instead of landing on the wrong page.
+// Each copy of the content script makes up its own id, so a reloaded page has a new one.
 export type PageId = string;
+// One check of a page or an element. The page keeps the elements it found, so Locate and Preview act
+// on those, and an id from another page or an older check is refused.
+export type CheckId = string;
+
+export interface PagePick {
+  check: CheckId;
+  packet: ElementPacket;
+  // The score before a preview changed the element.
+  before?: number;
+}
 
 // What a page is doing now. The page tells the panel, never the other way round.
 export interface PageState {
   type: "page-state";
   page: PageId;
+  url: string;
   inspecting: boolean;
   // Showing the numbers of the tab order.
   numbered: boolean;
   // The kind of color blindness being shown, or "".
   vision: string;
-  packet: ElementPacket | null;
-  // Goes up with every pick, so the panel can tell a new one from one it has seen.
-  picks: number;
-  // The score before a preview changed the element.
-  before?: number;
+  pick: PagePick | null;
 }
 
 export interface Preview {
+  check: CheckId;
   selector: string;
   ruleId: string;
   changes: StyleChange[];
 }
-export type PreviewOutcome = "fixed" | "still failing" | "no effect" | "not found";
 
 // From the panel to a page. Every one gets a Reply.
 export type ToPage =
   | { type: "sync"; connected: boolean; request: string }
   | { type: "inspect"; on: boolean }
   | { type: "scan" }
-  | { type: "locate"; selector: string }
+  // Without a check it is something loupe's own browser found, and only the selector is known.
+  | { type: "locate"; check?: CheckId; selector: string }
   | ({ type: "preview" } & Preview)
   | { type: "overflow" }
   | { type: "focus-order" }
@@ -41,7 +49,7 @@ export type ToPage =
 export interface Replies {
   sync: PageState;
   inspect: PageState;
-  scan: Audit & { url: string };
+  scan: { audit: Audit; url: string; check: CheckId };
   locate: { found: boolean };
   preview: { outcome: PreviewOutcome };
   overflow: { count: number };

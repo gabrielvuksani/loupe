@@ -21,6 +21,9 @@ export async function openBrowser(bridgePort = 1): Promise<BrowserContext> {
     changed++;
   }
   if (changed !== 1) throw new Error("expected the bridge address in exactly one built file");
+  // The manifest names the one address the panel may talk to.
+  const manifest = join(dir, "manifest.json");
+  writeFileSync(manifest, readFileSync(manifest, "utf8").replace("127.0.0.1:8791", `127.0.0.1:${bridgePort}`));
   // The full browser: the smaller headless one cannot load extensions.
   return chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), "loupe-profile-")), {
     channel: "chromium",
@@ -43,7 +46,6 @@ export async function connectPanel(panel: Page, folder: string): Promise<void> {
   // The panel remembers the last agent.
   await panel.getByRole("radio", { name: "Claude Code" }).check();
   await panel.getByLabel("Project folder").fill(folder);
-  await panel.getByLabel("Project folder").blur();
   await panel.getByText("Connected", { exact: true }).and(panel.locator("#connection")).waitFor();
 }
 
@@ -63,19 +65,15 @@ export class Popover {
   static async of(page: Page): Promise<Popover> {
     return new Popover(page, await page.context().newCDPSession(page));
   }
-  private async find(match: (n: Node) => boolean): Promise<Node | undefined> {
+  private async findAll(match: (n: Node) => boolean): Promise<Node[]> {
     const { root } = (await this.cdp.send("DOM.getDocument", { depth: -1, pierce: true })) as { root: Node };
-    const search = (n: Node, inside: boolean): Node | undefined => {
+    const search = (n: Node, inside: boolean): Node[] => {
       const here = inside || n.nodeName === "LOUPE-OVERLAY";
-      if (here && match(n)) return n;
-      for (const c of [...(n.shadowRoots ?? []), ...(n.children ?? [])]) {
-        const found = search(c, here);
-        if (found) return found;
-      }
-      return undefined;
+      return [...(here && match(n) ? [n] : []), ...[...(n.shadowRoots ?? []), ...(n.children ?? [])].flatMap((c) => search(c, here))];
     };
     return search(root, false);
   }
+  private find = async (match: (n: Node) => boolean): Promise<Node | undefined> => (await this.findAll(match))[0];
   private attr = (n: Node, name: string): string | undefined => {
     const i = (n.attributes ?? []).indexOf(name);
     return i % 2 === 0 ? n.attributes![i + 1] : undefined;
@@ -108,6 +106,16 @@ export class Popover {
     const { model } = await this.cdp.send("DOM.getBoxModel", { nodeId: button.nodeId });
     const [x1, y1, , , x2, y2] = model.border as [number, number, number, number, number, number];
     await this.page.mouse.click((x1 + x2) / 2, (y1 + y2) / 2);
+  }
+  // The numbers of the tab order, with the middle of each.
+  async numbers(): Promise<Array<{ n: string; x: number; y: number }>> {
+    const badges = await this.findAll((n) => /^order\b/.test(this.attr(n, "class") ?? ""));
+    return Promise.all(
+      badges.map(async (badge) => {
+        const [x1, y1, , , x2, y2] = (await this.cdp.send("DOM.getBoxModel", { nodeId: badge.nodeId })).model.border as [number, number, number, number, number, number];
+        return { n: badge.children![0]!.nodeValue, x: Math.round((x1 + x2) / 2), y: Math.round((y1 + y2) / 2) };
+      }),
+    );
   }
   // Which button has focus, by what it does.
   async focused(): Promise<string | undefined> {

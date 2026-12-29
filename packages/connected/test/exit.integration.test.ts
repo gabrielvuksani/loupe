@@ -80,8 +80,10 @@ describe("when loupe ends, every agent ends", () => {
     let browser: number[] = [];
     await expect.poll(() => (browser = childrenOf(cli.process.pid!).filter((pid) => !before.includes(pid))).length, { timeout: 30_000 }).toBeGreaterThan(0);
     await new Promise((r) => setTimeout(r, 1500));
+    const pressed = Date.now();
     cli.process.kill("SIGINT");
-    await cli.ended(0);
+    // The open browser does not cut the agent's 3 seconds short.
+    expect(await cli.ended(pressed)).toBeGreaterThan(2500);
     await agentIsGone();
     await expect.poll(() => browser.filter(alive), { timeout: 3000 }).toEqual([]);
   });

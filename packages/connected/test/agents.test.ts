@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -84,6 +84,29 @@ describe("run", () => {
       }
     };
     await expect.poll(alive, { timeout: 1000 }).toBe(false);
+  });
+
+  it("gives an agent 30 minutes", async () => {
+    agents = useFakeAgents("sleep 60");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let ending: unknown;
+      void run(agentCommand("Codex", "x"), temp(), () => {}).done.then((e) => (ending = e));
+      const settle = async (): Promise<void> => {
+        for (let i = 0; i < 2000 && !ending; i++) {
+          await new Promise((r) => setImmediate(r));
+          vi.advanceTimersByTime(1);
+        }
+      };
+      vi.advanceTimersByTime(29 * 60_000);
+      await settle();
+      expect(ending).toBeUndefined();
+      vi.advanceTimersByTime(60_000);
+      while (!ending) await settle();
+      expect(ending).toEqual({ end: "failed", message: "codex was stopped after 30 minutes." });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("names the program when it is not installed", async () => {

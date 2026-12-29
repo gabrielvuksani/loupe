@@ -1,13 +1,34 @@
-import { elementPrompt, type ElementPacket } from "@loupe/engine";
-import type { InPage } from "@loupe/engine/in-page";
+import { elementPrompt, parentOf, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
+import type { AppliedChange, InPage } from "@loupe/engine/in-page";
+import { addressOf } from "./lib/address";
 import { simulate } from "./lib/color-vision";
-import { focusOrder } from "./lib/focus-order";
-import { replyWith, type PageState, type Preview, type PreviewOutcome, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
+import { replyWith, type CheckId, type PageState, type Preview, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
 import { createOverlay } from "./lib/overlay";
 import { popoverHtml, type PopoverState } from "./lib/popover-view";
+import { matches, PREVIEW_SAYS, previewOutcome, type Tried } from "./lib/preview";
 
-const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled], [type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]";
 const NOTICE_MS = 1600;
+
+// One check, the address it was made at, and the elements it found.
+interface Check {
+  id: CheckId;
+  address: string;
+  seen: Seen;
+}
+interface Picked {
+  el: Element;
+  check: Check;
+  packet: ElementPacket | null;
+  // After a preview: the score before it, and what came of it.
+  before?: number;
+  said?: string;
+}
+// Fixes that were just tried on the picked element.
+interface Attempt {
+  before: number | undefined;
+  applied: Array<AppliedChange["result"]>;
+  tried: Tried[];
+}
 
 // Runs in every page: picking an element, the popover, and whatever the panel asks for.
 export default defineContentScript({
@@ -23,10 +44,11 @@ export default defineContentScript({
     const overlay = createOverlay(onPopoverAction);
     let inspecting = false;
     let hovered: Element | null = null;
-    let picked: { el: Element; packet: ElementPacket | null; before?: number } | null = null;
+    let picked: Picked | null = null;
+    let scanned: Check | null = null;
+    let checksMade = 0;
     // Counts picks, so a slow answer about an earlier one is dropped.
     let turn = 0;
-    let picks = 0;
     let returnFocus: HTMLElement | null = null;
     let previewing = false;
     let connected = false;
@@ -34,7 +56,19 @@ export default defineContentScript({
     let numbered = false;
     let vision = "";
 
-    const state = (): PageState => ({ type: "page-state", page, inspecting, numbered, vision, picks, packet: picked?.packet ?? null, ...(picked?.before === undefined ? {} : { before: picked.before }) });
+    const newCheck = (): Check => ({ id: `${page}-${++checksMade}`, address: addressOf(location.href), seen: new Map() });
+    // An app can move to another address and leave this script running.
+    const isHere = (check: Check): boolean => check.address === addressOf(location.href);
+    function checkFor(id: CheckId): Check {
+      const check = [scanned, picked?.check].find((c) => c?.id === id);
+      if (!check || !isHere(check)) throw new Error("This page has changed since loupe checked it. Check it again.");
+      return check;
+    }
+
+    function state(): PageState {
+      const pick = picked?.packet && isHere(picked.check) ? { check: picked.check.id, packet: picked.packet, ...(picked.before === undefined ? {} : { before: picked.before }) } : null;
+      return { type: "page-state", page, url: location.href, inspecting, numbered, vision, pick };
+    }
     const tellPanel = (): void => void browser.runtime.sendMessage(state()).catch(() => {}); // no panel is open
 
     async function background<T>(message: ToBackground): Promise<T> {
@@ -139,25 +173,32 @@ export default defineContentScript({
     const visible = (els: Iterable<Element>): Element[] => [...els].filter((el) => el.checkVisibility() && el.getBoundingClientRect().width > 0);
     const nameOf = (el: Element): string => `${el.localName} ${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 60)}`;
 
-    async function pick(el: Element, before?: number): Promise<void> {
+    async function pick(el: Element, attempt?: Attempt): Promise<void> {
       const mine = ++turn;
       if (!overlay.isPopoverOpen()) returnFocus = document.activeElement as HTMLElement | null;
       const name = shared.__loupe?.describe(el).label ?? el.localName;
       try {
-        if (before === undefined) overlay.closePopover();
+        if (!attempt) {
+          overlay.closePopover();
+          request = ""; // it was about the element before
+        }
         const { left, top, width, height } = el.getBoundingClientRect();
         // Before the popover opens, so it is never in the picture.
         const { image } = await background<{ image: string | null }>({ type: "picture", rect: { left, top, width, height }, dpr: window.devicePixelRatio }).catch(() => ({ image: null }));
         if (mine !== turn) return;
-        picked = { el, packet: null, ...(before === undefined ? {} : { before }) };
-        if (before === undefined) draw({ checking: name });
-        const packet = await (await checks()).inspect(el);
+        const check = newCheck();
+        if (!attempt) {
+          picked = { el, check, packet: null };
+          draw({ checking: name });
+        }
+        const packet = await (await checks()).inspect(el, check.seen);
         if (mine !== turn) return;
-        picks++;
-        picked.packet = { ...packet, ...(image ? { screenshot: image } : {}) };
-        draw({ packet: picked.packet, ...(before === undefined ? {} : { before }) });
+        const outcome = attempt?.applied.length ? previewOutcome(attempt.applied, packet, matches(attempt.tried, check.seen)) : undefined;
+        picked = { el, check, packet: { ...packet, ...(image ? { screenshot: image } : {}) }, ...(attempt?.before === undefined ? {} : { before: attempt.before }), ...(outcome ? { said: PREVIEW_SAYS[outcome] } : {}) };
+        drawPacket();
+        if (picked.said) overlay.announce(picked.said);
         // Taking the picture hid the popover for a moment, and focus with it.
-        if (before !== undefined) overlay.focusPopover();
+        if (attempt) overlay.focusPopover();
       } catch (e) {
         if (mine === turn) draw({ checking: name, problem: `This could not be checked. ${e instanceof Error ? e.message : ""}` });
       }
@@ -166,6 +207,9 @@ export default defineContentScript({
 
     function draw(popover: PopoverState): void {
       if (picked) overlay.openPopover(picked.el, picked.packet?.label ?? "checking", popoverHtml(popover, connected));
+    }
+    function drawPacket(): void {
+      if (picked?.packet) draw({ ...picked, packet: picked.packet });
     }
 
     function closePopover(): void {
@@ -209,26 +253,37 @@ export default defineContentScript({
 
     // Try every fix for the picked element, then run the same check on it again.
     async function previewAll(packet: ElementPacket): Promise<void> {
-      const fixes = packet.findings.filter((f) => f.category === "a11y" && f.fix);
-      (await checks()).apply(fixes.flatMap((f) => f.fix!.changes.map((c) => ({ selector: f.selector, property: c.property, to: c.to }))));
-      if (picked) await pick(picked.el, packet.score ?? undefined);
+      if (!picked) return;
+      const { seen } = checkFor(picked.check.id);
+      const fixes = packet.findings.filter((f) => f.category === "a11y" && f.fix).map((f) => ({ ...f, changes: f.fix!.changes }));
+      await pick(picked.el, { before: packet.score ?? undefined, ...(await tryFixes(fixes, seen)) });
+    }
+
+    async function tryFixes(fixes: ReadonlyArray<Omit<Preview, "check">>, seen: Seen): Promise<Pick<Attempt, "applied" | "tried">> {
+      const tried = fixes.map((f) => ({ ruleId: f.ruleId, el: seenElement(seen, f.selector) }));
+      const changes = fixes.flatMap((f) => f.changes.map((c) => ({ selector: f.selector, property: c.property, to: c.to })));
+      return { tried, applied: (await checks()).apply(changes, seen).map((r) => r.result) };
     }
 
     // ---------- what the panel asks for ----------
-    async function preview({ selector, ruleId, changes }: Preview): Promise<{ outcome: PreviewOutcome }> {
-      const loupe = await checks();
-      const el = loupe.find(selector);
+    async function preview(fix: Preview): Promise<Replies["preview"]> {
+      const { seen } = checkFor(fix.check);
+      const el = seenElement(seen, fix.selector);
       if (!el) return { outcome: "not found" };
-      const results = loupe.apply(changes.map((c) => ({ selector, property: c.property, to: c.to })));
-      if (results.every((r) => r.result === "no effect")) return { outcome: "no effect" };
-      const { findings } = await loupe.inspect(el);
-      const before = picked?.packet?.score;
-      if (picked && picked.el.contains(el)) await pick(picked.el, before ?? undefined);
-      return { outcome: findings.some((f) => f.ruleId === ruleId && f.selector === selector) ? "still failing" : "fixed" };
+      const { applied, tried } = await tryFixes([fix], seen);
+      const after: Seen = new Map();
+      const outcome = previewOutcome(applied, await (await checks()).inspect(el, after), matches(tried, after));
+      if (picked?.packet && isInside(el, picked.el)) await pick(picked.el, { before: picked.packet.score ?? undefined, applied: [], tried: [] });
+      return { outcome };
     }
 
-    async function locate(selector: string): Promise<{ found: boolean }> {
-      const el = (await checks()).find(selector);
+    function isInside(el: Element, outer: Element): boolean {
+      for (let n: Element | null = el; n; n = parentOf(n)) if (n === outer) return true;
+      return false;
+    }
+
+    async function locate(selector: string, check?: CheckId): Promise<Replies["locate"]> {
+      const el = check === undefined ? (await checks()).find(selector) : seenElement(checkFor(check).seen, selector);
       if (!el) return { found: false };
       const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
       el.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
@@ -240,23 +295,26 @@ export default defineContentScript({
     async function scan(): Promise<Replies["scan"]> {
       overlay.scanning(true);
       try {
-        return { ...(await (await checks()).audit()), url: location.href };
+        const check = newCheck();
+        const url = location.href;
+        const audit = await (await checks()).audit(undefined, check.seen);
+        scanned = check;
+        return { audit, url, check: check.id };
       } finally {
         overlay.scanning(false);
       }
     }
 
-    function toggleFocusOrder(): void {
+    async function toggleFocusOrder(): Promise<void> {
+      overlay.numbers(numbered ? [] : (await checks()).tabStops());
       numbered = !numbered;
-      const stops = numbered ? visible(document.querySelectorAll(FOCUSABLE)).map((el, dom) => ({ el, dom, tabindex: Number.parseInt(el.getAttribute("tabindex") ?? "0", 10) || 0 })) : [];
-      overlay.numbers(focusOrder(stops).map(({ el, tabindex }) => ({ el, manual: tabindex > 0 })));
     }
 
     async function answer(message: ToPage): Promise<unknown> {
       switch (message.type) {
         case "sync":
           ({ connected, request } = message);
-          if (picked?.packet && overlay.isPopoverOpen()) draw({ packet: picked.packet, ...(picked.before === undefined ? {} : { before: picked.before }) });
+          if (overlay.isPopoverOpen()) drawPacket();
           return state();
         case "inspect":
           setInspecting(message.on);
@@ -264,7 +322,7 @@ export default defineContentScript({
         case "scan":
           return scan();
         case "locate":
-          return locate(message.selector);
+          return locate(message.selector, message.check);
         case "preview":
           return preview(message);
         case "overflow": {
@@ -273,7 +331,7 @@ export default defineContentScript({
           return { count: els.length };
         }
         case "focus-order":
-          toggleFocusOrder();
+          await toggleFocusOrder();
           return state();
         case "vision":
           vision = message.cvd;
@@ -282,14 +340,10 @@ export default defineContentScript({
       }
     }
 
-    browser.runtime.onMessage.addListener((message: (ToPage & { page?: string }) | { type: "toggle-inspect" }, _sender, reply) => {
+    browser.runtime.onMessage.addListener((message: ToPage | { type: "toggle-inspect" }, _sender, reply) => {
       if (message.type === "toggle-inspect") {
         setInspecting(!inspecting);
         tellPanel();
-        return undefined;
-      }
-      if (message.page && message.page !== page) {
-        reply({ error: "This page has changed since loupe checked it. Scan it again." } satisfies Reply<never>);
         return undefined;
       }
       return replyWith(answer(message), reply);

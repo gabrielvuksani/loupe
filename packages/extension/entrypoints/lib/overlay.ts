@@ -45,10 +45,13 @@ const CSS = `
   .text { color: #c4ccd8; font-size: 12px; }
   .shot { display: block; width: 100%; max-height: 140px; object-fit: contain; margin-top: 9px; border-radius: 8px; border: 1px solid rgba(255,255,255,.1); background: rgba(0,0,0,.25); }
   .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
-  .act { font: 600 12px/1.3 inherit; font-family: inherit; cursor: pointer; min-height: 34px; padding: 8px 12px; flex: 1 1 auto; border-radius: 9px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.05); color: #d5dbe5; }
+  .act { font: 600 12px/1.3 ui-sans-serif, system-ui, sans-serif; cursor: pointer; min-height: 34px; padding: 8px 12px; flex: 1 1 auto; border-radius: 9px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.05); color: #d5dbe5; }
   .act:hover { border-color: rgba(232,181,74,.45); color: #fff; }
   .gold, .gold:hover { background: ${GOLD}; color: #1a1407; border-color: ${GOLD}; }
   .gold:hover { background: #f6cf6e; }
+  .caution { margin-top: 10px; padding-left: 10px; border-left: 2px solid #ffb454; font-size: 11.5px; color: #c4ccd8; }
+  .caution h4 { margin: 0; font-size: 11.5px; color: #f3f5f8; }
+  .caution li { margin-top: 2px; }
   details { margin-top: 11px; border-top: 1px solid rgba(255,255,255,.1); padding-top: 9px; }
   summary { cursor: pointer; font-size: 12px; color: #c4ccd8; min-height: 24px; }
   .findings li { margin-top: 8px; background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.1); border-radius: 9px; padding: 8px 10px; font-size: 12px; color: #c4ccd8; }
@@ -78,6 +81,22 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
   popover.setAttribute("role", "dialog");
   popover.hidden = true;
   root.append(style, marks, order, measure, target, scan, spoken, popover);
+
+  let numbered: ReadonlyArray<{ el: Element; manual: boolean }> = [];
+  let frame = 0;
+  // Numbers stay on their elements while the page moves under them.
+  const follow = (): void => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(placeNumbers);
+  };
+  function placeNumbers(): void {
+    numbered.forEach(({ el }, i) => {
+      const badge = order.children[i] as HTMLElement;
+      const { left, top } = el.getBoundingClientRect();
+      badge.hidden = !el.checkVisibility();
+      Object.assign(badge.style, { left: px(left), top: px(top) });
+    });
+  }
 
   let anchor: Element | null = null;
   let marksTimer = 0;
@@ -155,16 +174,15 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
 
     numbers(stops: ReadonlyArray<{ el: Element; manual: boolean }>): void {
       show();
+      numbered = stops;
       order.replaceChildren(
-        ...stops.map(({ el, manual }, i) => {
-          const r = el.getBoundingClientRect();
-          const badge = document.createElement("div");
-          badge.className = manual ? "order manual" : "order";
-          badge.textContent = String(i + 1);
-          Object.assign(badge.style, { left: px(r.left), top: px(r.top) });
-          return badge;
-        }),
+        ...stops.map(({ manual }, i) => Object.assign(document.createElement("div"), { className: manual ? "order manual" : "order", textContent: String(i + 1) })),
       );
+      placeNumbers();
+      const wire = stops.length ? window.addEventListener : window.removeEventListener;
+      // Capturing also hears areas inside the page that scroll on their own.
+      wire.call(window, "scroll", follow, true);
+      wire.call(window, "resize", follow);
     },
 
     scanning(on: boolean): void {

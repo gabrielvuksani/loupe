@@ -7,13 +7,24 @@ export function escapeHtml(s: string): string {
 }
 
 export function count(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`;
+  return `${Number(n)} ${n === 1 ? one : many}`;
 }
 
+const SEVERITIES: Record<Severity | "note", string> = { high: "High", medium: "Medium", low: "Low", note: "Note" };
+
 export function severityHtml(severity: Severity, isNote = false): string {
-  const word = isNote ? "Note" : { high: "High", medium: "Medium", low: "Low" }[severity];
-  return `<span class="sev ${isNote ? "note" : severity}">${word}</span>`;
+  const kind = isNote || !Object.hasOwn(SEVERITIES, severity) ? "note" : severity;
+  return `<span class="sev ${kind}">${SEVERITIES[kind]}</span>`;
 }
+
+// Something to know before trusting the result: what was not checked, or that this is another page.
+export function cautionHtml(lines: readonly string[], title = ""): string {
+  if (!lines.length) return "";
+  return `<div class="caution">${title ? `<h4>${title}</h4>` : ""}<ul>${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul></div>`;
+}
+
+// What to say when no problem was found. That is only the whole story when everything was checked.
+export const nothingFailed = (notChecked: readonly string[], allClear: string): string => (notChecked.length ? "Nothing failed in what loupe could check." : allClear);
 
 export function fixHtml(f: Finding): string {
   if (!f.fix) return "";
@@ -22,8 +33,8 @@ export function fixHtml(f: Finding): string {
 }
 
 export function scoreHtml(score: number | null, before?: number): string {
-  if (score === null) return `<span class="score">Not scored</span>`;
-  const change = before !== undefined && before !== score ? `${before} &rarr; ` : "";
+  if (typeof score !== "number") return `<span class="score">Not scored</span>`;
+  const change = before !== undefined && before !== score ? `${Number(before)} &rarr; ` : "";
   const better = change && score > before! ? " better" : "";
   return `<span class="score${better}"><span class="vh">Accessibility score </span>${change}${score}/100</span>`;
 }

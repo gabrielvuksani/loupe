@@ -24,7 +24,12 @@
           <label><input type="radio" name="mode" value="connected" />Connected</label>
         </div>
       </fieldset>
-      <p class="note" id="mode-note"></p>
+      <p class="note" id="standalone-note">The checks run in your browser. loupe sends nothing anywhere.</p>
+      <div class="note" id="connected-note" hidden>
+        <p>An element you pick is shared with loupe on this computer at once. An agent that asks gets its text, HTML, picture and your request.</p>
+        <p><strong>Send</strong> gives <span id="send-note"></span> the element's text and HTML, or the page's address, score and problems, with your request.</p>
+        <p>Agents send what they get to their own AI provider.</p>
+      </div>
 
       <div id="connected-settings" hidden>
         <div class="banner" id="offline" hidden>

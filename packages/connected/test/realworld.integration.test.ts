@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { profilesAnswer } from "../src/answer";
 import { inPageScript } from "../src/in-page-script";
+import { renderProfiles } from "../src/render";
 
 // loupe next to plain axe-core on the same load of real pages. It needs the network and the pages
 // change, so it only runs when asked for: LOUPE_LIVE_REALWORLD=1 pnpm test:integration realworld
@@ -43,4 +45,13 @@ describe.runIf(process.env["LOUPE_LIVE_REALWORLD"])("loupe agrees with axe on", 
       await browser.close();
     }
   }, 120_000);
+});
+
+describe.runIf(process.env["LOUPE_LIVE_REALWORLD"])("an agent can read the whole answer about", () => {
+  it.each(PAGES)("%s in six sizes and themes", async (url) => {
+    const report = await renderProfiles(url);
+    const answer = profilesAnswer(report);
+    process.stdout.write(`\n${url}\n  ${JSON.stringify(report).length} characters found, ${answer.length} given\n  scores ${JSON.stringify(JSON.parse(answer).scores)}, left out: ${JSON.parse(answer).leftOut ?? "nothing"}\n`);
+    expect(answer.length).toBeLessThan(50_000);
+  }, 180_000);
 });

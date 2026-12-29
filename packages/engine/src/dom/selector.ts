@@ -68,6 +68,14 @@ export function findAll(selector: string): Element[] {
   return found;
 }
 
+// The elements one check found, by selector. The page can change later, and then the same selector
+// can match another element. These are the ones the check really looked at.
+export type Seen = Map<string, WeakRef<Element>>;
+export function seenElement(seen: Seen, selector: string): Element | null {
+  const el = seen.get(selector)?.deref();
+  return el?.isConnected ? el : null;
+}
+
 // The element around this one, also from the top of a shadow root to the element that holds it.
 export function parentOf(el: Element): Element | null {
   return el.parentElement ?? (el.getRootNode() as ShadowRoot).host ?? null;

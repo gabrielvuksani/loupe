@@ -1,5 +1,5 @@
 import { WebSocketServer, type WebSocket } from "ws";
-import { elementPrompt, EXTENSION_ID, pagePrompt, type ElementPacket, type Finding } from "@loupe/engine";
+import { elementPrompt, EXTENSION_ID, MAX_PROMPT_BYTES, pagePrompt, type ElementPacket, type Finding } from "@loupe/engine";
 import { assertWebUrl } from "./address-guard";
 import { isAgent, projectFolder } from "./agents";
 import { createJobs, type Jobs } from "./jobs";
@@ -13,8 +13,10 @@ interface Message {
   type?: string;
   id?: unknown;
   packet?: ElementPacket | null;
-  page?: { url?: string; score?: number | null; findings: Finding[] };
+  page?: { url?: string; score?: number | null; notChecked?: string[]; findings: Finding[] };
   request?: string;
+  // This pick was made before the panel connected.
+  again?: boolean;
   agent?: string;
   folder?: string;
   url?: string;
@@ -42,12 +44,23 @@ export function startBridge(port = 8791, store: SelectionStore = createSelection
     for (const ws of wss.clients) send(ws, { type: "job", ...event });
   });
 
+  // The panel whose pick is shared now. Only that one can change it or take it back.
+  let owner: WebSocket | null = null;
+  function share(from: WebSocket, packet: ElementPacket | null, request?: string): void {
+    owner = packet ? from : null;
+    store.set(packet);
+    store.setRequest(request?.trim() || null);
+  }
+
   // Returns what to add to the answer. Throws, or returns an error, when it cannot do it.
-  async function handle(msg: Message): Promise<object> {
+  async function handle(from: WebSocket, msg: Message): Promise<object> {
     switch (msg.type) {
       case "select":
-        store.set(msg.packet ?? null);
-        store.setRequest(msg.packet ? msg.request?.trim() || null : null);
+        // A new pick takes over. One from before, or none at all, never pushes out another panel's.
+        if (owner === from || (msg.packet && (!msg.again || !owner))) share(from, msg.packet ?? null, msg.request);
+        return {};
+      case "request":
+        if (owner === from) store.setRequest(msg.request?.trim() || null);
         return {};
       case "send": {
         if (!isAgent(msg.agent)) throw new Error(`loupe does not know an agent called "${msg.agent}".`);
@@ -55,6 +68,7 @@ export function startBridge(port = 8791, store: SelectionStore = createSelection
         if ("problem" in project) return { error: project.problem, field: "folder" };
         if (!msg.packet && !msg.page) throw new Error("There is nothing to send. Pick an element or scan the page first.");
         const prompt = msg.packet ? elementPrompt(msg.packet, msg.request) : pagePrompt(msg.page!.findings, msg.request, msg.page);
+        if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES) return { error: "Your request is too long to give to an agent. Make it shorter.", field: "request" };
         const refused = jobs.start(msg.agent, project.folder, prompt);
         if (refused) throw new Error(refused);
         return {};
@@ -76,6 +90,9 @@ export function startBridge(port = 8791, store: SelectionStore = createSelection
 
   wss.on("connection", (ws) => {
     ws.on("error", () => ws.terminate());
+    ws.on("close", () => {
+      if (owner === ws) share(ws, null);
+    });
     send(ws, { type: "jobs", running: jobs.running() });
     ws.on("message", (data) => {
       let msg: Message | null = null;
@@ -86,7 +103,7 @@ export function startBridge(port = 8791, store: SelectionStore = createSelection
       }
       if (typeof msg !== "object" || msg === null) return;
       const { id } = msg;
-      handle(msg)
+      handle(ws, msg)
         .then((result) => send(ws, { type: "answer", id, ...result }))
         .catch((e: unknown) => send(ws, { type: "answer", id, error: e instanceof Error ? e.message : String(e) }));
     });

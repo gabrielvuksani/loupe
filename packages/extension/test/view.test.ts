@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Audit, ElementPacket, Finding } from "@loupe/engine";
 import { popoverHtml } from "../entrypoints/lib/popover-view";
+import { PREVIEW_SAYS } from "../entrypoints/lib/preview";
 import { jobHtml, resultParts, type Mode, type Result } from "../entrypoints/lib/panel-view";
 
 const finding = (over: Partial<Finding> = {}): Finding => ({
@@ -17,6 +18,9 @@ const finding = (over: Partial<Finding> = {}): Finding => ({
 const note = finding({ ruleId: "line-length", title: "Long lines", category: "note", severity: "low", fix: undefined });
 const audit = (over: Partial<Audit> = {}): Audit => ({ findings: [finding()], score: 88, checked: 40, notChecked: [], ...over });
 const packet = (over: Partial<ElementPacket> = {}): ElementPacket => ({ ...audit(), selector: "main > button", label: "button.ghost", tag: "button", text: "Tour", styles: {}, a11y: { role: "button", name: "Tour" }, ...over });
+const found = { url: "https://x.test/a?b=1#c", check: "c1", request: "" };
+const page = (over: Partial<Audit> = {}, before?: number): Result => ({ kind: "page", audit: audit(over), before, ...found });
+const element = (over: Partial<ElementPacket> = {}): Result => ({ kind: "element", packet: packet(over), ...found });
 const offline = { connected: false, agent: "Codex" };
 const online = { connected: true, agent: "Codex" };
 const resultHtml = (result: Result, mode: Mode): string => Object.values(resultParts(result, mode)).join(" ");
@@ -43,6 +47,18 @@ describe("the popover", () => {
     expect(html).not.toContain("<img");
   });
 
+  it("says what was not checked, and does not call that no problems", () => {
+    const text = (over: Partial<ElementPacket>): string => read(popoverHtml({ packet: packet({ findings: [], ...over }) }, false));
+    expect(text({ score: 100 })).toMatch(/No problems found here/);
+    expect(text({ score: 100, notChecked: ["Contrast of 1 piece of text."] })).toMatch(/Not checked Contrast of 1 piece of text\. Nothing failed in what loupe could check/);
+    expect(text({ score: null, notChecked: ["Accessibility, because the check did not run."] })).toMatch(/Not scored.*did not run\.$/);
+    expect(read(popoverHtml({ packet: packet({ notChecked: ["1 embedded frame."] }) }, false))).toMatch(/1 embedded frame.*1 problem/);
+  });
+
+  it("says what came of a preview", () => {
+    expect(read(popoverHtml({ packet: packet(), before: 88, said: PREVIEW_SAYS["still failing"] }, false))).toMatch(/Tried on the page, but it still fails/);
+  });
+
   it("shows a picture only from a data address", () => {
     expect(popoverHtml({ packet: packet({ screenshot: "data:image/png;base64,QUJD" }) }, false)).toContain("<img");
     expect(popoverHtml({ packet: packet({ screenshot: "javascript:alert(1)" }) }, false)).not.toContain("<img");
@@ -60,15 +76,13 @@ describe("the popover", () => {
 });
 
 describe("the panel's result", () => {
-  const page = (over: Partial<Audit> = {}, before?: number): Result => ({ kind: "page", audit: audit(over), url: "https://x.test/", before });
-
   it("labels its button for exactly what it does", () => {
     expect(buttons(resultHtml(page(), offline))).toContain("copy");
     expect(buttons(resultHtml(page(), offline))).not.toContain("send");
     expect(buttons(resultHtml(page(), online))).toContain("send");
     expect(buttons(resultHtml(page(), online))).not.toContain("copy");
-    expect(read(resultHtml({ kind: "element", packet: packet() }, online))).toMatch(/Send to Codex/);
-    expect(read(resultHtml({ kind: "element", packet: packet() }, offline))).toMatch(/Copy for your agent/);
+    expect(read(resultHtml(element(), online))).toMatch(/Send to Codex/);
+    expect(read(resultHtml(element(), offline))).toMatch(/Copy for your agent/);
   });
 
   it("lists every place, grouped by problem", () => {
@@ -79,9 +93,36 @@ describe("the panel's result", () => {
 
   it("does not call a clean result a pass, and lists what was not checked", () => {
     const text = read(resultHtml(page({ findings: [], score: 100, notChecked: ["2 embedded frames."] }), offline));
-    expect(text).toMatch(/No accessibility failures found in 40 elements/);
-    expect(text).toMatch(/Not checked.*2 embedded frames/);
-    expect(text).not.toMatch(/passes/i);
+    expect(text).toMatch(/Not checked.*2 embedded frames.*Nothing failed in what loupe could check/);
+    expect(text).not.toMatch(/passes|No accessibility failures/i);
+    expect(read(resultHtml(page({ findings: [], score: 100 }), offline))).toMatch(/No accessibility failures found in 40 elements/);
+  });
+
+  it("marks what is from an earlier page, and offers nothing that would act on this one", () => {
+    for (const result of [page(), element()]) {
+      const html = resultHtml({ ...result, earlier: true } as Result, offline);
+      expect(read(html)).toMatch(/from an earlier page \(\/a\?b=1\)\. Check again/);
+      expect(read(html)).not.toMatch(/This page \d/);
+      expect(buttons(html)).toEqual(["copy"]);
+    }
+  });
+
+  it("draws nothing a report could smuggle in", () => {
+    const evil = `"><iframe src="https://x.test/phish"></iframe>`;
+    const bad = finding({ severity: evil as "high", ruleId: evil, title: evil, message: evil, selector: evil, label: evil, fix: { changes: [{ property: evil, from: evil, to: evil }], rationale: evil } });
+    const report = { url: evil, notices: [evil], profiles: [{ ...audit({ findings: [bad], score: evil as unknown as number, checked: evil as unknown as number, notChecked: [evil] }), profile: evil }], delta: { common: Array(5).fill(bad), divergent: [{ ...bad, in: [evil], notIn: [] }] } };
+    for (const result of [{ kind: "responsive", url: found.url, report }, page({ ...report.profiles[0] }), page({ findings: [], checked: evil as unknown as number }), element({ findings: [bad], notChecked: [evil], tag: evil, label: evil })] as Result[]) {
+      expect(resultHtml(result, online)).not.toContain("<iframe");
+    }
+    expect(jobHtml({ agent: evil, folder: evil, log: evil, phase: "ended", end: "failed", message: evil, files: [evil] })).not.toContain("<iframe");
+  });
+
+  it("says when sizes and themes were checked on another page than was asked for, or only in part", () => {
+    const profiles = [{ profile: "phone", ...audit({ findings: [], score: 100, notChecked: ["1 embedded frame."] }) }];
+    const text = read(resultHtml({ kind: "responsive", url: found.url, report: { url: "", notices: ["The server answered with error 404."], profiles, delta: { common: [], divergent: [] } } }, online));
+    expect(text).toMatch(/Is this the right page\? The server answered with error 404/);
+    expect(text).toMatch(/Not checked 1 embedded frame.*Nothing failed in what loupe could check/);
+    expect(text).not.toMatch(/No failures found/);
   });
 
   it("says so when the check did not run, instead of showing a clean page", () => {
@@ -98,15 +139,15 @@ describe("the panel's result", () => {
 
   it("shows shared failures in the responsive result, not only the differences", () => {
     const profiles = ["desktop light", "phone dark"].map((profile) => ({ profile, ...audit() }));
-    const shared = read(resultHtml({ kind: "responsive", report: { url: "https://x.test/", profiles, delta: { common: [finding(), note], divergent: [] } } }, online));
+    const shared = read(resultHtml({ kind: "responsive", url: found.url, report: { url: "", notices: [], profiles, delta: { common: [finding(), note], divergent: [] } } }, online));
     expect(shared).toMatch(/Everywhere.*Low text contrast/);
     expect(shared).not.toMatch(/No failures/);
     expect(shared).not.toMatch(/Long lines/);
     // These can come from another size or theme, so there is nothing here to preview them on.
-    expect(buttons(resultHtml({ kind: "responsive", report: { url: "", profiles, delta: { common: [finding()], divergent: [] } } }, online))).toEqual(["locate"]);
-    const some = read(resultHtml({ kind: "responsive", report: { url: "", profiles, delta: { common: [], divergent: [{ ...finding(), in: ["phone dark"], notIn: ["desktop light"] }] } } }, online));
-    expect(some).toMatch(/Only in some.*phone dark/);
-    const clean = read(resultHtml({ kind: "responsive", report: { url: "", profiles: profiles.map((p) => ({ ...p, findings: [], score: 100 })), delta: { common: [], divergent: [] } } }, online));
+    expect(buttons(resultHtml({ kind: "responsive", url: found.url, report: { url: "", notices: [], profiles, delta: { common: [finding()], divergent: [] } } }, online))).toEqual(["locate"]);
+    const some = read(resultHtml({ kind: "responsive", url: found.url, report: { url: "", notices: [], profiles, delta: { common: [], divergent: [{ ...finding(), in: ["phone dark"], notIn: ["desktop light"] }] } } }, online));
+    expect(some).toMatch(/Depends on the size or theme.*phone dark/);
+    const clean = read(resultHtml({ kind: "responsive", url: found.url, report: { url: "", notices: [], profiles: profiles.map((p) => ({ ...p, findings: [], score: 100 })), delta: { common: [], divergent: [] } } }, online));
     expect(clean).toMatch(/No failures.*desktop light.*phone dark/);
   });
 
@@ -137,8 +178,8 @@ describe("plain words", () => {
   it("uses none of the old jargon", () => {
     const everything = [
       popoverHtml({ packet: packet() }, true),
-      resultHtml({ kind: "page", audit: audit({ findings: [finding(), note] }), url: "", before: 60 }, online),
-      resultHtml({ kind: "element", packet: packet({ findings: [] }) }, offline),
+      resultHtml(page({ findings: [finding(), note] }, 60), online),
+      resultHtml(element({ findings: [] }), offline),
       jobHtml({ agent: "Codex", folder: "/x", log: "", phase: "running" }),
     ].map(read).join(" ");
     expect(everything).not.toMatch(/dispatch|a11y|the lens|bridge|climb|taste|issue\(s\)/i);

@@ -24,6 +24,31 @@ const PAGES = {
   "/other": html(`<p id="fine">Nothing wrong here</p>`, "", "other"),
   "/strict": html(`<button class="ghost" style="color:#aeb6c2;background:#fff;border:0;padding:16px 24px">Watch the tour</button>`),
   "/form": html(`<label for="card">Card number</label><input id="card" style="font-size:24px;height:50px;width:300px;color:#c00">`),
+  "/fields": html(
+    `<div id="box" style="width:400px;height:200px"><x-open></x-open><x-closed></x-closed><iframe src="/framed" style="border:0;width:300px;height:60px"></iframe></div>
+     <script>
+       const field = '<style>input{font-size:24px;color:#c00 !important;-webkit-text-fill-color:#c00 !important}</style><input value="4111 1111">';
+       document.querySelector("x-open").attachShadow({ mode: "open" }).innerHTML = field;
+       document.querySelector("x-closed").attachShadow({ mode: "closed" }).innerHTML = field;
+     </script>`,
+  ),
+  "/framed": `<!doctype html><title>f</title><input style="font-size:24px;color:#c00" value="4111 1111">`,
+  "/plans": html(`<div id="list"><section><p>Basic</p></section><section><p style="color:#bbb">Pro</p></section></div>`),
+  "/crowded": html(
+    `<button aria-label="a"></button><button aria-label="b"></button><button aria-label="c"></button><p style="color:#bbb">Pale</p>`,
+    `button{display:block;width:16px;height:18px;padding:0;border:0;margin:0;background:#111}`,
+  ),
+  "/app": html(`<p id="text" style="color:#bbb">Page A</p>`),
+  // Its HTML is there, and a picture never arrives.
+  "/slow": html(`<p style="color:#bbb">Slow page</p><img src="/never" alt="Slow">`),
+  "/tabbing": html(
+    `<nav style="visibility:hidden"><a href="#">x</a><a href="#">y</a></nav><button id="first" style="position:absolute;left:50px;top:200px">first</button>
+     <details style="position:absolute;left:50px;top:300px"><summary id="faq">FAQ</summary><a href="#">z</a></details><button id="low" style="position:absolute;left:50px;top:1700px">low</button><div style="height:3000px"></div>`,
+  ),
+  "/colors": html(
+    `<div id="bar" style="position:fixed;top:0;left:0;right:0;height:40px;background:#00c"></div><p style="color:#bbb;background:#fff">Pale</p><div style="height:3000px;width:1200px"></div>`,
+    `body{background:rgb(204,0,0)}`,
+  ),
   // Tries everything a page can do to press loupe's buttons by itself.
   "/hostile": html(
     `<p id="bait">${ATTACK}</p><button id="real" style="padding:20px">A real button</button>
@@ -52,6 +77,8 @@ const project = realpathSync(mkdtempSync(join(tmpdir(), "loupe-panel-project-"))
 beforeAll(async () => {
   site = await serve((req, res) => {
     const path = req.url as keyof typeof PAGES;
+    if (req.url === "/never") return;
+    if (req.url === "/stuck") return void res.writeHead(200, { "content-type": "text/html" }).write("<!doctype html><p>And then nothing");
     // As strict as a site can be about what may run on it.
     const strict = path === "/strict" ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; require-trusted-types-for 'script'; trusted-types 'none'" } : {};
     res.writeHead(200, { "content-type": "text/html", ...strict }).end(PAGES[path] ?? "");
@@ -91,6 +118,15 @@ const inspect = async (panel: Page): Promise<void> => {
   await panel.getByRole("button", { name: "Inspect element" }).click();
   await panel.getByRole("button", { name: "Stop inspecting" }).waitFor();
 };
+const pick = async (page: Page, panel: Page, selector: string, label: string | RegExp): Promise<void> => {
+  await page.bringToFront();
+  if (await panel.getByRole("button", { name: "Inspect element" }).isVisible()) await inspect(panel);
+  await page.click(selector);
+  await panel.locator("#summary h3", { hasText: label }).waitFor();
+};
+const wish = (panel: Page) => panel.getByLabel("What do you want changed?");
+// Everything the daemon was given, in order.
+const shared = (): [string | undefined, string | null] => [store.get()?.selector, store.getRequest()];
 const copied = (page: Page): Promise<string> => page.evaluate(() => navigator.clipboard.readText());
 
 describe("a page can never start an agent", () => {
@@ -192,6 +228,9 @@ describe("keys and buttons do what they say", () => {
     await scan(second);
     await second.locator("#action [data-do=send]").click();
     await second.getByText(/already working in/).waitFor();
+    // "Working" shows before the program has started.
+    await expect.poll(() => agents.starts().length, { timeout: 10_000 }).toBe(1);
+    await panel.waitForTimeout(500);
     expect(agents.starts()).toHaveLength(1);
     await second.getByRole("button", { name: "Stop", exact: true }).click();
     await panel.getByRole("heading", { name: "Claude Code was stopped" }).waitFor();
@@ -317,7 +356,7 @@ describe("what was found belongs to its tab and its page", () => {
     const { page, panel, popover } = await open();
     let selects = 0;
     const set = store.set;
-    store.set = (p) => (selects++, set(p));
+    store.set = (p) => (p && selects++, set(p));
     try {
       await inspect(panel);
       await page.click(".ghost");
@@ -327,7 +366,7 @@ describe("what was found belongs to its tab and its page", () => {
       await expect.poll(() => store.get()?.label).toBe("button.ghost");
       store.set = set;
       set(null);
-      store.set = (p) => (selects++, set(p));
+      store.set = (p) => (p && selects++, set(p));
       selects = 0;
       for (const c of bridge.clients) c.terminate();
       await expect.poll(() => store.get()?.label, { timeout: 10_000 }).toBe("button.ghost");
@@ -344,7 +383,297 @@ describe("what was found belongs to its tab and its page", () => {
   });
 });
 
+describe("a pick, its request and its page stay together", () => {
+  it("each tab keeps its own request, and only the one typed for a pick goes with it", async () => {
+    const { page, panel } = await open();
+    await connectPanel(panel, project);
+    await pick(page, panel, ".ghost", "button.ghost");
+    const ghost = store.get()!.selector;
+    await wish(panel).fill("Make the button blue");
+    // Nobody has clicked anywhere else.
+    await expect.poll(shared, { timeout: 3000 }).toEqual([ghost, "Make the button blue"]);
+
+    const blog = await context.newPage();
+    await blog.goto(`${site.url}/plans`);
+    await panel.getByText("Scan the page, or inspect one element").waitFor();
+    await scan(panel);
+    expect(await wish(panel).inputValue()).toBe("");
+    await wish(panel).fill("Shorten the blog");
+    await panel.waitForTimeout(700);
+    expect(shared()).toEqual([ghost, "Make the button blue"]);
+
+    await page.bringToFront();
+    await panel.locator("#summary h3", { hasText: "button.ghost" }).waitFor();
+    expect(await wish(panel).inputValue()).toBe("Make the button blue");
+    await page.reload();
+    await expect.poll(shared).toEqual([undefined, null]);
+    await blog.bringToFront();
+    await panel.locator("#summary h3", { hasText: "This page" }).waitFor();
+    expect(await wish(panel).inputValue()).toBe("Shorten the blog");
+  });
+
+  it("a request does not move on to the next pick, and stays through a preview", async () => {
+    const { page, panel, popover } = await open();
+    await connectPanel(panel, project);
+    await pick(page, panel, ".ghost", "button.ghost");
+    await wish(panel).fill("Make it blue");
+    await expect.poll(() => store.getRequest()).toBe("Make it blue");
+    await popover.press("preview");
+    await popover.waitFor(/88 → 100\/100.*Fixed on the page/);
+    await expect.poll(() => [store.get()?.score, store.getRequest()]).toEqual([100, "Make it blue"]);
+    await popover.press("copy");
+    await popover.waitFor(/Copied/);
+    expect(await copied(page)).toMatch(/Make it blue/);
+    await page.keyboard.press("Escape");
+    await pick(page, panel, "h1", "h1");
+    expect(await wish(panel).inputValue()).toBe("");
+    await expect.poll(shared).toEqual(["h1", null]);
+    await popover.press("copy");
+    await popover.waitFor(/Copied/);
+    expect(await copied(page)).toMatch(/do not edit anything until they do/);
+  });
+
+  it("another panel that connects changes nothing, and closing the one that shared takes it back", async () => {
+    const { page, panel } = await open();
+    await connectPanel(panel, project);
+    await pick(page, panel, ".ghost", "button.ghost");
+    await expect.poll(() => store.get()?.label).toBe("button.ghost");
+    const second = await openPanel(context);
+    await connectPanel(second, project);
+    await second.waitForTimeout(500);
+    expect(store.get()?.label).toBe("button.ghost");
+    await second.close();
+    await page.waitForTimeout(300);
+    expect(store.get()?.label).toBe("button.ghost");
+    await panel.close();
+    await expect.poll(() => store.get()).toBeNull();
+  });
+
+  it("a token applies without leaving the field", async () => {
+    const { panel } = await open("/other");
+    await connectPanel(panel, project);
+    await panel.locator("summary", { hasText: "Token" }).click();
+    await panel.getByRole("textbox", { name: "Token" }).fill("typed-token");
+    await expect.poll(() => panel.evaluate(() => localStorage.getItem("loupe.token"))).toBe("typed-token");
+    await panel.getByRole("textbox", { name: "Token" }).fill("");
+    await expect.poll(() => panel.evaluate(() => localStorage.getItem("loupe.token"))).toBe("");
+  });
+
+  it("agents show only in Connected, and one that is still running is there again on the way back", async () => {
+    agents.restore();
+    agents = useFakeAgents("sleep 30");
+    const { panel } = await open();
+    await connectPanel(panel, project);
+    await scan(panel);
+    await panel.locator("#action [data-do=send]").click();
+    const working = panel.getByRole("heading", { name: "Claude Code is working" });
+    await working.waitFor();
+    await panel.getByRole("radio", { name: "Standalone" }).check();
+    await working.waitFor({ state: "hidden" });
+    await panel.getByRole("radio", { name: "Connected" }).check();
+    await working.waitFor();
+    await panel.getByRole("button", { name: "Stop", exact: true }).click();
+    await panel.getByRole("heading", { name: "Claude Code was stopped" }).waitFor();
+  });
+});
+
+describe("results belong to one address", () => {
+  const go = (page: Page, url: string): Promise<void> => page.evaluate((u) => void ((history.pushState({}, "", u), (document.querySelector("#text")!.outerHTML = `<p id="text" style="color:#1a1a1a">Page B</p>`))), url);
+
+  it("an app that moves on leaves the old results marked, and nothing acts on the new page", async () => {
+    const { page, panel } = await open("/app");
+    await connectPanel(panel, project);
+    await pick(page, panel, "#text", "p#text");
+    await expect.poll(() => store.get()?.label).toBe("p#text");
+    await scan(panel);
+    expect(await panel.locator("#findings [data-do]").count()).toBeGreaterThan(0);
+    // The button as it was, for a press that is already on its way.
+    await panel.evaluate(() => document.body.append(document.querySelector("#findings [data-do=preview]")!.cloneNode(true)));
+    await go(page, "/app-b");
+    await panel.getByText("This is from an earlier page (/app).").waitFor();
+    expect(await panel.locator("#summary h3").textContent()).toBe("Earlier page");
+    expect(await panel.locator("#findings [data-do]").count()).toBe(0);
+    await expect.poll(() => store.get()).toBeNull();
+    await panel.locator("body > [data-do=preview]").click();
+    await panel.locator("#status", { hasText: "This page has changed since loupe checked it" }).waitFor();
+    expect(await page.$eval("#text", (el) => getComputedStyle(el).color)).toBe("rgb(26, 26, 26)");
+    await scan(panel);
+    expect(await panel.locator("#summary h3").textContent()).toBe("This page");
+  });
+
+  it("a place on the same page is not another page, unless the app keeps its routes there", async () => {
+    const { page, panel } = await open("/app");
+    await scan(panel);
+    await page.evaluate(() => void (location.hash = "part"));
+    await page.waitForTimeout(400);
+    expect(await panel.locator("#summary h3").textContent()).toBe("This page");
+    await page.evaluate(() => void (location.hash = "/settings"));
+    await panel.getByText("This is from an earlier page (/app).").waitFor();
+  });
+
+  it("a scan started while the next page is still loading finishes", async () => {
+    const { page, panel } = await open("/app");
+    await scan(panel);
+    await page.goto(`${site.url}/slow`, { waitUntil: "domcontentloaded" });
+    await panel.getByRole("button", { name: "Scan page" }).click();
+    await panel.locator("#status", { hasText: /^Checked \d+ elements/ }).waitFor({ timeout: 15_000 });
+    expect(await panel.locator("#summary h3").textContent()).toBe("This page");
+    expect(await panel.locator("#findings").textContent()).toMatch(/Low text contrast/);
+  });
+});
+
+describe("Preview and Locate act on what was checked", () => {
+  const plans = (page: Page): Promise<string[]> => page.$$eval("#list p", (els) => els.map((el) => `${el.textContent} ${getComputedStyle(el).color}`));
+
+  it("also after something was added before it, and they say when it is gone", async () => {
+    const { page, panel } = await open("/plans");
+    await scan(panel);
+    await page.evaluate(() => document.querySelector("#list")!.insertAdjacentHTML("afterbegin", "<section><p>Free</p></section>"));
+    await panel.locator("#findings [data-do=preview]").click();
+    await panel.locator("#status", { hasText: "Fixed on the page" }).waitFor();
+    const [free, basic, pro] = await plans(page);
+    expect([free, basic]).toEqual(["Free rgb(0, 0, 0)", "Basic rgb(0, 0, 0)"]);
+    expect(pro).not.toMatch(/187/);
+
+    await page.reload();
+    await scan(panel);
+    await page.evaluate(() => (document.querySelector("#list")!.innerHTML = document.querySelector("#list")!.innerHTML));
+    await panel.locator("#findings [data-do=locate]").first().click();
+    await panel.locator("#status", { hasText: "no longer on the page" }).waitFor();
+    await panel.locator("#findings [data-do=preview]").click();
+    await panel.locator("#status", { hasText: "no longer on the page" }).waitFor();
+    expect(await plans(page)).toEqual(["Basic rgb(0, 0, 0)", "Pro rgb(187, 187, 187)"]);
+  });
+
+  it("calls a control fixed when only a note is left, in the panel and in the popover", async () => {
+    const { page, panel, popover } = await open("/crowded");
+    await scan(panel);
+    await panel.locator('#findings [data-rule="target-size"][data-do=preview]').nth(1).click();
+    await panel.locator("#status", { hasText: "Fixed on the page" }).waitFor();
+    // What else is wrong is still listed.
+    expect(await panel.locator("#findings").textContent()).toMatch(/Low text contrast/);
+    await pick(page, panel, "button[aria-label=a]", /button/);
+    await popover.press("preview");
+    expect(await popover.waitFor(/Fixed on the page/)).toMatch(/100\/100.*1 note/);
+  });
+
+  it("does not call it fixed when something else keeps it failing", async () => {
+    const { page, panel, popover } = await open("/crowded");
+    // The page puts its own color back as soon as it is changed.
+    await page.evaluate(() => {
+      const p = document.querySelector("p")!;
+      new MutationObserver((_, watch) => (watch.disconnect(), (p.style.cssText = "color:#bbb"))).observe(p, { attributes: true });
+    });
+    await pick(page, panel, "p", "p");
+    await popover.press("preview");
+    await popover.waitFor(/Tried on the page, but it still fails/);
+    expect(await popover.text()).not.toMatch(/Fixed on the page/);
+  });
+});
+
+describe("the numbers of the Tab key", () => {
+  it("are on what it really visits, and stay there when the page scrolls", async () => {
+    const { page, panel, popover } = await open("/tabbing");
+    await panel.getByRole("button", { name: "Focus order" }).click();
+    await panel.locator("#status", { hasText: "Numbers show the order" }).waitFor();
+    const corners = (): Promise<number[][]> => page.$$eval("#first, #faq, #low", (els) => els.map((el) => [Math.round(el.getBoundingClientRect().left), Math.round(el.getBoundingClientRect().top)]));
+    const close = async (): Promise<void> => {
+      const [badges, expected] = [await popover.numbers(), await corners()];
+      expect(badges.map((b) => b.n)).toEqual(["1", "2", "3"]);
+      badges.forEach((b, i) => expect(Math.hypot(b.x - expected[i]![0]!, b.y - expected[i]![1]!)).toBeLessThan(3));
+    };
+    await close();
+    await page.evaluate(() => window.scrollTo(0, 1500));
+    await page.waitForTimeout(200);
+    await close();
+    await page.setViewportSize({ width: 600, height: 500 });
+    await page.waitForTimeout(200);
+    await close();
+    await panel.getByRole("button", { name: "Focus order" }).click();
+    await panel.locator("#status", { hasText: "Focus order hidden" }).waitFor();
+    expect(await popover.numbers()).toEqual([]);
+  });
+});
+
+describe("the color blindness preview", () => {
+  it("covers the background, leaves fixed elements in place, and does not change what a check finds", async () => {
+    const { page, panel } = await open("/colors");
+    await scan(panel);
+    expect(await panel.locator("#findings [data-do=preview]").count()).toBe(1);
+    await panel.getByLabel("Color blindness preview").selectOption("protanopia");
+    await panel.locator("#status", { hasText: "protanopia" }).waitFor();
+    await page.evaluate(() => window.scrollTo(0, 500));
+    await page.waitForTimeout(200);
+    const { data, width } = PNG.sync.read(await page.screenshot());
+    const at = (x: number, y: number): number[] => [...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3)];
+    expect(at(500, 400)).toEqual([116, 114, 0]);
+    expect(at(500, 20)[2]).toBeGreaterThan(100); // still the blue bar
+    await scan(panel);
+    expect(await panel.locator("#findings [data-do=preview]").count()).toBe(1);
+    await panel.getByLabel("Color blindness preview").selectOption("");
+    await panel.locator("#status", { hasText: "as normal" }).waitFor();
+    expect(await page.evaluate(() => document.documentElement.style.filter)).toBe("");
+  });
+});
+
 describe("nothing leaks", () => {
+  const reds = (png: Buffer): number => {
+    const { data } = PNG.sync.read(png);
+    let n = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i]! > 150 && data[i + 1]! < 90 && data[i + 2]! < 90) n++;
+    return n;
+  };
+  const decoded = (picture: string): Buffer => Buffer.from(picture.split(",")[1]!, "base64");
+
+  it("the picture hides what was typed in shadow roots and frames too, and puts it back", async () => {
+    const { page, panel } = await open("/fields");
+    await connectPanel(panel, project);
+    await page.bringToFront();
+    const before = reds(await page.locator("#box").screenshot());
+    expect(before).toBeGreaterThan(300);
+    await inspect(panel);
+    await page.click("#box", { position: { x: 390, y: 190 } });
+    await expect.poll(() => store.get()?.screenshot, { timeout: 10_000 }).toBeTruthy();
+    expect(store.get()!.label).toBe("div#box");
+    expect(reds(decoded(store.get()!.screenshot!))).toBe(0);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => reds(await page.locator("#box").screenshot())).toBe(before);
+  });
+
+  it("two pictures at once both hide it, and both put it back", async () => {
+    const { page } = await open("/fields");
+    const before = reds(await page.locator("#box").screenshot());
+    // Ask the way loupe's own script in the page does, from the world it runs in.
+    const cdp = await context.newCDPSession(page);
+    let world = 0;
+    cdp.on("Runtime.executionContextCreated", ({ context: c }) => void (c.origin === `chrome-extension://${EXTENSION_ID}` && (world ||= c.id)));
+    await cdp.send("Runtime.enable");
+    await page.waitForTimeout(1100); // Chrome allows two pictures a second, and the last test took one
+    const expression = `(async () => {
+      const ask = () => chrome.runtime.sendMessage({ type: "picture", rect: { left: 0, top: 0, width: 600, height: 400 }, dpr: 1 });
+      const first = ask();
+      await new Promise((r) => setTimeout(r, 30));
+      return (await Promise.all([first, ask()])).map((r) => r.ok?.image);
+    })()`;
+    const { result } = await cdp.send("Runtime.evaluate", { contextId: world, expression, awaitPromise: true, returnByValue: true });
+    expect((result.value as string[]).map((picture) => reds(decoded(picture)))).toEqual([0, 0]);
+    expect(reds(await page.locator("#box").screenshot())).toBe(before);
+  });
+
+  it("the panel cannot show a page or a picture from anywhere else", async () => {
+    const { panel } = await open("/other");
+    const loaded = await panel.evaluate(async (url) => {
+      const blocked: string[] = [];
+      document.addEventListener("securitypolicyviolation", (e) => blocked.push(e.effectiveDirective));
+      document.querySelector("#findings")!.innerHTML = `<iframe src="${url}/other"></iframe><img src="${url}/x.png">`;
+      await new Promise((r) => setTimeout(r, 500));
+      return blocked.sort();
+    }, site.url);
+    expect(loaded).toEqual(["frame-src", "img-src"]);
+    expect(panel.frames().every((f) => !f.url().startsWith("http"))).toBe(true);
+  });
+
   it("opening the panel asks no other site for anything", async () => {
     const asked: string[] = [];
     context.on("request", (r) => asked.push(r.url()));
@@ -380,6 +709,21 @@ describe("nothing leaks", () => {
 });
 
 describe("no stuck or silent states", () => {
+  it("gives up on a page that never arrives, and says so", async () => {
+    const { page, panel } = await open("/app");
+    await scan(panel);
+    await page.goto(`${site.url}/stuck`, { waitUntil: "commit" });
+    await panel.getByRole("button", { name: "Scan page" }).click();
+    await panel.getByText("This page is still loading. Try again when it has finished.").waitFor({ timeout: 25_000 });
+    expect(await panel.locator(".spinner").count()).toBe(0);
+  });
+
+  it("counts what makes a page scroll sideways", async () => {
+    const { panel } = await open("/colors");
+    await panel.getByRole("button", { name: "Sideways scroll" }).click();
+    await panel.locator("#status", { hasText: "1 element sticks out past the edge" }).waitFor();
+  });
+
   it("says why a page cannot be checked, and stops the spinner", async () => {
     const { panel } = await open("/other");
     const chrome = await context.newPage();

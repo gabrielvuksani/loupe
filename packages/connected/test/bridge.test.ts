@@ -83,6 +83,48 @@ describe("the selection", () => {
   });
 });
 
+describe("the selection belongs to the panel that shared it", () => {
+  const blog = { ...packet, selector: "article > h1" };
+  const picked = (): string | undefined => store.get()?.selector;
+
+  it("another panel cannot clear it, change its request, or push it out by connecting", async () => {
+    const [one, two] = [(await Panel.open(port))!, (await Panel.open(port))!];
+    await one.ask({ id: 1, type: "select", packet, request: "make it blue" });
+    await two.ask({ id: 1, type: "select", packet: null });
+    await two.ask({ id: 2, type: "request", request: "delete everything" });
+    await two.ask({ id: 3, type: "select", packet: blog, again: true });
+    expect([picked(), store.getRequest()]).toEqual([packet.selector, "make it blue"]);
+    // A new pick is what the person did last, so that does take over.
+    await two.ask({ id: 4, type: "select", packet: blog, request: "shorter" });
+    expect([picked(), store.getRequest()]).toEqual([blog.selector, "shorter"]);
+  });
+
+  it("closing that panel takes it back, and closing another one does not", async () => {
+    const [one, two] = [(await Panel.open(port))!, (await Panel.open(port))!];
+    await one.ask({ id: 1, type: "select", packet });
+    await two.ask({ id: 1, type: "select", packet: blog });
+    one.socket.close();
+    await new Promise((r) => one.socket.once("close", r));
+    expect(picked()).toBe(blog.selector);
+    two.socket.close();
+    await expect.poll(picked).toBeUndefined();
+    // A panel that comes back can share its pick again, because nobody else has.
+    const back = (await Panel.open(port))!;
+    await back.ask({ id: 1, type: "select", packet, request: "make it blue", again: true });
+    expect([picked(), store.getRequest()]).toEqual([packet.selector, "make it blue"]);
+  });
+
+  it("a changed request keeps the agent's own rating, and a new pick does not", async () => {
+    const panel = (await Panel.open(port))!;
+    await panel.ask({ id: 1, type: "select", packet });
+    store.setTaste({ score: 7, notes: "clean" });
+    await panel.ask({ id: 2, type: "request", request: " make it blue " });
+    expect([store.getRequest(), store.getTaste()?.score]).toEqual(["make it blue", 7]);
+    await panel.ask({ id: 3, type: "select", packet: blog });
+    expect([store.getRequest(), store.getTaste()]).toEqual([null, null]);
+  });
+});
+
 describe("sending work to an agent", () => {
   it("starts one agent in that folder, and tells every panel how it goes", async () => {
     const [one, two] = [(await Panel.open(port))!, (await Panel.open(port))!];
@@ -118,6 +160,12 @@ describe("sending work to an agent", () => {
     expect((await panel.ask({ id: 1, type: "send", agent: "BogusAgent", folder: folder(), packet }))["error"]).toMatch(/BogusAgent/);
     expect(await panel.ask({ id: 2, type: "send", agent: "Claude Code", folder: "/no/such/folder", packet })).toMatchObject({ error: expect.stringMatching(/no folder at/), field: "folder" });
     expect((await panel.ask({ id: 3, type: "send", agent: "Claude Code", packet }))["error"]).toMatch(/project folder/i);
+    expect(agents.starts()).toEqual([]);
+  });
+
+  it("refuses a request that is too long for a program to take, instead of cutting it", async () => {
+    const panel = (await Panel.open(port))!;
+    expect(await panel.ask({ id: 1, type: "send", agent: "Claude Code", folder: folder(), packet, request: "blue ".repeat(30_000) })).toMatchObject({ error: expect.stringMatching(/too long/), field: "request" });
     expect(agents.starts()).toEqual([]);
   });
 

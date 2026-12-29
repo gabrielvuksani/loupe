@@ -1,7 +1,7 @@
 import type { ElementPacket } from "@loupe/engine";
-import { count, escapeHtml, fixHtml, scoreHtml, severityHtml } from "./html";
+import { cautionHtml, count, escapeHtml, fixHtml, nothingFailed, scoreHtml, severityHtml } from "./html";
 
-export type PopoverState = { checking: string; problem?: string } | { packet: ElementPacket; before?: number };
+export type PopoverState = { checking: string; problem?: string } | { packet: ElementPacket; before?: number; said?: string };
 
 // The popover never sends anything to an agent. A page can move it or cover it to steal a click,
 // so the most it can do is copy, or try a fix on the page. Sending is in the side panel.
@@ -11,7 +11,7 @@ export function popoverHtml(state: PopoverState, connected: boolean): string {
     return `<div class="head"><h2 class="tag">${escapeHtml(state.checking)}</h2>${close}</div>
       <p class="text">${state.problem ? escapeHtml(state.problem) : "Checking&hellip;"}</p>`;
   }
-  const { packet: p, before } = state;
+  const { packet: p, before, said } = state;
   const role = p.a11y && p.a11y.role !== p.tag ? `<span class="role">${escapeHtml(p.a11y.role)}</span>` : "";
   const size = p.box ? `<p class="meta">${Math.round(p.box.width)} x ${Math.round(p.box.height)}px</p>` : "";
   const text = p.a11y?.name || p.text;
@@ -30,6 +30,12 @@ export function popoverHtml(state: PopoverState, connected: boolean): string {
       <button class="act gold" data-do="copy" data-key="copy">Copy for your agent</button>
       ${canPreview ? `<button class="act" data-do="preview" data-key="preview">Preview fix</button>` : ""}
     </div>
+    ${said ? `<p class="hint">${escapeHtml(said)}</p>` : ""}
     ${connected ? `<p class="hint">To send this to your agent, use the side panel.</p>` : ""}
-    ${list.length ? `<details data-key="findings"><summary data-key="findings-toggle">${summary}</summary><ul class="findings">${list.join("")}</ul></details>` : `<p class="hint">No problems found here.</p>`}`;
+    ${cautionHtml(p.notChecked, "Not checked")}
+    ${
+      list.length
+        ? `<details data-key="findings"><summary data-key="findings-toggle">${summary}</summary><ul class="findings">${list.join("")}</ul></details>`
+        : p.score === null ? "" : `<p class="hint">${nothingFailed(p.notChecked, "No problems found here.")}</p>`
+    }`;
 }

@@ -5,7 +5,7 @@ import { systemFindings, systemPageFindings, type DesignSystem } from "../system
 import type { AnimationProbe } from "../motion";
 import type { A11yNode, Audit, ElementPacket, ElementSnapshot, Finding, Severity } from "../types";
 import { captureElement, capturePage, nameWithoutTyped } from "./capture";
-import { describe, elementsIn, find, findAll, isShown, OVERLAY_TAG, ownText, parentOf, VISION_FILTER_ID, type Place } from "./selector";
+import { describe, elementsIn, find, findAll, isShown, OVERLAY_TAG, ownText, parentOf, seenElement, VISION_FILTER_ID, type Place, type Seen } from "./selector";
 import { tabStops } from "./tab-order";
 
 // WCAG 2.0, 2.1 and 2.2, levels A and AA.
@@ -47,13 +47,6 @@ export interface AppliedChange extends Change {
   result: "applied" | "no effect" | "not found" | "matches several";
 }
 
-// The elements one check found, by selector. The page can change later, and then the same selector
-// can match another element. These are the ones the check really looked at.
-export type Seen = Map<string, WeakRef<Element>>;
-export function seenElement(seen: Seen, selector: string): Element | null {
-  const el = seen.get(selector)?.deref();
-  return el?.isConnected ? el : null;
-}
 type Locator = (el: Element) => Place;
 
 // What loupe can do inside a page. The panel and the daemon load the same built file, so

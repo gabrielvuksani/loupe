@@ -49,7 +49,6 @@ it("an element picked in the browser reaches an agent that asks, with the reques
   await page.click("#second");
   await (await Popover.of(page)).waitFor(/Watch the tour.*Copy/);
   await panel.getByLabel("What do you want changed?").fill("make it the primary button");
-  await panel.getByLabel("What do you want changed?").blur();
 
   const client = new Client({ name: "agent", version: "0" }, { capabilities: {} });
   await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${await portOf(mcp)}/mcp`)));
