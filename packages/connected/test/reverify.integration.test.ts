@@ -24,7 +24,8 @@ describe("reverifyAfterFix", () => {
     expect(report.applied.map((a) => a.result)).toEqual(["applied", "applied"]);
     // The change is visible in the picture too.
     expect(report.visualDelta.changedPixels).toBeGreaterThan(0);
-    expect(report.visualDelta.ratio).toBeLessThan(0.5);
+    // Less than half of the window.
+    expect(report.visualDelta.changedPixels).toBeLessThan((1280 * 720) / 2);
   });
 
   it("reports a fix whose element is not there, or that fits several, instead of passing over it", async () => {

@@ -15,29 +15,14 @@ function solidPng(width: number, height: number, rgb: [number, number, number]):
   return PNG.sync.write(png);
 }
 
-describe("connected · visualDelta (pure PNG pixel diff)", () => {
-  it("reports zero changed pixels and ratio 0 for identical images", () => {
-    const a = solidPng(10, 10, [255, 255, 255]);
-    const delta = visualDelta(a, solidPng(10, 10, [255, 255, 255]));
-    expect(delta.changedPixels).toBe(0);
-    expect(delta.ratio).toBe(0);
+describe("visualDelta", () => {
+  it("counts the pixels that differ", () => {
+    const white = solidPng(10, 10, [255, 255, 255]);
+    expect(visualDelta(white, solidPng(10, 10, [255, 255, 255]))).toEqual({ changedPixels: 0 });
+    expect(visualDelta(white, solidPng(10, 10, [0, 0, 0]))).toEqual({ changedPixels: 100 });
   });
 
-  it("reports a finite ratio in (0,1] when images differ", () => {
-    const before = solidPng(10, 10, [255, 255, 255]);
-    const after = solidPng(10, 10, [0, 0, 0]);
-    const delta = visualDelta(before, after);
-    expect(Number.isFinite(delta.ratio)).toBe(true);
-    expect(delta.ratio).toBeGreaterThan(0);
-    expect(delta.ratio).toBeLessThanOrEqual(1);
-    expect(delta.changedPixels).toBe(100);
-  });
-
-  it("does not throw on a dimension mismatch and returns ratio 1", () => {
-    const before = solidPng(10, 10, [255, 255, 255]);
-    const after = solidPng(20, 20, [255, 255, 255]);
-    const delta = visualDelta(before, after);
-    expect(delta.ratio).toBe(1);
-    expect(Number.isFinite(delta.changedPixels)).toBe(true);
+  it("counts every pixel when the sizes differ", () => {
+    expect(visualDelta(solidPng(10, 10, [255, 255, 255]), solidPng(20, 20, [255, 255, 255]))).toEqual({ changedPixels: 400 });
   });
 });

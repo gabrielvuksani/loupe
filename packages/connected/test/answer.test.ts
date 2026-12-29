@@ -36,7 +36,7 @@ describe("answers to agents", () => {
 
   it("say which fixes did not work, one by one when there are few", () => {
     const fix = { selector: "p", property: "color", to: "red" };
-    const report = (n: number) => ({ ...visit, before: audit(many), after: audit([alt]), applied: [...Array(n).fill({ ...fix, result: "applied" as const }), { ...fix, selector: "#gone", result: "not found" as const }], visualDelta: { changedPixels: 9, ratio: 0.1 } });
+    const report = (n: number) => ({ ...visit, before: audit(many), after: audit([alt]), applied: [...Array(n).fill({ ...fix, result: "applied" as const }), { ...fix, selector: "#gone", result: "not found" as const }], visualDelta: { changedPixels: 9 } });
     const few = JSON.parse(reverifyAnswer(report(2)));
     expect(few).toMatchObject({ score: { before: 38, after: 38 }, fixes: { applied: 2, "not found": 1 }, stillThere: [{ rule: "axe:image-alt" }] });
     expect(few.applied).toHaveLength(3);
@@ -45,12 +45,23 @@ describe("answers to agents", () => {
     expect(lots.notApplied).toEqual([{ ...fix, selector: "#gone", result: "not found" }]);
   });
 
+  it("leave out the least serious first, whichever list it is in", () => {
+    const notes = Array.from({ length: 310 }, (_, i) => ({ ...note, selector: `#n${i}`, message: `This line is ${i} long. ${"x".repeat(120)}` }));
+    const dark = contrast(1, { severity: "high" });
+    const profiles = [{ profile: "light", ...audit(notes) }, { profile: "dark", ...audit([...notes, dark]) }];
+    const text = profilesAnswer({ ...visit, profiles, delta: profileDelta(profiles) });
+    const answer = JSON.parse(text);
+    expect(answer.dependsOnSizeOrTheme.map((p: { severity: string }) => p.severity)).toEqual(["high"]);
+    expect(answer.everywhere.length + Number(answer.leftOut.match(/^\d+/)[0])).toBe(310);
+    expect(text.length).toBeLessThanOrEqual(MAX_ANSWER_CHARS);
+  });
+
   it("stay short on the worst page, and count everything that was left out", () => {
     const profiles = ["a", "b"].map((profile) => ({ profile, ...audit(profile === "a" ? allDifferent : [contrast(1, { selector: "x".repeat(1_000_000) })]) }));
     const answers = [
       urlAnswer({ ...visit, ...audit(allDifferent), browsers: [], lighthouse: null }),
       profilesAnswer({ ...visit, profiles, delta: profileDelta(profiles) }),
-      reverifyAnswer({ ...visit, before: audit([]), after: audit(allDifferent), applied: [], visualDelta: { changedPixels: 0, ratio: 0 } }),
+      reverifyAnswer({ ...visit, before: audit([]), after: audit(allDifferent), applied: [], visualDelta: { changedPixels: 0 } }),
     ];
     for (const text of answers) {
       expect(text.length).toBeLessThanOrEqual(MAX_ANSWER_CHARS);
