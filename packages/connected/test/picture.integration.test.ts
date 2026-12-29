@@ -181,8 +181,11 @@ describe("a pick does not depend on its picture", () => {
   };
 
   it.each(["/silent", "/half", "/hangs"])("on a page with a frame that gives no answer (%s), and the typing is there again", async (path) => {
-    const { page, ms } = await pickOn(path);
+    await quota();
+    const { page, popover, ms } = await pickOn(path);
     expect(ms).toBeLessThan(4000);
+    // A frame that never loads costs nothing. One that is stuck costs the picture.
+    expect(await popover.has("img")).toBe(path !== "/hangs");
     await expect.poll(() => reds(page), { timeout: 4000 }).toBeGreaterThan(100);
     // Another tab is not held up either.
     const other = await pickOn("/plain");

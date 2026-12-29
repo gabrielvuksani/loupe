@@ -206,8 +206,16 @@ export default defineContentScript({
       const check = newCheck();
       const packet = await (await checks()).inspect(el, check.seen);
       if (mine !== turn) return;
-      const said = applied.length ? { said: PREVIEW_SAYS[previewOutcome(applied, packet, verdictOn(tried, check.seen))] } : {};
-      picked = { id: picked.id, el, check, packet: withPicture(packet, image), ...(before === undefined ? {} : { before }), ...said };
+      const outcome = applied.length ? previewOutcome(applied, packet, verdictOn(tried, check.seen)) : undefined;
+      picked = {
+        id: picked.id,
+        el,
+        check,
+        packet: withPicture(packet, image),
+        // A higher score means nothing when the check could not decide.
+        ...(before === undefined || outcome === "not checked" ? {} : { before }),
+        ...(outcome ? { said: PREVIEW_SAYS[outcome] } : {}),
+      };
       drawPacket();
       if (picked.said) overlay.announce(picked.said);
       tellPanel();
@@ -336,7 +344,7 @@ export default defineContentScript({
       const { applied, tried } = await tryFixes([fix], seen);
       const after = nothingSeen();
       const outcome = previewOutcome(applied, await (await checks()).inspect(el, after), verdictOn(tried, after));
-      if (picked?.packet && isInside(el, picked.el)) await checkAgain({ before: picked.packet.score ?? undefined, applied: [], tried: [] });
+      if (picked?.packet && isInside(el, picked.el)) await checkAgain({ before: outcome === "not checked" ? undefined : (picked.packet.score ?? undefined), applied: [], tried: [] });
       return { outcome };
     }
 

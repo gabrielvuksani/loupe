@@ -164,14 +164,15 @@ function keepRequest(last: Result, next: Result): Result {
   return next;
 }
 
-// After a preview, `from` is the result it was tried on.
-function scan(from?: Extract<Result, { kind: "page" }>): Promise<void> {
+// After a preview, `from` is the result it was tried on, and `outcome` what came of it. A higher score
+// means nothing when the check could not decide.
+function scan(from?: Extract<Result, { kind: "page" }>, outcome?: PreviewOutcome): Promise<void> {
   return check(
     "Checking the page",
     "The page could not be checked",
     async (id) => {
       const { audit, url, check } = await ask(id, { type: "scan" });
-      const before = from?.audit.score;
+      const before = outcome === "not checked" ? null : from?.audit.score;
       return { kind: "page", audit, url, check, request: from?.request ?? "", ...(typeof before === "number" ? { before } : {}) };
     },
     (r) => (r.kind === "page" ? `Checked ${count(r.audit.checked, "element")}. ${count(r.audit.findings.filter(isFailure).length, "problem")}.` : ""),
@@ -379,7 +380,7 @@ async function preview(result: Extract<Result, { check: CheckId }>, { selector, 
   await quick({ type: "preview", check: result.check, selector, ruleId, changes: fix!.changes }, (r) => PREVIEW_SAYS[(outcome = r.outcome)]);
   // The same check of the whole page, so nothing else that is wrong drops off the list.
   if (result.kind !== "page" || !outcome || outcome === "not found" || id !== tabId) return;
-  await scan(result);
+  await scan(result, outcome);
   say(PREVIEW_SAYS[outcome]);
 }
 

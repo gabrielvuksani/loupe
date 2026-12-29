@@ -98,9 +98,9 @@ async function picture(tabId: number, windowId: number, { rect, dpr }: Extract<T
   return `data:image/png;base64,${btoa(binary)}`;
 }
 
-// Runs in every frame. Styles for a page do not reach into its shadow roots, so each root gets its own
-// for the moment of the picture. The layer makes them win from the root's own styles. The answer is
-// whether everything typed is out of sight, once that has been drawn.
+// Runs in every frame. Styles put into a page leave what its shadow roots already show as it is, so
+// each root gets its own for the moment of the picture. The layer makes them win from the root's own
+// styles. The answer is whether everything typed is out of sight, once that has been drawn.
 async function coverInShadowRoots(typed: string, covered: string, limit: number): Promise<boolean> {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(`@layer { ${typed} ${covered} }`);

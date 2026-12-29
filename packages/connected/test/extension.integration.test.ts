@@ -515,6 +515,11 @@ describe("a pick, its request and its page stay together", () => {
     await again.locator("#summary h3", { hasText: "button.ghost" }).waitFor();
     await again.waitForTimeout(500);
     expect([store.get()?.label, store.getRequest()]).toEqual(["h1.newer", "Newer work"]);
+    // Trying a fix on the old one is not a new pick either.
+    await again.locator("#findings [data-do=preview]").click();
+    await again.locator(".card .score", { hasText: "88 → 100/100" }).waitFor();
+    await again.waitForTimeout(500);
+    expect([store.get()?.label, store.getRequest()]).toEqual(["h1.newer", "Newer work"]);
 
     await pick(page, again, "h1", "h1");
     await expect.poll(() => [store.get()?.label, store.getRequest()]).toEqual(["h1", null]);
@@ -902,13 +907,15 @@ describe("Preview and Locate act on what was checked", () => {
     await page.evaluate(() => (document.querySelector("p")!.style.background = "linear-gradient(#777,#888)"));
     await panel.locator('#findings [data-rule="contrast"][data-do=preview]').click();
     await panel.locator("#status", { hasText: "Changed on the page, but loupe could not check the result" }).waitFor();
-    expect(await panel.locator("#findings").textContent()).toMatch(/Not checked.*Contrast of 1 piece of text/);
+    await panel.locator("#findings", { hasText: "Contrast of 1 piece of text" }).waitFor();
+    // Nor does the score say that it got better.
+    expect(await panel.locator(".card .score").textContent()).not.toMatch(/→/);
     await page.reload();
     await pick(page, panel, "p", "p");
     await popover.waitFor(/Copy for your agent/);
     await page.evaluate(() => (document.querySelector("p")!.style.background = "linear-gradient(#777,#888)"));
     await popover.press("preview");
-    expect(await popover.waitFor(/loupe could not check the result/)).not.toMatch(/Fixed on the page/);
+    expect(await popover.waitFor(/loupe could not check the result/)).not.toMatch(/Fixed on the page|→/);
   });
 
   it("does not call it fixed when something else keeps it failing", async () => {
