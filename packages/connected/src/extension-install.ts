@@ -30,7 +30,8 @@ export function installExtension(targetDir: string, sourceDir: string = bundledE
       return refuse(`${dir} is not empty and does not hold loupe's extension. Nothing was changed. Pick another folder with --dir.`);
     }
   }
-  // Only what loupe ships is replaced, so a file someone added stays.
+  // Only what loupe ships is replaced. A file someone added next to it stays, and one inside a folder of
+  // loupe's goes with that folder.
   for (const name of readdirSync(sourceDir)) rmSync(join(dir, name), { recursive: true, force: true });
   cpSync(sourceDir, dir, { recursive: true });
   return { ok: true, dir, message: `Extension written to ${dir}` };

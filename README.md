@@ -18,7 +18,7 @@ This writes a `loupe-extension` folder. To load it:
 2. Click **Load unpacked** and pick the `loupe-extension` folder.
 3. Click the loupe icon in the toolbar to open the side panel.
 
-To update, run the command again in the same place and click the reload button on `chrome://extensions`. Do this whenever you update loupe, so the extension and `serve` stay the same version.
+To update, run the command again in the same place and click the reload button on `chrome://extensions`. Do this whenever you update loupe, so the extension and `serve` stay the same version. If you keep files of your own there, put them next to loupe's folders and not inside them: those folders are replaced.
 
 ## Check a page
 
@@ -28,7 +28,7 @@ Nothing else is needed for this.
 - **Inspect element** checks one thing you click, and what is inside it. With the keyboard: press Alt+Shift+L, move with the arrow keys, press Enter to pick and Escape to stop. Hold Shift over another element to see the space between them.
 - **Locate** outlines a problem on the page. **Preview fix** tries the change on the page and checks again. Reloading undoes it. If an app moves to another page in the meantime, loupe marks the old results and asks you to check again.
 - **Copy for your agent** copies the problems, the fixes and your request as one prompt for any coding agent. A request belongs to the page or element you typed it for.
-- **Sideways scroll** outlines what makes a page scroll sideways. **Focus order** numbers the stops of the Tab key. A frame counts as one stop. **Color blindness preview** shows the page with four kinds of color blindness.
+- **Sideways scroll** outlines what makes a page scroll sideways. **Focus order** numbers the stops of the Tab key. A frame counts as one stop. When loupe cannot know the order, it says why. **Color blindness preview** shows the page with four kinds of color blindness.
 
 ## Connect your coding agent
 

@@ -66,7 +66,8 @@ async function serve(): Promise<void> {
   http.on("listening", () => console.error(`Agents connect to http://127.0.0.1:${DEFAULT_HTTP_PORT}/mcp`));
 
   // Agents run in their own process group, so they would outlive loupe. This ends them on every way
-  // out that runs code, a crash too. Nothing runs when loupe is ended by force.
+  // out that runs code, also after an error in the code. Nothing runs when loupe is ended by force, or
+  // when Node itself breaks off, such as when it is out of memory.
   process.on("exit", bridge.jobs.killAll);
   endOnSignal(bridge.jobs.stopAll);
 }
