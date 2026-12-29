@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { crossBrowserFindings, resolveTargets } from "../src/cross-browser";
 
 const flagged = (properties: string[], targets: string[]): string[] => crossBrowserFindings(properties, targets).map((f) => f.message);
@@ -54,6 +54,44 @@ describe("resolveTargets", () => {
     expect(browsers).toEqual(resolveTargets().browsers);
     expect(problems).toEqual([expect.stringMatching(/^Your own browser list, because it could not be read \(.*\)\. The usual browsers were used\.$/)]);
     expect(problems[0]).toMatch(why);
+  });
+
+  const TARGETS = { browserslist: ["chrome 99"] };
+  const BROKEN = '{ "name": "shop", "browserslist": ["chrome 99",] }';
+  const project = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), "loupe-targets-"));
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    }
+    return dir;
+  };
+
+  it("says so when the list is in a package.json that cannot be read, and reads it again once it can", () => {
+    const dir = project({ "package.json": BROKEN });
+    const { browsers, problems } = resolveTargets(dir);
+    expect(browsers).toEqual(resolveTargets().browsers);
+    expect(problems).toEqual([expect.stringMatching(/^Your own browser list, because it could not be read \(package\.json: .*JSON.*\)\. The usual browsers were used\.$/)]);
+    // The same loupe goes on running while somebody edits the file.
+    writeFileSync(join(dir, "package.json"), JSON.stringify(TARGETS));
+    expect(resolveTargets(dir)).toEqual({ browsers: ["chrome 99"], problems: [] });
+    writeFileSync(join(dir, "package.json"), BROKEN);
+    expect(resolveTargets(dir).problems).toHaveLength(1);
+  });
+
+  it("names the list it used instead when a folder above has one", () => {
+    const dir = project({ ".browserslistrc": "chrome 98", "apps/shop/package.json": BROKEN });
+    const { browsers, problems } = resolveTargets(join(dir, "apps/shop"));
+    expect(browsers).toEqual(["chrome 98"]);
+    expect(problems).toEqual([expect.stringMatching(/could not be read \(package\.json: .*\)\. The one in .*\.browserslistrc was used\.$/)]);
+  });
+
+  it.each([
+    ["a list of its own next to a broken package.json", { ".browserslistrc": "chrome 99", "package.json": BROKEN }, "."],
+    ["a list of its own under a broken package.json", { "package.json": BROKEN, "app/.browserslistrc": "chrome 99" }, "app"],
+    ["a broken package.json that has no list", { "package.json": '{ "name": "shop", }' }, "."],
+  ])("says nothing about %s", (_name, files, folder) => {
+    expect(resolveTargets(join(project(files), folder)).problems).toEqual([]);
   });
 
   it("uses the common defaults without a project, wherever the daemon was started", () => {
