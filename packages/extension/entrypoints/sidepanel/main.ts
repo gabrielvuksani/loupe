@@ -123,7 +123,6 @@ async function ask<M extends ToPage>(id: number, message: M): Promise<Replies[M[
     const added = browser.scripting.executeScript({ target: { tabId: id }, files: ["/content-scripts/content.js"] }).catch(() => {
       throw new Unreachable();
     });
-    added.catch(() => {}); // it can still fail after loupe has stopped waiting
     await Promise.race([added, tooLong]).finally(() => clearTimeout(timer));
     reply = await browser.tabs.sendMessage(id, message).catch(() => {
       throw new Unreachable();
