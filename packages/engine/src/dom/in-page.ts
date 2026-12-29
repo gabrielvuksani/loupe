@@ -261,16 +261,21 @@ function isScaled(el: Element): boolean {
   return !(el instanceof HTMLElement) || Math.abs(width - el.offsetWidth) > 1 || Math.abs(height - el.offsetHeight) > 1;
 }
 
-// The styles that set how wide and how tall a control is.
-const ANY_SIZE = ["appearance", "font-size", "font-family", "font-weight"];
-const WIDTH = ["width", "min-width", "max-width", "padding-left", "padding-right", "border-left-width", "border-right-width", "letter-spacing"];
-const HEIGHT = ["height", "min-height", "max-height", "padding-top", "padding-bottom", "border-top-width", "border-bottom-width", "line-height"];
+// The styles that set how wide and how tall a control is. The second group only does so around text.
+// Nearly every site resets the font and the borders of all its controls, also of those without any.
+const OWN_SIZE = { any: ["appearance"], width: ["width", "min-width", "max-width"], height: ["height", "min-height", "max-height"] };
+const TEXT_SIZE = {
+  any: ["font-size", "font-family", "font-weight"],
+  width: ["padding-left", "padding-right", "border-left-width", "border-right-width", "letter-spacing"],
+  height: ["padding-top", "padding-bottom", "border-top-width", "border-bottom-width", "line-height"],
+};
+const HOLDS_NO_TEXT = "input:is([type=checkbox], [type=radio], [type=range], [type=color])";
 
 // WCAG 2.5.8 leaves out controls whose size the page did not touch. Only the sides under `limit`
 // matter. Each must be what the browser makes of the same control with the same content, and the
 // page must have left the styles behind it alone.
 function isBrowserSized(el: Element, limit: number): boolean {
-  if (!el.matches("button, input, select, textarea")) return false;
+  if (!el.matches("button, input, select, textarea, summary")) return false;
   const { width, height } = el.getBoundingClientRect();
   const narrow = width < limit;
   const low = height < limit;
@@ -285,7 +290,9 @@ function isBrowserSized(el: Element, limit: number): boolean {
     const usual = plain.getBoundingClientRect();
     if ((narrow && Math.abs(width - usual.width) > 1) || (low && Math.abs(height - usual.height) > 1)) return false;
     const [mine, theirs] = [el.computedStyleMap(), plain.computedStyleMap()];
-    return [...ANY_SIZE, ...(narrow ? WIDTH : []), ...(low ? HEIGHT : [])].every((name) => String(mine.get(name)) === String(theirs.get(name)));
+    return (el.matches(HOLDS_NO_TEXT) ? [OWN_SIZE] : [OWN_SIZE, TEXT_SIZE])
+      .flatMap((styles) => [...styles.any, ...(narrow ? styles.width : []), ...(low ? styles.height : [])])
+      .every((name) => String(mine.get(name)) === String(theirs.get(name)));
   } finally {
     host.remove();
   }
@@ -300,7 +307,7 @@ function plainCopy(el: Element): HTMLElement {
     if (value !== null) plain.setAttribute(name, value);
   }
   if (el instanceof HTMLSelectElement) plain.append(...Array.from(el.options, (o) => new Option(o.label)));
-  if (el.localName === "button") plain.append(...contentOf(el));
+  if (el.matches("button, summary")) plain.append(...contentOf(el));
   return plain;
 }
 

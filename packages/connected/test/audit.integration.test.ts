@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import { chromium, type Browser, type Page } from "playwright";
@@ -135,6 +136,36 @@ describe("targets", () => {
   it("does not count the box-sizing reset that nearly every site has as a change of size", async () => {
     const a = await audit(`${`<input aria-label="Name" style="display:block;margin:0">`.repeat(3)}${select}<br>${icon}`, "*,*::before,*::after{box-sizing:border-box}");
     expect(a.findings.filter((f) => f.ruleId === "target-size")).toEqual([]);
+  });
+
+  describe.each(["tailwind-4", "bootstrap-5", "normalize-8"])("with the reset of %s", (name) => {
+    const reset = readFileSync(new URL(`./fixtures/resets/${name}.css`, import.meta.url), "utf8");
+    // Rows of a filter list, as close together as the text allows.
+    const rows = (control: string): string => Array(4).fill(`<div class="row">${control}</div>`).join("");
+    const css = `${reset} body{font:14px/20px Georgia} .row{min-height:20px}`;
+    const targets = async (control: string, more = ""): Promise<string[]> =>
+      (await audit(rows(control), css + more)).findings.filter((f) => f.ruleId === "target-size").map((f) => f.category);
+
+    it.each(["checkbox", "radio", "range", "color"])("leaves an untouched %s alone", async (type) => {
+      expect(await targets(`<input type="${type}" aria-label="Yes">`)).toEqual([]);
+    });
+
+    it.each([
+      ["a checkbox drawn by the page", "checkbox", "appearance:none;width:13px;height:13px;border:1px solid #000"],
+      ["a checkbox made smaller", "checkbox", "width:10px;height:10px"],
+      ["a checkbox made a little larger", "checkbox", "width:1.1em;height:1.1em"],
+      ["a radio button that is scaled", "radio", "transform:scale(.8)"],
+      ["a thin slider", "range", "height:6px"],
+      ["a color field made into a dot", "color", "width:16px;height:16px;padding:0;border:0"],
+    ])("still fails %s", async (_name, type, style) => {
+      expect(await targets(`<input type="${type}" aria-label="Yes" class="own">`, `.own{${style}}`)).toContain("a11y");
+    });
+  });
+
+  it("leaves an untouched summary alone, and not one the page made smaller", async () => {
+    const list = "<details><summary>Shipping</summary><p>Text</p></details>".repeat(3);
+    expect((await audit(list)).findings).toEqual([]);
+    expect(rules(await audit(list, "summary{font-size:11px}"))).toEqual(Array(3).fill("target-size"));
   });
 
   it.each([
