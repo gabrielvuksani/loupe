@@ -54,6 +54,19 @@ describe("run", () => {
     expect(agents.prompt()).toContain("the prompt");
   });
 
+  it("sends nothing to an agent that has already stopped", async () => {
+    agents = useFakeAgents("sleep 30");
+    const job = run(agentCommand("Claude Code", "x"), temp(), () => {});
+    await expect.poll(() => agents!.starts().length).toBe(1);
+    job.stop();
+    expect(await job.done).toEqual({ end: "stopped" });
+    // By then its number can belong to another program.
+    const kill = vi.spyOn(process, "kill");
+    await new Promise((r) => setTimeout(r, 3200));
+    expect(kill.mock.calls).toEqual([]);
+    kill.mockRestore();
+  });
+
   it("stops the agent and everything it started", async () => {
     const dir = temp();
     // The agent starts a helper of its own that would write a file two seconds from now.

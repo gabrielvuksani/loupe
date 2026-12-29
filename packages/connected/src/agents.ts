@@ -52,6 +52,7 @@ export function run({ cmd, args }: Command, folder: string, onOutput: (chunk: st
   const group = process.platform !== "win32";
   const child = spawn(cmd, args, { cwd: folder, env, stdio: ["ignore", "pipe", "pipe"], detached: group });
   let asked: Ending | null = null;
+  let force: NodeJS.Timeout | undefined;
 
   const kill = (signal: NodeJS.Signals): void => {
     try {
@@ -65,7 +66,7 @@ export function run({ cmd, args }: Command, folder: string, onOutput: (chunk: st
     if (asked) return;
     asked = why;
     kill("SIGTERM");
-    setTimeout(() => kill("SIGKILL"), 3000).unref();
+    force = setTimeout(() => kill("SIGKILL"), 3000).unref();
   };
   const timer = setTimeout(() => end({ end: "failed", message: `${cmd} was stopped after ${TIME_LIMIT_MS / 60_000} minutes.` }), TIME_LIMIT_MS);
 
@@ -83,6 +84,7 @@ export function run({ cmd, args }: Command, folder: string, onOutput: (chunk: st
     child.on("exit", (code) => {
       // Stopped means all of it, now: loupe itself may be about to end too.
       if (asked) kill("SIGKILL");
+      clearTimeout(force);
       // Something a finished agent left running can hold its output open, so do not wait for that.
       setTimeout(() => resolve(asked ?? (code === 0 ? { end: "finished" } : { end: "failed", message: `${cmd} ended with an error (code ${code ?? "none"}).` })), 100);
     });
