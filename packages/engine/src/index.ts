@@ -10,7 +10,7 @@ export { focusFindings } from "./focus";
 export { profileDelta } from "./viewport";
 export { reducedMotionFindings } from "./motion";
 export { EXTENSION_ID, EXTENSION_KEY } from "./identity";
-export { childrenOf, closestAround, isInside, isShown, nothingSeen, openModal, OVERLAY_TAG, seenElement, VISION_FILTER_ID } from "./dom/selector";
+export { activeElement, childrenOf, closestAround, isInside, isShown, nothingSeen, openModal, OVERLAY_TAG, seenElement, VISION_FILTER_ID } from "./dom/selector";
 export type { Audit, ComputedFix, ElementPacket, ElementSnapshot, Finding, FindingCategory, Severity, StyleChange } from "./types";
 export type { CvdType } from "./vision";
 export type { Seen } from "./dom/selector";

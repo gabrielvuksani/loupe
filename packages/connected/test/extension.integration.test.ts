@@ -77,6 +77,24 @@ const PAGES = {
      </script>`,
   ),
   "/component": html(`<x-pay></x-pay>`),
+  // A dialog in a component that takes its content through a slot.
+  "/slotted": html(
+    `<button id="behind">Behind</button><x-modal><button id="ok" style="color:#bbb;background:#fff;padding:20px">Pay</button><button id="no" style="padding:20px">Cancel</button></x-modal>
+     <script>document.querySelector("x-modal").attachShadow({ mode: "open" }).innerHTML = '<dialog style="width:400px;height:200px"><slot></slot></dialog>'</script>`,
+  ),
+  // The rules sites use for the space and the lines between things, on a dialog with several children and on one with a single child.
+  "/spaced": html(
+    ["last", "tw4", "tw3", "owl", "gap"].map((rule) => `<dialog id="${rule}" class="${rule}"><p>One</p><p>Two</p><button>Delete</button></dialog>`).join("") +
+      // Not the owl here: with one child, "* + *" wants loupe behind it, and the other rules before it.
+      ["last", "tw4", "tw3", "gap"].map((rule) => `<dialog id="${rule}-1" class="${rule}"><p>Only</p></dialog>`).join(""),
+    `dialog{padding:0;width:300px;border:0} dialog > *{margin:0;padding:0;border:0 solid #000;display:block;font:16px/20px Arial}
+     .last > *{margin-bottom:24px} .last > :last-child{margin-bottom:0}
+     .tw4 > :not(:last-child){margin-bottom:24px;border-bottom-width:10px}
+     .tw3 > :not([hidden]) ~ :not([hidden]){margin-top:24px;border-top-width:10px}
+     .owl > * + *{margin-top:24px}
+     .gap[open]{display:flex;flex-direction:column;gap:24px}`,
+  ),
+  "/login": html(`<form><label>Email <input id="email" type="email" value="jane@site.test" autofocus></label><label>Password <input id="password" type="password" value="hunter22"></label><button>Sign in</button></form><dialog id="own"><p>One</p><p>Two</p></dialog><div popover id="tip">Tip</div>`),
   "/menu": html(`<button id="menu" popovertarget="pop" style="margin-left:300px">Menu</button><button id="after">After</button><div popover id="pop" style="margin:0;top:200px;left:300px"><button id="m1" style="color:#bbb;background:#fff">One</button><button id="m2">Two</button></div>`),
   "/ad": html(`<a href="#">First</a><iframe title="ad" srcdoc="<button>x</button><button>y</button>" width="200" height="60"></iframe><a href="#">Last</a>`),
   "/ghost": html(`<div style="overflow:auto"><div style="width:3000px">x</div></div><div style="width:1600px;height:20px;visibility:hidden"></div>`),
@@ -723,6 +741,76 @@ describe("the popover", () => {
   });
 });
 
+describe("a page is left as it is", () => {
+  // Everything that was ever added next to the page's own, also when it is gone again.
+  const watch = async (page: Page): Promise<void> => {
+    await page.addInitScript(() => {
+      const added: string[] = [];
+      Object.assign(window, { added });
+      new MutationObserver((all) => all.forEach((m) => m.addedNodes.forEach((n) => n.nodeName.startsWith("LOUPE") && added.push(`${n.nodeName} in ${m.target.nodeName}`)))).observe(document, { childList: true, subtree: true });
+    });
+  };
+  const traces = (page: Page): Promise<string[]> =>
+    page.evaluate(() => [...(window as unknown as { added: string[] }).added, ...[...document.documentElement.children].map((el) => el.localName).filter((name) => !["head", "body"].includes(name))]);
+
+  it.each(["/", "/login", "/dialog", "/library", "/menu", "/slotted", "/strict"])("by loupe that nobody uses there (%s)", async (path) => {
+    const page = await context.newPage();
+    await watch(page);
+    await page.goto(site.url + path);
+    await page.waitForTimeout(600);
+    // What a site does by itself is no reason to show up either.
+    await page.evaluate(() => {
+      for (const dialog of document.querySelectorAll("dialog")) dialog.showModal();
+      document.querySelector("x-modal")?.shadowRoot!.querySelector("dialog")!.showModal();
+      document.querySelector<HTMLElement>("[popover]")?.showPopover();
+    });
+    await page.waitForTimeout(300);
+    await page.keyboard.press("Tab");
+    await page.mouse.click(300, 300);
+    await page.waitForTimeout(200);
+    expect(await traces(page)).toEqual([]);
+  });
+
+  it("again when loupe is no longer in use there", async () => {
+    const { page, panel, popover } = await open("/dialog");
+    const gone = (): Promise<number> => page.locator("loupe-overlay").count();
+    await scan(panel);
+    await expect.poll(gone).toBe(0);
+    await pick(page, panel, "#behind", "button#behind");
+    expect(await gone()).toBe(1);
+    await panel.getByRole("button", { name: "Stop inspecting" }).click();
+    await expect.poll(gone).toBe(0);
+    expect(await popover.text()).toBe("");
+    for (let i = 0; i < 2; i++) await panel.getByRole("button", { name: "Focus order" }).click();
+    await panel.locator("#status", { hasText: "Focus order hidden" }).waitFor();
+    expect(await gone()).toBe(0);
+    await page.evaluate(() => (document.getElementById("dlg") as HTMLDialogElement).showModal());
+    await page.waitForTimeout(200);
+    expect(await page.$$eval("#dlg > *", (els) => els.map((el) => el.localName))).toEqual(["h2", "button", "button", "p"]);
+  });
+
+  it("a dialog keeps its size and its lines while loupe is in it", async () => {
+    const { page, panel } = await open("/spaced");
+    const sizes = (): Promise<Record<string, string[]>> =>
+      page.evaluate(async () => {
+        const out: Record<string, string[]> = {};
+        for (const dialog of document.querySelectorAll("dialog")) {
+          dialog.showModal();
+          await new Promise((r) => setTimeout(r, 60));
+          const own = [...dialog.children].filter((el) => el.localName !== "loupe-overlay");
+          out[dialog.id] = [`loupe ${dialog.children.length - own.length}`, ...[dialog, ...own].map((el) => { const r = el.getBoundingClientRect(); return `${el.localName} ${r.top} ${r.width} ${r.height}`; })];
+          dialog.close();
+        }
+        return out;
+      });
+    const alone = await sizes();
+    await inspect(panel);
+    const together = await sizes();
+    expect(Object.values(alone).map(([loupe]) => loupe)).toEqual(Array(9).fill("loupe 0"));
+    expect(together).toEqual(Object.fromEntries(Object.entries(alone).map(([id, [, ...own]]) => [id, ["loupe 1", ...own]])));
+  });
+});
+
 describe("while a dialog is open", () => {
   // What a person sees at a point: loupe's own drawing, or something of the page.
   const onTop = (page: Page, x: number, y: number): Promise<string> =>
@@ -805,6 +893,84 @@ describe("while a dialog is open", () => {
     await usable();
     await page.evaluate(() => document.getElementById("dlg")!.remove());
     await usable();
+  });
+
+  const usable = async (page: Page, popover: Popover): Promise<void> => {
+    await expect.poll(async () => { const r = await popover.rect(); return onTop(page, (r.left + r.right) / 2, r.top + 12); }).toBe("loupe-overlay");
+    for (let i = 0; i < 12 && (await popover.focused()) !== "Copy for your agent"; i++) await page.keyboard.press("Tab");
+    expect(await popover.focused()).toBe("Copy for your agent");
+    await popover.press("copy");
+    await popover.waitFor(/Copied/);
+    await page.waitForTimeout(1700); // the word goes away
+  };
+
+  it("the popover is in the dialog on top, also when it is about something in the one under it", async () => {
+    const { page, panel, popover } = await open("/dialog");
+    await openDialog(page);
+    await inspect(panel);
+    await page.click("#ok");
+    await popover.waitFor(/Copy for your agent/);
+    await openDialog(page, "late");
+    await usable(page, popover);
+    // What the page has in its top dialog still works too.
+    await page.click("#sure");
+    await popover.waitFor(/button#sure/);
+    await page.evaluate(() => (document.getElementById("late") as HTMLDialogElement).close());
+    await usable(page, popover);
+    await page.keyboard.press("Escape");
+    expect([await popover.text(), await page.evaluate(() => (document.getElementById("dlg") as HTMLDialogElement).open)]).toEqual(["", true]);
+  });
+
+  it.each([
+    ["taken off the page", `box.remove()`],
+    ["hidden", `box.style.display = "none"`],
+  ])("the popover stays when the dialog of a library is %s", async (_name, script) => {
+    const { page, panel, popover } = await open("/library");
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await inspect(panel);
+    await page.click("#save");
+    await popover.waitFor(/Copy for your agent/);
+    await page.evaluate(script);
+    await expect.poll(() => page.evaluate(() => document.querySelector("loupe-overlay")?.checkVisibility())).toBe(true);
+    await popover.press("copy");
+    await popover.waitFor(/Copied/);
+    await page.keyboard.press("Escape");
+    expect([await popover.text(), errors]).toEqual(["", []]);
+  });
+
+  it("the popover stays when the link it is about goes away", async () => {
+    const { page, panel, popover } = await open("/library");
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.evaluate(() => (document.body.innerHTML = `<a id="link" href="/other" style="position:absolute;left:100px;top:100px">Prices</a><div popover id="later">Later</div>`));
+    await inspect(panel);
+    await page.click("#link");
+    await popover.waitFor(/Copy for your agent/);
+    await page.evaluate(() => { document.getElementById("link")!.remove(); document.getElementById("later")!.showPopover(); });
+    await page.waitForTimeout(200);
+    await usable(page, popover);
+    expect(errors).toEqual([]);
+  });
+
+  it("everything shows and works over a dialog that takes its content through a slot", async () => {
+    const { page, panel, popover } = await open("/slotted");
+    await page.evaluate(() => document.querySelector("x-modal")!.shadowRoot!.querySelector("dialog")!.showModal());
+    const gold = async (): Promise<number> => {
+      const { data } = PNG.sync.read(await page.screenshot());
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) if (Math.abs(data[i]! - 232) < 12 && Math.abs(data[i + 1]! - 181) < 12 && Math.abs(data[i + 2]! - 74) < 12) n++;
+      return n;
+    };
+    await panel.getByRole("button", { name: "Focus order" }).click();
+    await panel.locator("#status", { hasText: "Numbers show the order" }).waitFor();
+    expect(await gold()).toBeGreaterThan(200);
+    await panel.getByRole("button", { name: "Focus order" }).click();
+    await inspect(panel);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await popover.waitFor(/Copy for your agent/);
+    await usable(page, popover);
   });
 
   it("also in a dialog inside a web component, and its own drawing is never picked or in the picture", async () => {

@@ -94,9 +94,11 @@ export function seenElement(seen: Seen, selector: string): Element | null {
   return el?.isConnected ? el : null;
 }
 
-// The element around this one, also from the top of a shadow root to the element that holds it.
+// The element around this one as it is shown: also out of a slot, and from the top of a shadow root to
+// the element that holds it.
 export function parentOf(el: Element): Element | null {
-  return el.parentElement ?? (el.getRootNode() as ShadowRoot).host ?? null;
+  const root = el.getRootNode();
+  return el.assignedSlot ?? el.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
 }
 
 export function isInside(el: Element, outer: Element): boolean {
@@ -104,9 +106,9 @@ export function isInside(el: Element, outer: Element): boolean {
   return false;
 }
 
-// Like closest(), but also out of a shadow root.
-export function closestAround(el: Element, selector: string): Element | null {
-  for (let n: Element | null = el; n; n = parentOf(n)) if (n.matches(selector)) return n;
+// Like closest(), but as it is shown.
+export function closestAround(el: Element, matches: (n: Element) => boolean): Element | null {
+  for (let n: Element | null = el; n; n = parentOf(n)) if (matches(n)) return n;
   return null;
 }
 
@@ -117,17 +119,36 @@ export function activeElement(): Element | null {
   return el;
 }
 
+const isModal = (el: Element): boolean => el.matches("dialog:modal");
+
+// What a press at this point would reach, also inside open shadow roots.
+function reachedAt(x: number, y: number): Element | null {
+  let el = document.elementFromPoint(x, y);
+  for (let inner = el; inner; ) {
+    el = inner;
+    inner = el.shadowRoot?.elementFromPoint(x, y) ?? null;
+    if (inner === el) break;
+  }
+  return el;
+}
+
 // The modal dialog that is on top, or null. While it is open, everything outside it is out of reach.
-// With several open, nothing in the HTML says which one that is. It is the one with keyboard focus,
-// or else the one that would be clicked: dialogs under it do not take clicks.
+// With several open, nothing in the HTML says which one that is. What a press in the middle of the
+// window reaches does: it is in that dialog, or on the space around it, or there is no open dialog.
 export function openModal(): Element | null {
-  const open = Array.from(elementsIn(document.documentElement)).filter((el) => el.matches("dialog:modal")).reverse();
-  const around = (el: Element | null): Element | undefined => open.find((dialog) => el !== null && isInside(el, dialog));
-  const clicked = (dialog: Element): Element | null => {
+  const { innerWidth, innerHeight } = window;
+  const reached = reachedAt(innerWidth / 2, innerHeight / 2);
+  const top = reached && closestAround(reached, isModal);
+  if (top || (reached && reached !== document.documentElement)) return top;
+  // An empty page, or a dialog that lets a press beside it through.
+  const open = Array.from(elementsIn(document.documentElement)).filter(isModal).reverse();
+  const isOnTop = (dialog: Element): boolean => {
     const { left, top, width, height } = dialog.getBoundingClientRect();
-    return (dialog.getRootNode() as Root).elementFromPoint(left + width / 2, top + height / 2);
+    const el = reachedAt(left + width / 2, top + height / 2);
+    return el !== null && closestAround(el, isModal) === dialog;
   };
-  return around(activeElement()) ?? open.find((dialog) => around(clicked(dialog)) === dialog) ?? open[0] ?? null;
+  const focused = activeElement();
+  return open.find(isOnTop) ?? open.find((dialog) => focused !== null && isInside(focused, dialog)) ?? open[0] ?? null;
 }
 
 export function isShown(el: Element): boolean {

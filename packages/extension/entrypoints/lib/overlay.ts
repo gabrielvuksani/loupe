@@ -1,4 +1,4 @@
-import { closestAround, openModal, OVERLAY_TAG } from "@loupe/engine";
+import { activeElement, closestAround, isInside, openModal, OVERLAY_TAG } from "@loupe/engine";
 import { betweenGaps } from "./measure";
 import { placePopover } from "./position";
 import { renderInto } from "./html";
@@ -12,7 +12,7 @@ const RED = "#ff6b6b";
 // rules for everything in there would win from these without the !important. It has no size, because
 // axe does not judge the contrast of text with something over it. What is drawn hangs out of it.
 const CSS = `
-  :host { all: initial !important; position: fixed !important; left: 0 !important; top: 0 !important; width: 0 !important; height: 0 !important; z-index: 2147483647 !important; pointer-events: none !important; }
+  :host { all: initial !important; display: block !important; position: fixed !important; left: 0 !important; top: 0 !important; width: 0 !important; height: 0 !important; z-index: 2147483647 !important; pointer-events: none !important; }
   * { box-sizing: border-box; }
   .layer { position: fixed; inset: 0; }
   .unseen { opacity: 0; }
@@ -70,6 +70,9 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
   const host = document.createElement(OVERLAY_TAG);
   // Puts it in the browser's top layer, next to open dialogs and menus. Opening it closes nothing.
   host.popover = "manual";
+  // Many sites leave hidden elements out of the space and the lines they put between things. The
+  // style above shows it anyway.
+  host.hidden = true;
   const root = host.attachShadow({ mode: "closed" });
   const style = document.createElement("style");
   style.textContent = CSS;
@@ -120,34 +123,54 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
   for (const type of ["click", "keydown", "keyup", "keypress", "pointerdown", "mousedown", "focusin", "focusout"]) popover.addEventListener(type, (e) => e.stopPropagation());
   new ResizeObserver(place).observe(popover);
 
+  // ---------- where loupe draws ----------
+  let picking = false;
+  // What it is showing something about.
+  let subject: Element | null = null;
+  const inUse = (): boolean => picking || !popover.hidden || [marks, order, measure, target, scan].some((l) => l.hasChildNodes());
+
   // An open dialog covers everything outside it and switches it off, or takes keyboard focus back from
-  // it. An open menu closes when something outside it is pressed. So loupe draws inside the one around what this is about, or
-  // inside the dialog on top. Whatever opened last is on top, which is why it can have to open again.
-  let covered = true;
-  function show(about: Element | null): void {
-    const stays = !covered && host.checkVisibility() ? (host.parentNode as Element) : null;
-    const home = (about && closestAround(about, LAYER)) ?? stays ?? openModal() ?? document.documentElement;
-    if (!covered && home === stays) return;
+  // it. An open menu closes when something outside it is pressed. So loupe draws inside the dialog on
+  // top, and inside the menu or dialog there that holds what this is about.
+  function homeFor(about: Element | null): Element {
+    const isOpen = (el: Element): boolean => el !== host && el.matches(LAYER) && el.checkVisibility({ checkVisibilityCSS: true });
+    const layerOf = (el: Element | null): Element | null => (el?.isConnected ? closestAround(el, isOpen) : null);
+    const top = openModal() ?? layerOf(activeElement());
+    const near = layerOf(about);
+    return near && (!top || isInside(near, top)) ? near : (top ?? document.documentElement);
+  }
+
+  // The one place that puts loupe into the page, moves it, and takes it out. It is only there while
+  // there is something to show. A page can see it, and React draws a whole page again, without what a
+  // person typed, when it finds an element it does not know.
+  let covered = false;
+  function settle(): void {
+    if (!inUse()) return host.remove();
+    const home = homeFor(popover.hidden ? subject : anchor);
+    const into = home.shadowRoot ?? home;
+    if (host.parentNode === into && !covered) return;
     const focused = root.activeElement as HTMLElement | null;
-    if (home !== host.parentNode) home.append(host);
+    // Not as the last child, which sites often give other space than the rest.
+    if (host.parentNode !== into) into.insertBefore(host, home === document.documentElement ? null : into.lastElementChild);
     else if (host.matches(":popover-open")) host.hidePopover();
     host.showPopover();
     focused?.focus({ preventScroll: true });
     covered = false;
   }
+  // Something opened, and whatever opened last is on top. Or something closed.
   document.addEventListener(
     "toggle",
     (e) => {
-      if (e.target === host || !(e.target as Element).matches(LAYER)) return;
-      covered = true;
-      if (host.isConnected) show(anchor);
+      if (e.target === host) return;
+      covered ||= (e.target as Element).matches(LAYER);
+      settle();
     },
     true,
   );
-  // The dialog or menu it was in has closed, or was taken off the page together with it.
-  new ResizeObserver(() => {
-    if (host.parentNode !== document.documentElement && !host.checkVisibility()) show(anchor);
-  }).observe(all);
+  // A dialog of a library, or one in a web component, tells nobody that it opens. It does take focus.
+  window.addEventListener("focusin", settle, true);
+  // The dialog or menu loupe was in has closed, or was taken off the page together with it.
+  new ResizeObserver(settle).observe(all);
 
   function box(className: string, r: { left: number; top: number; width: number; height: number }): HTMLElement {
     const el = document.createElement("div");
@@ -167,10 +190,16 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
     // True for events that come from loupe's own drawing, also when that is inside a web component.
     owns: (e: Event): boolean => e.composedPath().includes(host),
 
+    // Ready before the first name is read out, because screen readers miss what a new element says.
+    picking(on: boolean): void {
+      picking = on;
+      settle();
+    },
+
     highlight(el: Element | null, name = ""): void {
       target.replaceChildren();
-      if (!el) return;
-      show(el);
+      if (!el) return settle();
+      subject = el;
       const r = el.getBoundingClientRect();
       const frame = box("target", r);
       const size = document.createElement("div");
@@ -178,6 +207,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
       size.textContent = `${Math.round(r.width)} x ${Math.round(r.height)}`;
       frame.append(size);
       target.append(frame);
+      settle();
       if (name) spoken.textContent = name;
     },
     announce: (text: string): void => void (spoken.textContent = text),
@@ -185,7 +215,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
     // The space between two elements.
     measure(a: Element | null, b?: Element): void {
       measure.replaceChildren();
-      if (!a || !b) return;
+      if (!a || !b) return settle();
       const [ra, rb] = [a.getBoundingClientRect(), b.getBoundingClientRect()];
       measure.append(box("other", rb));
       const { dx, dy } = betweenGaps(ra, rb);
@@ -203,18 +233,23 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
 
     // Outline elements for a few seconds.
     mark(els: readonly Element[], ms: number): void {
-      if (els[0]) show(els[0]);
+      const draw = (boxes: HTMLElement[]): void => {
+        marks.replaceChildren(...boxes);
+        settle();
+      };
+      subject = els[0] ?? null;
       clearTimeout(marksTimer);
-      marks.replaceChildren(...els.slice(0, 80).map((el) => box("mark", el.getBoundingClientRect())));
-      marksTimer = window.setTimeout(() => marks.replaceChildren(), ms);
+      draw(els.slice(0, 80).map((el) => box("mark", el.getBoundingClientRect())));
+      marksTimer = window.setTimeout(() => draw([]), ms);
     },
 
     numbers(stops: ReadonlyArray<{ el: Element; manual: boolean }>): void {
-      if (stops[0]) show(stops[0].el);
+      subject = stops[0]?.el ?? null;
       numbered = stops;
       order.replaceChildren(
         ...stops.map(({ manual }, i) => Object.assign(document.createElement("div"), { className: manual ? "order manual" : "order", textContent: String(i + 1) })),
       );
+      settle();
       placeNumbers();
       const wire = stops.length ? window.addEventListener : window.removeEventListener;
       // Capturing also hears areas inside the page that scroll on their own.
@@ -223,15 +258,15 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
     },
 
     scanning(on: boolean): void {
-      show(null);
       scan.replaceChildren(...(on ? [Object.assign(document.createElement("div"), { className: "scan" })] : []));
+      settle();
     },
 
     openPopover(el: Element, name: string, html: string): void {
-      show(el);
       const opening = popover.hidden || anchor !== el;
       anchor = el;
       popover.hidden = false;
+      settle();
       popover.setAttribute("aria-label", `loupe, ${name}`);
       renderInto(popover, html, popover);
       place();
@@ -241,6 +276,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
       popover.hidden = true;
       popover.replaceChildren();
       anchor = null;
+      settle();
     },
     isPopoverOpen: (): boolean => !popover.hidden,
     // Out of sight for a picture. It keeps its place, its open lists and keyboard focus. Two pictures

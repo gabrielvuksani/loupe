@@ -99,6 +99,7 @@ export default defineContentScript({
       wire.call(window, "click", onClick as EventListener, true);
       wire.call(window, "keydown", onKey as EventListener, true);
       wire.call(window, "focusin", onFocus as EventListener, true);
+      overlay.picking(on);
       if (on) void checks().catch(() => {}); // ready by the first click
       else {
         hover(null);
