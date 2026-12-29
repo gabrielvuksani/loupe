@@ -569,6 +569,11 @@ describe("a pick, its request and its page stay together", () => {
     await panel.waitForTimeout(700); // the page hears about it when typing has stopped
     await popover.press("copy");
     await popover.waitFor(/Your request is too long to give to an agent\. Make it shorter\./);
+    // The reason goes away together with what it was about.
+    await wish(panel).fill("Make it blue");
+    await expect.poll(() => popover.text(), { timeout: 3000 }).not.toMatch(/too long/);
+    await popover.press("copy");
+    await popover.waitFor(/Copied/);
   });
 
   it("a token applies without leaving the field", async () => {
@@ -1051,15 +1056,17 @@ describe("nothing leaks", () => {
     expect(asked.filter((u) => !allowed.some((a) => u.startsWith(a)))).toEqual([]);
   });
 
-  it("the picture shows neither loupe's own frame nor what was typed", async () => {
+  it.each([1, 2])("the picture shows neither loupe's own frame nor what was typed, after %i clicks", async (clicks) => {
     const { page, panel, popover } = await open("/form");
     await connectPanel(panel, project);
     await page.bringToFront();
     await page.fill("#card", "4111 1111 1111");
     await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     await inspect(panel);
-    await page.click("#card");
-    await popover.waitFor(/Card number/);
+    await page.waitForTimeout(1100); // Chrome allows two pictures a second
+    // Two quick clicks are two picks. The end of the first picture must not show loupe in the second.
+    await page.click("#card", { clickCount: clicks });
+    await popover.waitFor(/Card number.*Copy for your agent/);
     await expect.poll(() => store.get()?.screenshot).toBeTruthy();
     const packet = store.get()!;
     expect(JSON.stringify({ ...packet, screenshot: "" })).not.toContain("4111");

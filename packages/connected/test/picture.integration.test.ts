@@ -161,7 +161,7 @@ describe("a pick does not depend on its picture", () => {
     for (let i = 0; i < data.length; i += 4) if (data[i]! > 150 && data[i + 1]! < 90 && data[i + 2]! < 90) n++;
     return n;
   };
-  async function pickOn(path: string): Promise<{ page: Page; popover: Popover; ms: number }> {
+  async function pickOn(path: string): Promise<{ page: Page; picture: boolean; ms: number }> {
     const page = await visit(path);
     const panel = await openPanel(context);
     await page.bringToFront();
@@ -172,8 +172,9 @@ describe("a pick does not depend on its picture", () => {
     await page.mouse.click(...(await middle(page)));
     await popover.waitFor(/Copy for your agent/);
     const ms = Date.now() - from;
+    const picture = await popover.has("img");
     await panel.close();
-    return { page, popover, ms };
+    return { page, picture, ms };
   }
   const middle = async (page: Page): Promise<[number, number]> => {
     const box = (await page.locator("#go").boundingBox())!;
@@ -182,10 +183,10 @@ describe("a pick does not depend on its picture", () => {
 
   it.each(["/silent", "/half", "/hangs"])("on a page with a frame that gives no answer (%s), and the typing is there again", async (path) => {
     await quota();
-    const { page, popover, ms } = await pickOn(path);
+    const { page, picture, ms } = await pickOn(path);
     expect(ms).toBeLessThan(4000);
     // A frame that never loads costs nothing. One that is stuck costs the picture.
-    expect(await popover.has("img")).toBe(path !== "/hangs");
+    expect(picture).toBe(path !== "/hangs");
     await expect.poll(() => reds(page), { timeout: 4000 }).toBeGreaterThan(100);
     // Another tab is not held up either.
     const other = await pickOn("/plain");

@@ -108,6 +108,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
 
   let anchor: Element | null = null;
   let marksTimer = 0;
+  let pictures = 0;
 
   // A script on the page can make up clicks and key presses. Only real ones count.
   popover.addEventListener("click", (e) => {
@@ -242,8 +243,12 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
       anchor = null;
     },
     isPopoverOpen: (): boolean => !popover.hidden,
-    // Out of sight for a picture. It keeps its place, its open lists and keyboard focus.
-    unseen: (on: boolean): void => void all.classList.toggle("unseen", on),
+    // Out of sight for a picture. It keeps its place, its open lists and keyboard focus. Two pictures
+    // can overlap, and it stays away until the last one is done.
+    unseen(on: boolean): void {
+      pictures += on ? 1 : -1;
+      all.classList.toggle("unseen", pictures > 0);
+    },
 
     // For copying where the page has no clipboard access. Kept in here so the page cannot read it.
     copyWithSelection(text: string): boolean {

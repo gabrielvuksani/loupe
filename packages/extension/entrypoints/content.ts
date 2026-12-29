@@ -26,6 +26,8 @@ interface Picked {
   // After a preview: the score before it, and what came of it.
   before?: number;
   said?: string;
+  // Why the last button did not do what it says.
+  refused?: string;
 }
 // Fixes that were just tried on the picked element.
 interface Attempt {
@@ -254,7 +256,9 @@ export default defineContentScript({
     }
     // Brings the popover up to date. It never opens one that is closed.
     function drawPacket(): void {
-      if (picked?.packet && overlay.isPopoverOpen()) draw({ ...picked, packet: picked.packet });
+      if (!picked?.packet || !overlay.isPopoverOpen()) return;
+      const said = picked.refused ?? picked.said;
+      draw({ ...picked, packet: picked.packet, ...(said ? { said } : {}) });
     }
 
     function closePopover(): void {
@@ -300,9 +304,9 @@ export default defineContentScript({
     // Says in the popover why a button did not do what it says.
     function refuse(e: unknown): void {
       if (!picked) return;
-      picked.said = reason(e);
+      picked.refused = reason(e);
       drawPacket();
-      overlay.announce(picked.said);
+      overlay.announce(picked.refused);
     }
 
     async function copy(text: string): Promise<boolean> {
@@ -382,6 +386,7 @@ export default defineContentScript({
     async function answer(message: ToPage): Promise<unknown> {
       switch (message.type) {
         case "sync":
+          if (picked && message.request !== request) delete picked.refused;
           ({ connected, request } = message);
           drawPacket();
           return state();
