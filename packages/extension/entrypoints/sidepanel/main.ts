@@ -1,4 +1,4 @@
-import { elementPrompt, pagePrompt, type Finding } from "@loupe/engine";
+import { elementPrompt, pagePrompt, RequestTooLong, type Finding } from "@loupe/engine";
 import { addressOf } from "../lib/address";
 import { AnswerError, createBridgeClient, type BridgeState } from "../lib/bridge-client";
 import { count, renderInto } from "../lib/html";
@@ -359,12 +359,15 @@ const failures = (findings: Finding[]): Finding[] => findings.filter((f) => f.ca
 const aboutPage = ({ url, audit }: Extract<Result, { kind: "page" }>) => ({ url, score: audit.score, notChecked: audit.notChecked, findings: failures(audit.findings) });
 
 async function copy(result: Result): Promise<void> {
-  const text =
-    result.kind === "element"
-      ? elementPrompt(result.packet, result.request)
-      : result.kind === "page"
-        ? pagePrompt(failures(result.audit.findings), result.request, aboutPage(result))
-        : "";
+  clearErrors();
+  let text = "";
+  try {
+    if (result.kind === "element") text = elementPrompt(result.packet, result.request);
+    if (result.kind === "page") text = pagePrompt(failures(result.audit.findings), result.request, aboutPage(result));
+  } catch (e) {
+    if (e instanceof RequestTooLong) return fieldError("request", e.message);
+    throw e;
+  }
   await navigator.clipboard.writeText(text).then(
     () => say("Copied. Paste it into your agent."),
     () => say("Chrome did not allow copying. Click in this panel and try again."),
@@ -459,13 +462,18 @@ $("inspect").addEventListener("click", () => {
 $("scan").addEventListener("click", () => void scan());
 $("responsive").addEventListener("click", () => void checkResponsive());
 $("overflow").addEventListener("click", () =>
-  void quick({ type: "overflow" }, (r) => (r.count ? `${count(r.count, "element")} ${r.count === 1 ? "sticks" : "stick"} out past the edge, so the page scrolls sideways. Outlined for a moment.` : "This page does not scroll sideways.")),
+  void quick({ type: "overflow" }, (r) => {
+    if (!r.scrolls) return "This page does not scroll sideways.";
+    if (!r.count) return "This page scrolls sideways, but loupe could not find what sticks out.";
+    return `${count(r.count, "element")} ${r.count === 1 ? "sticks" : "stick"} out past the edge, so the page scrolls sideways. Outlined for a moment.`;
+  }),
 );
 $("focus-order").addEventListener("click", () => {
   const id = tabId;
   void quick({ type: "focus-order" }, (state) => {
     onPageState(id, state);
-    return state.numbered ? "Numbers show the order the Tab key visits. Red ones have a manual tab order." : "Focus order hidden.";
+    if (!state.numbered) return "Focus order hidden.";
+    return `Numbers show the order the Tab key visits. Red ones have a manual tab order.${state.frames ? " A frame counts as one stop." : ""}`;
   });
 });
 $("vision").addEventListener("change", (e) => {

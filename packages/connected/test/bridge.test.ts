@@ -166,6 +166,8 @@ describe("sending work to an agent", () => {
   it("refuses a request that is too long for a program to take, instead of cutting it", async () => {
     const panel = (await Panel.open(port))!;
     expect(await panel.ask({ id: 1, type: "send", agent: "Claude Code", folder: folder(), packet, request: "blue ".repeat(30_000) })).toMatchObject({ error: expect.stringMatching(/too long/), field: "request" });
+    // Just short enough by itself, but then there is no room to say which element it is about.
+    expect(await panel.ask({ id: 2, type: "send", agent: "Claude Code", folder: folder(), packet, request: "a".repeat(119_450) })).toMatchObject({ error: expect.stringMatching(/too long/), field: "request" });
     expect(agents.starts()).toEqual([]);
   });
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { elementPrompt, MAX_PROMPT_BYTES, pagePrompt, packetToMarkdown, selectionText } from "../src/index";
-import type { ElementPacket, Finding } from "../src/index";
+import { elementPrompt, MAX_PROMPT_BYTES, pagePrompt, packetToMarkdown, RequestTooLong, selectionText } from "../src/packet";
+import type { ElementPacket, Finding } from "../src/types";
 
 const contrast: Finding = {
   ruleId: "contrast",
@@ -161,6 +161,41 @@ describe("a prompt is short enough to start an agent with", () => {
       expect(prompt.match(/Low text contrast/g)!.length + Number(left)).toBe(5000);
       expect(prompt).toMatch(/end of page data/);
     }
+  });
+
+  // Around the limits, in letters of one byte and of three.
+  it.each(["a", "\u65e5"])("always names what it is about, or refuses the request and says why (%s)", (letter) => {
+    const each = bytes(letter);
+    const kinds: Array<[number, string, (request: string) => string]> = [
+      [120_000, "`main > button:nth-of-type(2)`", (r) => elementPrompt(packet, r)],
+      [120_000, "https://x.test/prices", (r) => pagePrompt([contrast], r, { url: "https://x.test/prices" })],
+      [45_000, "`main > button:nth-of-type(2)`", (r) => selectionText(packet, r)],
+    ];
+    for (const [limit, about, make] of kinds) {
+      let [passed, refused] = [0, 0];
+      for (const spare of [3000, 1500, 1000, 800, 700, 600, 500, 400, 300, 200, 0, -5000]) {
+        const request = letter.repeat(Math.floor((limit - spare) / each));
+        try {
+          const prompt = make(request);
+          passed++;
+          expect(bytes(prompt)).toBeLessThanOrEqual(limit);
+          expect(prompt).toContain(about);
+          expect(prompt).toContain(request);
+        } catch (e) {
+          if (!(e instanceof RequestTooLong)) throw e;
+          refused++;
+          expect(e.message).toMatch(/too long/);
+        }
+      }
+      expect([passed > 2, refused > 2]).toEqual([true, true]);
+    }
+  });
+
+  it("says so when there was no room for the details", () => {
+    const prompt = selectionText(packet, "a".repeat(44_200));
+    expect(prompt).toContain("main > button:nth-of-type(2)");
+    expect(prompt).not.toContain("Current styles");
+    expect(prompt).toMatch(/The rest of what loupe knows about it did not fit/);
   });
 
   it("keeps one absurdly long name from pushing everything else out", () => {

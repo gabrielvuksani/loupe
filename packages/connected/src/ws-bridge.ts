@@ -1,5 +1,5 @@
 import { WebSocketServer, type WebSocket } from "ws";
-import { elementPrompt, EXTENSION_ID, MAX_PROMPT_BYTES, pagePrompt, type ElementPacket, type Finding } from "@loupe/engine";
+import { elementPrompt, EXTENSION_ID, pagePrompt, RequestTooLong, type ElementPacket, type Finding } from "@loupe/engine";
 import { assertWebUrl } from "./address-guard";
 import { isAgent, projectFolder } from "./agents";
 import { createJobs, type Jobs } from "./jobs";
@@ -67,8 +67,13 @@ export function startBridge(port = 8791, store: SelectionStore = createSelection
         const project = projectFolder(msg.folder ?? "");
         if ("problem" in project) return { error: project.problem, field: "folder" };
         if (!msg.packet && !msg.page) throw new Error("There is nothing to send. Pick an element or scan the page first.");
-        const prompt = msg.packet ? elementPrompt(msg.packet, msg.request) : pagePrompt(msg.page!.findings, msg.request, msg.page);
-        if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES) return { error: "Your request is too long to give to an agent. Make it shorter.", field: "request" };
+        let prompt: string;
+        try {
+          prompt = msg.packet ? elementPrompt(msg.packet, msg.request) : pagePrompt(msg.page!.findings, msg.request, msg.page);
+        } catch (e) {
+          if (e instanceof RequestTooLong) return { error: e.message, field: "request" };
+          throw e;
+        }
         const refused = jobs.start(msg.agent, project.folder, prompt);
         if (refused) throw new Error(refused);
         return {};

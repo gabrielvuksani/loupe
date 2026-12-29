@@ -50,6 +50,8 @@ const PAGES = {
     `<div id="bar" style="position:fixed;top:0;left:0;right:0;height:40px;background:#00c"></div><p style="color:#bbb;background:#fff">Pale</p><div style="height:3000px;width:1200px"></div>`,
     `body{background:rgb(204,0,0)}`,
   ),
+  "/ad": html(`<a href="#">First</a><iframe title="ad" srcdoc="<button>x</button><button>y</button>" width="200" height="60"></iframe><a href="#">Last</a>`),
+  "/ghost": html(`<div style="overflow:auto"><div style="width:3000px">x</div></div><div style="width:1600px;height:20px;visibility:hidden"></div>`),
   // Tries everything a page can do to press loupe's buttons by itself.
   "/hostile": html(
     `<p id="bait">${ATTACK}</p><button id="real" style="padding:20px">A real button</button>
@@ -524,6 +526,18 @@ describe("a pick, its request and its page stay together", () => {
     expect([store.getRequest(), await wish(panel).inputValue()]).toEqual(["Make it bold", "Make it bold"]);
   });
 
+  it("a request that is too long is refused where it is used, with a reason", async () => {
+    const { page, panel, popover } = await open();
+    await pick(page, panel, ".ghost", "button.ghost");
+    await wish(panel).fill("a".repeat(119_900));
+    await panel.getByRole("button", { name: "Copy for your agent" }).click();
+    await panel.locator("#request-error", { hasText: "Your request is too long to give to an agent. Make it shorter." }).waitFor();
+    expect(await panel.evaluate(() => document.activeElement?.id)).toBe("request");
+    await panel.waitForTimeout(700); // the page hears about it when typing has stopped
+    await popover.press("copy");
+    await popover.waitFor(/Your request is too long to give to an agent\. Make it shorter\./);
+  });
+
   it("a token applies without leaving the field", async () => {
     const { panel } = await open("/other");
     await connectPanel(panel, project);
@@ -862,6 +876,25 @@ describe("no stuck or silent states", () => {
     await panel.getByRole("button", { name: "Scan page" }).click();
     await panel.getByText("This page is still loading. Try again when it has finished.").waitFor({ timeout: 25_000 });
     expect(await panel.locator(".spinner").count()).toBe(0);
+  });
+
+  it("says that a page scrolls sideways when it does, also when it cannot name the cause", async () => {
+    const { panel } = await open("/ghost");
+    await panel.getByRole("button", { name: "Sideways scroll" }).click();
+    await panel.locator("#status", { hasText: "This page scrolls sideways, but loupe could not find what sticks out." }).waitFor();
+    const { panel: other } = await open("/other");
+    await other.getByRole("button", { name: "Sideways scroll" }).click();
+    await other.locator("#status", { hasText: "This page does not scroll sideways." }).waitFor();
+  });
+
+  it("says that a frame counts as one stop, only when there is one", async () => {
+    const { panel, popover } = await open("/ad");
+    await panel.getByRole("button", { name: "Focus order" }).click();
+    await panel.locator("#status", { hasText: /Red ones have a manual tab order\. A frame counts as one stop\.$/ }).waitFor();
+    expect(await popover.numbers()).toHaveLength(3);
+    const { panel: other } = await open("/tabbing");
+    await other.getByRole("button", { name: "Focus order" }).click();
+    await other.locator("#status", { hasText: /Red ones have a manual tab order\.$/ }).waitFor();
   });
 
   it("counts what makes a page scroll sideways", async () => {

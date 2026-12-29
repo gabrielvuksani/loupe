@@ -450,17 +450,54 @@ describe("sideways scrolling", () => {
   });
 });
 
+describe("what makes a page scroll sideways", () => {
+  const wide = (id: string, style = ""): string => `<div id="${id}" style="width:1100px;height:20px;background:#ccc;${style}"></div>`;
+  const far = (id: string): string => `<div id="${id}" style="width:3000px;height:20px;background:#ccc"></div>`;
+  it.each([
+    ["a table that scrolls by itself", `<div style="overflow-x:auto">${far("table")}</div>${wide("banner")}`, "", ["banner"]],
+    ["a carousel that is cut off", `<div style="overflow:hidden;width:300px"><div>${far("slides")}</div></div>${wide("banner")}`, "", ["banner"]],
+    ["a cut off part placed by hand", `<div style="overflow:clip;position:relative;height:40px"><div id="slide" style="position:absolute;left:1500px;width:200px;height:20px">x</div></div>${wide("banner")}`, "", ["banner"]],
+    ["a part that escapes what would cut it off", `<div style="overflow:hidden;height:40px"><div id="slide" style="position:absolute;left:900px;width:400px;height:20px">x</div></div>`, "", ["slide"]],
+    ["a drawer that waits outside the window", `<div id="drawer" style="position:fixed;top:0;left:100%;width:300px"><p id="item">x</p></div>${wide("banner")}`, "", ["banner"]],
+    ["a frame around everything that sticks out itself", `<div id="frame" style="width:1100px;overflow:hidden">${far("inside")}</div>`, "", ["frame"]],
+    ["a component that cuts off what is put into it", `<x-clip>${far("inside")}</x-clip>${wide("banner")}`, "", ["banner"]],
+    ["a page that reads from the right", `<div style="overflow:auto">${far("table")}</div>${wide("banner")}`, "html{direction:rtl}", ["banner"]],
+    ["a body that reads from the right", wide("banner"), "body{direction:rtl}", ["banner"]],
+    ["something that cannot be seen", wide("ghost", "visibility:hidden"), "", []],
+  ])("names only the cause, next to %s", async (_name, body, css, expected) => {
+    await load(body, css);
+    await page.evaluate(() => {
+      for (const host of document.querySelectorAll("x-clip")) host.attachShadow({ mode: "open" }).innerHTML = `<div style="overflow:hidden"><slot></slot></div>`;
+    });
+    const found = await page.evaluate(() => ({ ids: __loupe.overflowing().map((el) => el.id), past: __loupe.pastTheEdge(), width: __loupe.overflow().documentWidth }));
+    expect(found.ids).toEqual(expected);
+    // The page does scroll, both ways of asking say so, and it stops when the cause is gone.
+    await page.mouse.move(300, 300);
+    await page.mouse.wheel(css ? -600 : 600, 0);
+    await expect.poll(() => page.evaluate(() => Math.abs(window.scrollX))).toBeGreaterThan(50);
+    expect([found.past > 50, found.width > 1050]).toEqual([true, true]);
+    // Also from where it has been scrolled to.
+    expect(await page.evaluate(() => __loupe.overflowing().map((el) => el.id))).toEqual(expected);
+    if (!expected.length) return;
+    expect(await page.evaluate((ids) => (ids.forEach((id) => document.getElementById(id)!.remove()), __loupe.pastTheEdge()), expected)).toBe(0);
+  });
+});
+
 describe("the order of the Tab key", () => {
-  // Presses the real key until it comes back around.
+  const focus = (): Promise<string> =>
+    page.evaluate(() => {
+      let el = document.activeElement;
+      while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+      return !el || el === document.body ? "" : el.id || el.localName;
+    });
+  // Presses the real key from the top until it comes back around.
   async function pressed(): Promise<string[]> {
+    for (let i = 0; i < 20 && (await focus()); i++) await page.keyboard.press("Tab");
     const ids: string[] = [];
     for (let i = 0; i < 60; i++) {
       await page.keyboard.press("Tab");
-      const id = await page.evaluate(() => {
-        let el = document.activeElement;
-        while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-        return el === document.body ? "" : (el?.id ?? "");
-      });
+      const id = await focus();
+      if (!id && i === 0) continue; // it was past the last one already
       if (!id || ids.includes(id)) break;
       ids.push(id);
     }
@@ -477,18 +514,53 @@ describe("the order of the Tab key", () => {
       <div contenteditable="true" id="edit">text</div><div contenteditable="false" id="fixed">text</div><a id="nohref">x</a><a href="#" id="neg" tabindex="-1">x</a><button id="faint" style="opacity:0">x</button><button id="last">last</button>`],
     ["a manual order", `<button id="n1">1</button><button id="t3" tabindex="3">3</button><button id="t1" tabindex="1">1</button><button id="t1b" tabindex="1">1</button><div id="t0" tabindex="0">0</div>`],
     ["areas that scroll", `<div id="s1" style="overflow:auto;height:40px"><p style="height:200px">long</p></div><div id="s2" style="overflow:auto;height:40px"><button id="in" style="height:200px">x</button></div><div id="s3" style="overflow:hidden;height:40px"><p style="height:200px">cut</p></div><div id="s4" style="overflow-x:auto;width:80px"><pre style="width:400px">wide</pre></div><button id="z">z</button>`],
-    ["an open dialog", `<button id="behind">x</button><dialog id="dlg"><button id="ok">ok</button><button id="no">no</button></dialog><script>dlg.showModal()</script>`],
+    ["radio groups whose chosen one cannot be reached", `
+      <input type="radio" name="a" id="a1" checked disabled><input type="radio" name="a" id="a2"><input type="radio" name="a" id="a3">
+      <input type="radio" name="b" id="b1" checked style="display:none"><input type="radio" name="b" id="b2">
+      <div inert><input type="radio" name="c" id="c1" checked></div><input type="radio" name="c" id="c2">
+      <input type="radio" name="d" id="d1" checked tabindex="-1"><input type="radio" name="d" id="d2">
+      <input type="radio" name="e" id="e1" disabled><input type="radio" name="e" id="e2"><input type="radio" name="e" id="e3" checked><button id="end">x</button>`],
+    ["editable areas inside each other", `
+      <div contenteditable="true" id="outer">text <div contenteditable="true" id="same">x</div><a href="#" id="link">x</a><button id="tool">x</button>
+      <div contenteditable="false">fixed <span contenteditable="plaintext-only" id="island">x</span><a href="#" id="link2">x</a></div></div><button id="end">x</button>`],
+    ["details without a summary, and a tabindex with a plus", `<button id="b">x</button><details id="bare"><p>x</p></details><details open id="open"><a href="#" id="in">x</a></details><div id="plus" tabindex="+1">x</div><div id="word" tabindex="x">x</div>`],
   ])("matches real presses with %s", async (_name, body) => {
     await page.goto("about:blank"); // so the key starts at the top
-    await page.setContent(html(body));
-    if (body.includes("<dialog")) await page.evaluate(() => { const d = document.querySelector("dialog")!; if (!d.open) d.showModal(); });
-    await page.evaluate(inPageScript());
+    await load(body);
     const expected = await order();
     expect(expected.length).toBeGreaterThan(1);
-    if (body.includes("<dialog")) {
-      expect(expected).toEqual(["ok", "no"]);
-      return;
-    }
+    expect(await pressed()).toEqual(expected);
+  });
+
+  const DIALOG = `<dialog id="dlg"><button id="ok">ok</button><button id="no">no</button></dialog>`;
+  const SHOW = `document.getElementById("dlg").showModal()`;
+  it.each([
+    ["an open dialog", `<button id="behind">x</button>${DIALOG}`, SHOW, ["ok", "no"]],
+    ["a dialog inside a web component", `<button id="behind">x</button><x-dialog></x-dialog><button id="behind2">x</button>`,
+      `const root = document.querySelector("x-dialog").attachShadow({ mode: "open" }); root.innerHTML = '${DIALOG}'; root.getElementById("dlg").showModal()`, ["ok", "no"]],
+    ["two dialogs, the first in the HTML opened last", `<dialog id="late"><button id="yes">x</button></dialog>${DIALOG}`, `${SHOW}; late.showModal()`, ["yes"]],
+    ["two dialogs and focus on neither", `<dialog id="late"><button id="yes">x</button></dialog>${DIALOG}`, `${SHOW}; late.showModal(); document.activeElement.blur()`, ["yes"]],
+    ["a dialog opened from a dialog around it", `<dialog id="dlg"><button id="ok">ok</button><dialog id="sure"><button id="yes">x</button></dialog></dialog>`, `${SHOW}; sure.showModal()`, ["yes"]],
+  ])("stays inside %s, as the real key does", async (_name, body, script, expected) => {
+    await page.goto("about:blank");
+    await load(body);
+    await page.evaluate(script);
+    expect(await order()).toEqual(expected);
+    expect(await pressed()).toEqual(expected);
+  });
+
+  const MENU = `<div popover id="pop"><button id="m2" tabindex="0">x</button><button id="m1" tabindex="1">x</button><button popovertarget="pop" popovertargetaction="hide" id="close">x</button></div>`;
+  it.each([
+    ["by its button", `${MENU}<button id="menu" popovertarget="pop">x</button><button id="after">x</button>`],
+    ["by a button with a command", `<button id="menu" commandfor="pop" command="show-popover">x</button><button id="after">x</button>${MENU}`],
+    ["by the second of two buttons", `<button id="one" popovertarget="pop">x</button><button id="menu" popovertarget="pop">x</button><button id="after">x</button>${MENU}`],
+    ["by a script", `<button id="menu" onclick="pop.showPopover()">x</button><button id="after">x</button>${MENU}<button id="end">x</button>`],
+  ])("visits an open menu where the real key does, opened %s", async (_name, body) => {
+    await page.goto("about:blank");
+    await load(body);
+    await page.click("#menu");
+    const expected = await order();
+    expect(expected).toContain("m1");
     expect(await pressed()).toEqual(expected);
   });
 

@@ -91,6 +91,31 @@ export function parentOf(el: Element): Element | null {
   return el.parentElement ?? (el.getRootNode() as ShadowRoot).host ?? null;
 }
 
+export function isInside(el: Element, outer: Element): boolean {
+  for (let n: Element | null = el; n; n = parentOf(n)) if (n === outer) return true;
+  return false;
+}
+
+// The element with keyboard focus, also inside open shadow roots.
+export function activeElement(): Element | null {
+  let el = document.activeElement;
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  return el;
+}
+
+// The modal dialog that is on top, or null. While it is open, everything outside it is out of reach.
+// With several open, nothing in the HTML says which one that is. It is the one with keyboard focus,
+// or else the one that would be clicked: dialogs under it do not take clicks.
+export function openModal(): Element | null {
+  const open = Array.from(elementsIn(document.documentElement)).filter((el) => el.matches("dialog:modal")).reverse();
+  const around = (el: Element | null): Element | undefined => open.find((dialog) => el !== null && isInside(el, dialog));
+  const clicked = (dialog: Element): Element | null => {
+    const { left, top, width, height } = dialog.getBoundingClientRect();
+    return (dialog.getRootNode() as Root).elementFromPoint(left + width / 2, top + height / 2);
+  };
+  return around(activeElement()) ?? open.find((dialog) => around(clicked(dialog)) === dialog) ?? open[0] ?? null;
+}
+
 export function isShown(el: Element): boolean {
   if (!el.checkVisibility({ checkVisibilityCSS: true })) return false;
   const { width, height } = el.getBoundingClientRect();

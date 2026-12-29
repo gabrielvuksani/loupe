@@ -5,7 +5,7 @@ import { systemFindings, systemPageFindings, type DesignSystem } from "../system
 import type { AnimationProbe } from "../motion";
 import type { A11yNode, Audit, ElementPacket, ElementSnapshot, Finding, Severity } from "../types";
 import { captureElement, capturePage, nameWithoutTyped } from "./capture";
-import { describe, elementsIn, find, findAll, isShown, OVERLAY_TAG, ownText, parentOf, seenElement, VISION_FILTER_ID, type Place, type Seen } from "./selector";
+import { activeElement, describe, elementsIn, find, findAll, isShown, OVERLAY_TAG, ownText, parentOf, seenElement, VISION_FILTER_ID, type Place, type Seen } from "./selector";
 import { tabStops } from "./tab-order";
 
 // WCAG 2.0, 2.1 and 2.2, levels A and AA.
@@ -100,6 +100,7 @@ export function createInPage(axe: Axe) {
     find,
     apply,
     overflowing,
+    pastTheEdge,
     tabStops,
     overflow: () => ({
       documentWidth: document.documentElement.clientWidth + pastTheEdge(),
@@ -361,12 +362,30 @@ function pastTheEdge(): number {
 // Elements that make the page scroll sideways. None when it does not.
 function overflowing(): Element[] {
   if (!pastTheEdge()) return [];
-  return Array.from(elementsIn(document.body)).filter((el) => isShown(el) && overflowOf(el) > 1);
+  return Array.from(elementsIn(document.body)).filter((el) => isShown(el) && overflowOf(el) > 1 && !isHeldBack(el));
 }
 
-// Measured from where the page starts, because it may be scrolled sideways now.
+// How far an element sticks out on the side the page scrolls to. That is the left when the body reads
+// from the right. Measured from where the page starts, because it may be scrolled sideways now.
 function overflowOf(el: Element): number {
-  return el.getBoundingClientRect().right + window.scrollX - document.documentElement.clientWidth;
+  const { left, right } = el.getBoundingClientRect();
+  return getComputedStyle(document.body).direction === "rtl" ? -(left + window.scrollX) : right + window.scrollX - document.documentElement.clientWidth;
+}
+
+// True when the page does not scroll because of this element: it is fixed to the window, or
+// something around it cuts it off or scrolls by itself.
+function isHeldBack(el: Element): boolean {
+  for (let n: Element | null = el; n && n !== document.body; n = boxAround(n)) {
+    const { position, overflowX } = getComputedStyle(n);
+    if (position === "fixed" || (n !== el && overflowX !== "visible")) return true;
+  }
+  return false;
+}
+
+// What an element is laid out in. One that is placed by hand skips what is in between.
+function boxAround(el: Element): Element | null {
+  if (el instanceof HTMLElement && getComputedStyle(el).position === "absolute") return el.offsetParent;
+  return el.assignedSlot ?? parentOf(el);
 }
 
 // Animations that are playing now and never end.
@@ -378,12 +397,6 @@ function runningAnimations(): AnimationProbe[] {
     if (animation.playState !== "running" || timing?.iterations !== Infinity || !(Number(timing.duration) > 0) || !el || !isShown(el)) return [];
     return [{ ...describe(el), name: (animation as CSSAnimation).animationName ?? animation.id ?? "scripted" }];
   });
-}
-
-function activeElement(): Element | null {
-  let el = document.activeElement;
-  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-  return el;
 }
 
 // The control with keyboard focus, or null when nothing has it.

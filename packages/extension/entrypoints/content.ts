@@ -1,4 +1,4 @@
-import { childrenOf, elementPrompt, parentOf, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
+import { childrenOf, elementPrompt, isInside, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
 import type { AppliedChange, InPage } from "@loupe/engine/in-page";
 import { addressOf } from "./lib/address";
 import { simulate } from "./lib/color-vision";
@@ -274,18 +274,27 @@ export default defineContentScript({
       if (action === "close") return closePopover();
       const packet = picked?.packet;
       if (!packet) return;
-      if (action === "copy") void copy(elementPrompt(packet, request)).then((ok) => flash(button, ok ? "Copied" : "Could not copy"));
+      if (action === "copy") {
+        try {
+          void copy(elementPrompt(packet, request)).then((ok) => flash(button, ok ? "Copied" : "Could not copy"));
+        } catch (e) {
+          refuse(e);
+        }
+      }
       // Holding Enter presses a button over and over.
       if (action !== "preview" || previewing) return;
       previewing = true;
       void previewAll(packet)
-        .catch((e: unknown) => {
-          if (!picked) return;
-          picked.said = reason(e);
-          drawPacket();
-          overlay.announce(picked.said);
-        })
+        .catch(refuse)
         .finally(() => (previewing = false));
+    }
+
+    // Says in the popover why a button did not do what it says.
+    function refuse(e: unknown): void {
+      if (!picked) return;
+      picked.said = reason(e);
+      drawPacket();
+      overlay.announce(picked.said);
     }
 
     async function copy(text: string): Promise<boolean> {
@@ -331,11 +340,6 @@ export default defineContentScript({
       return { outcome };
     }
 
-    function isInside(el: Element, outer: Element): boolean {
-      for (let n: Element | null = el; n; n = parentOf(n)) if (n === outer) return true;
-      return false;
-    }
-
     async function locate(selector: string, check?: CheckId): Promise<Replies["locate"]> {
       const el = check === undefined ? (await checks()).find(selector) : seenElement(checkFor(check).seen, selector);
       if (!el) return { found: false };
@@ -359,9 +363,11 @@ export default defineContentScript({
       }
     }
 
-    async function toggleFocusOrder(): Promise<void> {
-      overlay.numbers(numbered ? [] : (await checks()).tabStops());
+    async function toggleFocusOrder(): Promise<Replies["focus-order"]> {
+      const stops = numbered ? [] : (await checks()).tabStops();
+      overlay.numbers(stops);
       numbered = !numbered;
+      return { ...state(), frames: stops.some(({ el }) => el.localName === "iframe") };
     }
 
     async function answer(message: ToPage): Promise<unknown> {
@@ -380,13 +386,13 @@ export default defineContentScript({
         case "preview":
           return preview(message);
         case "overflow": {
-          const els = (await checks()).overflowing();
+          const { overflowing, pastTheEdge } = await checks();
+          const els = overflowing();
           overlay.mark(els, 6000);
-          return { count: els.length };
+          return { scrolls: pastTheEdge() > 0, count: els.length } satisfies Replies["overflow"];
         }
         case "focus-order":
-          await toggleFocusOrder();
-          return state();
+          return toggleFocusOrder();
         case "vision":
           vision = message.cvd;
           simulate(vision);

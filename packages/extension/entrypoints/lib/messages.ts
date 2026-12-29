@@ -56,8 +56,10 @@ export interface Replies {
   scan: { audit: Audit; url: string; check: CheckId };
   locate: { found: boolean };
   preview: { outcome: PreviewOutcome };
-  overflow: { count: number };
-  "focus-order": PageState;
+  // Whether the page scrolls sideways, and how many elements were found that make it.
+  overflow: { scrolls: boolean; count: number };
+  // `frames` when there is a frame among the stops. What is inside one cannot be seen from the page.
+  "focus-order": PageState & { frames: boolean };
   vision: PageState;
 }
 

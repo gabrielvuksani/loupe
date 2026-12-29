@@ -67,6 +67,14 @@ describe("the MCP server", () => {
     expect(parts[1]).toEqual({ type: "image", data: "QUJD", mimeType: "image/png" });
   });
 
+  it("does not give a request without the element it is about, and says why", async () => {
+    store.set(packet);
+    store.setRequest("a".repeat(50_000));
+    const result = await client.callTool({ name: "loupe_get_selection", arguments: {} });
+    expect(result.isError).toBe(true);
+    expect((result.content as Part[])[0]!.text).toMatch(/The user's request is too long.*Ask them to make it shorter/);
+  });
+
   it("answers a page it will not open with an error, not a crash", async () => {
     const result = await client.callTool({ name: "loupe_analyze_url", arguments: { url: "file:///etc/passwd" } });
     expect(result.isError).toBe(true);
