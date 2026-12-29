@@ -113,7 +113,7 @@ The extension asks for access to every site because you can use it on any page. 
 - Only loupe's own extension can start an agent, and only when you press Send in the side panel. A web page cannot.
 - Text from a page is marked as untrusted in every prompt. That helps, but no marking is perfect. Look at what an agent changed before you keep it, above all after checking a page you do not trust.
 - `serve` listens on your own computer only. Add `--token` to also require a token that you paste into the panel.
-- loupe's browser will not open addresses that hand out a cloud computer's credentials, not even through a redirect. Your own `localhost` and local network work.
+- loupe's browser will not open addresses that hand out a cloud computer's credentials, not even through a redirect. Your own `localhost` and local network work. To make sure of this it connects directly, so it does not work on networks that need a proxy.
 - It keeps the browser's sandbox on. In a container without one, set `LOUPE_NO_SANDBOX=1` and only open pages you trust.
 
 ## Work on loupe

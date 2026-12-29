@@ -26,3 +26,6 @@ await build({
 // Ship the built extension too. The daemon also loads its checks from there.
 execFileSync("pnpm", ["--filter", "@loupe/extension", "build"], { cwd: at("../../"), stdio: "inherit" });
 cpSync(at("../extension/.output/chrome-mv3"), at("./dist/extension"), { recursive: true });
+
+// npm shows the README that sits next to package.json.
+cpSync(at("../../README.md"), at("./README.md"));

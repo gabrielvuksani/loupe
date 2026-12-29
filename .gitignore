@@ -10,6 +10,9 @@ prototypes/
 BUILD_PLAN.md
 *.tgz
 
+# copied from the root by the build, for npm
+packages/connected/README.md
+
 # internal docs, kept local; the public repo shows only the README
 HANDOFF.md
 NEXT_SESSION.md

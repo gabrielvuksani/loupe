@@ -1,6 +1,8 @@
+import { existsSync } from "node:fs";
 import { launch } from "chrome-launcher";
 import lighthouse from "lighthouse";
 import { chromium } from "playwright";
+import { launchProblem } from "./browser";
 
 export interface LighthouseScores {
   performance: number | null;
@@ -13,8 +15,11 @@ const CATEGORIES = ["performance", "accessibility", "best-practices", "seo"] as 
 
 // Lighthouse drives its own browser, so it gets the same address guard and sandbox.
 export async function runLighthouse(url: string, proxy: string): Promise<LighthouseScores> {
+  const chromePath = chromium.executablePath();
+  // The launcher does not catch a missing program, and that would end loupe.
+  if (!existsSync(chromePath)) throw new Error(launchProblem("Executable doesn't exist"));
   const chrome = await launch({
-    chromePath: chromium.executablePath(),
+    chromePath,
     chromeFlags: [
       "--headless=new",
       "--disable-gpu",
