@@ -63,6 +63,14 @@ describe("when loupe ends, every agent ends", () => {
     await agentIsGone();
   });
 
+  it("Ctrl+\\ does the same", async () => {
+    await startWithAgent();
+    const pressed = Date.now();
+    cli.process.kill("SIGQUIT");
+    expect(await cli.ended(pressed)).toBeGreaterThan(2500);
+    await agentIsGone();
+  });
+
   it("Ctrl+C twice ends everything at once", async () => {
     await startWithAgent();
     cli.process.kill("SIGINT");

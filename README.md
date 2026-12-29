@@ -40,7 +40,7 @@ npx loupe-cli serve
 
 Then choose **Connected** in the panel. There are two ways to work, and you can use both.
 
-**Send from the panel.** Pick your agent (Claude Code, Codex or OpenCode), enter your project's folder, and press Send. loupe starts the agent in that folder and it edits your files. You see what it says, you can stop it, and at the end loupe lists the files that changed while it ran. Then check the page again to see if it worked. Only one agent can work in a folder at a time, for up to 30 minutes. Agents end when `serve` ends. Press Ctrl+C once to let them stop properly, and again to stop them at once.
+**Send from the panel.** Pick your agent (Claude Code, Codex or OpenCode), enter your project's folder, and press Send. loupe starts the agent in that folder and it edits your files. You see what it says, you can stop it, and at the end loupe lists the files that changed while it ran. Then check the page again to see if it worked. Only one agent can work in a folder at a time, for up to 30 minutes. Agents end when `serve` ends. Press Ctrl+C once to let them stop properly, and again to stop them at once. If you force `serve` to quit, for example with `kill -9`, stop the agent yourself.
 
 **Ask from your agent.** Add loupe to it once:
 
@@ -82,7 +82,7 @@ That browser is not signed in to anything, so it sees what a visitor sees. If th
 
 **Notes.** These never touch the score, because only a person can say whether they matter here:
 
-- targets from 24 to 43px, vague link text, a manual tab order, and a `div` or `span` acting as a button or link
+- targets under 44px that pass, vague link text, a manual tab order, and a `div` or `span` acting as a button or link
 - many fonts, weights, text colors or accents, near-duplicate font sizes, uneven spacing and long lines
 - pairs of colors that look alike with color blindness
 - font sizes, colors, spacing and fonts that are not in your design tokens, when an agent passes your project's folder to `loupe_analyze_url`

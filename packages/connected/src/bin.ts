@@ -36,7 +36,7 @@ async function mcp(): Promise<void> {
 // The browsers loupe opened end with the process.
 function endOnSignal(finish: () => Promise<void>): void {
   let first = 0;
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const) {
     process.on(signal, () => {
       if (!first) {
         first = Date.now();
@@ -65,7 +65,8 @@ async function serve(): Promise<void> {
   });
   http.on("listening", () => console.error(`Agents connect to http://127.0.0.1:${DEFAULT_HTTP_PORT}/mcp`));
 
-  // Agents run in their own process group, so they would outlive loupe. However it ends, they end.
+  // Agents run in their own process group, so they would outlive loupe. This ends them on every way
+  // out that runs code, a crash too. Nothing runs when loupe is ended by force.
   process.on("exit", bridge.jobs.killAll);
   endOnSignal(bridge.jobs.stopAll);
 }
