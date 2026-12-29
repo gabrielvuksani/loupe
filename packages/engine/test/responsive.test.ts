@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { responsiveFindings } from "../src/index";
+import { responsiveFindings } from "../src/responsive";
 
 describe("responsiveFindings", () => {
   it("flags horizontal overflow at a viewport width and names the worst element", () => {

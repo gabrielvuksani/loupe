@@ -91,6 +91,25 @@ describe("the panel's result", () => {
     for (let i = 0; i < 12; i++) expect(html).toContain(`#n${i}`);
   });
 
+  it("keeps two severities of one problem apart, in either order", () => {
+    const places = [finding({ selector: "#a", label: "p#a", severity: "medium", message: "3.07:1" }), finding({ selector: "#b", label: "p#b", severity: "high", message: "1.91:1" })];
+    for (const findings of [places, [...places].reverse()]) {
+      const text = read(resultHtml(page({ findings }), offline));
+      expect(text).toMatch(/Medium Low text contrast p#a 3\.07:1/);
+      expect(text).toMatch(/High Low text contrast p#b 1\.91:1/);
+      expect(text).toMatch(/1 kind of problem in 2 places/);
+    }
+    const many = [...Array(5).fill(places[0]), ...Array(5).fill(places[1])];
+    const keys = [...resultHtml(page({ findings: many }), offline).matchAll(/<details data-key="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(keys).size).toBe(2);
+  });
+
+  it("shows where an earlier page was, also for a file on this computer", () => {
+    const earlier = (url: string): string => read(resultHtml({ ...page(), url, earlier: true } as Result, offline)).match(/earlier page \((.*?)\)\./)![1]!;
+    expect(earlier("file:///Users/me/a%20b.html#/two")).toBe("/Users/me/a%20b.html#/two");
+    expect(earlier("https://x.test/a?b=1#c")).toBe("/a?b=1");
+  });
+
   it("does not call a clean result a pass, and lists what was not checked", () => {
     const text = read(resultHtml(page({ findings: [], score: 100, notChecked: ["2 embedded frames."] }), offline));
     expect(text).toMatch(/Not checked.*2 embedded frames.*Nothing failed in what loupe could check/);

@@ -40,4 +40,11 @@ describe("loadDesignSystem", () => {
     expect(system).toEqual({ fontSizes: [16, 24] });
     expect(problems).toEqual([expect.stringMatching(/Some of "fontSizes"/)]);
   });
+
+  it("names every color it cannot read, and keeps the others", () => {
+    const { system, problems } = loadDesignSystem(project('{"colors":["2563eb","var(--brand)","#111827","oklch(60% 0.18 260)","blurple"]}'));
+    expect(system).toEqual({ colors: ["#111827", "oklch(60% 0.18 260)"] });
+    expect(problems).toEqual(['The colors "2563eb", "var(--brand)", "blurple" in loupe.tokens.json, because loupe cannot read them. Write a color like "#2563eb" or "oklch(60% 0.18 260)".']);
+    expect(loadDesignSystem(project('{"colors":["2563eb"]}'))).toEqual({ system: {}, problems: [expect.stringMatching(/^The color "2563eb" in/)] });
+  });
 });

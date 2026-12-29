@@ -1,3 +1,4 @@
+import { isFailure } from "./analyze";
 import type { Audit, ComputedFix, ElementPacket, Finding } from "./types";
 
 // A prompt goes to a program as one argument, and Linux allows 128 KB for that. This leaves some room.
@@ -125,8 +126,6 @@ function prompt(blocks: readonly Block[], after: string, limit: number, tooLong?
   const end = `\n----- end of page data ${id} -----${after ? `\n\n${printable(after)}` : ""}`;
   return before + fit(blocks, limit - bytes(before) - bytes(end), tooLong) + end;
 }
-
-const isFailure = (f: Finding): boolean => f.category !== "note";
 
 // The whole prompt for changing one element: what it is, then what to do.
 export function elementPrompt(packet: ElementPacket, request?: string): string {

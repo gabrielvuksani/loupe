@@ -50,9 +50,8 @@ export async function renderAndAnalyze(url: string, projectRoot?: string): Promi
       await page.setViewportSize({ width, height: 900 });
       widths.push({ width, ...(await beside(() => __loupe.overflow())) });
     }
-    const browsers = resolveTargets(projectRoot);
-    const notChecked = [...audit.notChecked, ...(tokens?.problems ?? []), ...refusals(guard.refused)];
-    if (focus.limited) notChecked.push(`Keyboard focus after the first ${focus.probes.length} controls.`);
+    const { browsers, problems } = resolveTargets(projectRoot);
+    const notChecked = [...audit.notChecked, ...(tokens?.problems ?? []), ...problems, ...refusals(guard.refused), ...(focus.skipped ? [focus.skipped] : [])];
     const lighthouse = await runLighthouse(url, guard.url).catch((e: unknown) => {
       notChecked.push(`Lighthouse, because it did not run (${e instanceof Error ? e.message : String(e)}).`);
       return null;
@@ -126,6 +125,7 @@ export async function renderProfiles(
   profiles: readonly RenderProfile[] = DEFAULT_PROFILES,
   { screenshots = false }: { screenshots?: boolean } = {},
 ): Promise<MultiProfileReport> {
+  checkNames(profiles);
   return withBrowser(url, async (open, guard) => {
     const reports: ProfileReport[] = [];
     const notices = new Set<string>();
@@ -142,6 +142,14 @@ export async function renderProfiles(
     }
     return { url, notices: [...notices], profiles: reports, delta: profileDelta(reports) };
   });
+}
+
+// Everything found is kept by the name of its profile.
+function checkNames(profiles: readonly RenderProfile[]): void {
+  const names = profiles.map((p) => String(p.name ?? "").trim());
+  if (names.includes("")) throw new Error("Every profile needs a name.");
+  const twice = names.find((name, i) => names.indexOf(name) !== i);
+  if (twice) throw new Error(`Two profiles are called "${twice}". Give each one a name of its own.`);
 }
 
 function refusals(refused: readonly string[]): string[] {

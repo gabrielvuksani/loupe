@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { systemFindings, systemPageFindings, tokensFromCss, mergeDesignSystems } from "../src/index";
-import type { DesignSystem, PageSnapshot } from "../src/index";
+import { systemFindings, systemPageFindings, tokensFromCss, mergeDesignSystems } from "../src/system";
+import type { DesignSystem } from "../src/system";
+import type { PageSnapshot } from "../src/types";
 
 const system: DesignSystem = {
   fontSizes: [12, 14, 16, 20, 24, 32],
@@ -56,6 +57,32 @@ describe("systemFindings: colors written in oklch", () => {
 
   it("accepts the same color written another way", () => {
     expect(systemFindings({ selector: "p", tag: "p", styles: { color: "oklch(0.6 0.18 260)" } }, modern)).toEqual([]);
+  });
+});
+
+describe("systemFindings: see-through colors", () => {
+  const colorOf = (color: string, colors: string[]) => systemFindings({ selector: "p", tag: "p", styles: { color } }, { colors }).map((f) => f.fix!.changes[0]!.to);
+
+  it("never offers one as the color of text, or takes one for a match", () => {
+    expect(colorOf("rgb(210, 214, 220)", ["#14171f", "rgba(255,255,255,.1)", "#e8b54a"])).toEqual(["#e8b54a"]);
+    expect(colorOf("rgb(40, 40, 40)", ["transparent", "#2563eb"])).toEqual(["#2563eb"]);
+    expect(colorOf("rgb(51, 51, 51)", ["#0000", "#ffffff"])).toEqual(["#ffffff"]);
+    // White text is not in the palette because of a line that is 10% white.
+    expect(colorOf("rgb(255, 255, 255)", ["rgba(255,255,255,.1)", "#14171f"])).toEqual(["#14171f"]);
+    expect(colorOf("rgb(40, 40, 40)", ["rgba(0,0,0,.5)"])).toEqual([]);
+  });
+
+  it("knows a design system's own see-through text, such as Material's", () => {
+    const material = ["rgba(0,0,0,.87)", "rgba(0,0,0,.6)", "#1976d2"];
+    expect(colorOf("rgba(0, 0, 0, 0.87)", material)).toEqual([]);
+    expect(colorOf("rgba(0, 0, 0, 0.6)", material)).toEqual([]);
+    expect(colorOf("rgba(0, 0, 0, 0.3)", material)).toEqual(["#1976d2"]);
+    // A solid token with some of it taken away, like Tailwind's text-black/60.
+    expect(colorOf("rgba(0, 0, 0, 0.6)", ["#000", "#1976d2"])).toEqual([]);
+  });
+
+  it("has nothing to say about text without a color of its own, such as text cut out of a gradient", () => {
+    expect(colorOf("rgba(0, 0, 0, 0)", ["#14171f"])).toEqual([]);
   });
 });
 

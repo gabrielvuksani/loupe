@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { scoreFindings } from "../src/index";
-import type { Finding, FindingCategory, Severity } from "../src/index";
+import { scoreFindings } from "../src/score";
+import type { Finding, FindingCategory, Severity } from "../src/types";
 
 const f = (ruleId: string, selector = "#a", severity: Severity = "high", category: FindingCategory = "a11y"): Finding => ({
   ruleId,

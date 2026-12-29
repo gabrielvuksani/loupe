@@ -371,6 +371,16 @@ describe("a whole page", () => {
     expect(a.notChecked.join()).toMatch(/1 embedded frame/);
   });
 
+  it("counts a frame that was picked itself, frames in web components, and none that is hidden", async () => {
+    await load(`<div id="box"><iframe id="pay" title="pay" srcdoc="x"></iframe><x-pay></x-pay><iframe title="off" srcdoc="x" style="display:none"></iframe></div>`);
+    await page.evaluate(() => void (document.querySelector("x-pay")!.attachShadow({ mode: "open" }).innerHTML = `<iframe title="card" srcdoc="x"></iframe>`));
+    const frames = async (selector: string): Promise<string | undefined> => (await inspect(selector)).notChecked.find((n) => /frame/.test(n));
+    expect(await frames("#pay")).toMatch(/^1 embedded frame\. Open it in a tab/);
+    expect(await frames("x-pay")).toMatch(/^1 embedded frame\./);
+    expect(await frames("#box")).toMatch(/^2 embedded frames\. Open them/);
+    expect(await frames("h1")).toBeUndefined();
+  });
+
   it("keeps unrelated failures after one is fixed", async () => {
     const a = await audit(`<button style="color:#bbb;background:#fff;border:0;width:60px;height:60px"><svg width="10" height="10"></svg></button><p style="color:#bbb">Pale</p>`);
     expect(rules(await fixAll(a))).toEqual(["axe:button-name"]);
@@ -398,7 +408,7 @@ describe("the elements a check found", () => {
   it("stay the ones that are changed, whatever is added before them", async () => {
     await load(`<section><p>Basic</p></section><section><p style="color:#bbb">Pro</p></section>`);
     const [selector, results, colors] = await page.evaluate(async () => {
-      const seen = new Map();
+      const seen = { elements: new Map(), undecided: [] };
       const { findings } = await __loupe.audit(undefined, seen);
       const change = { selector: findings[0]!.selector, property: "color", to: "rgb(1, 2, 3)" };
       document.querySelector("h1")!.insertAdjacentHTML("afterend", "<section><p>Free</p></section>");
@@ -425,6 +435,22 @@ describe("design notes are about what a visitor sees", () => {
     const css = "h1{font:32px Arial} b{font-weight:400}";
     expect(rules(await audit(seen + hidden + `<p style="font:16px Tahoma">Also shown</p>`, css), "note")).toEqual([]);
     expect(rules(await audit(seen + `<p style="font:15px Papyrus">Shown too</p><p style="font:16px Tahoma">Also shown</p>`, css), "note")).toEqual(["font-variety", "type-scale"]);
+  });
+});
+
+describe("notes about design tokens", () => {
+  const system = { colors: ["#000000", "#2563eb"], fontSizes: [16, 32] };
+  const odd = "font-size:11px;color:#0a0";
+  it.each([
+    ["shown", `<p style="${odd}">Text</p>`, ["system-color", "system-font-size"]],
+    ["see-through", `<div style="opacity:0"><p style="${odd}">Text</p></div>`, []],
+    ["for screen readers only", `<p style="${odd};position:absolute;width:1px;height:1px;overflow:hidden">Text</p>`, []],
+    ["painted with nothing", `<p style="${odd};color:transparent">Text</p>`, []],
+    ["cut out of a gradient", `<p style="${odd};color:transparent;background:linear-gradient(#00f,#0a0);-webkit-background-clip:text">Text</p>`, ["system-font-size"]],
+  ])("are about text that is %s only when a visitor sees it", async (_name, body, expected) => {
+    await load(body, "h1{font-size:32px;color:#000}");
+    const a = await page.evaluate((s) => __loupe.audit(s), system);
+    expect(rules(a, "note").filter((r) => r.startsWith("system")).sort()).toEqual(expected);
   });
 });
 

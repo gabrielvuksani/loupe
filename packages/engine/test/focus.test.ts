@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { focusFindings } from "../src/index";
+import { focusFindings } from "../src/focus";
 
 describe("focusFindings", () => {
   it("flags only controls that look the same with and without keyboard focus", () => {

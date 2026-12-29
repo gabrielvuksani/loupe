@@ -1,5 +1,4 @@
-import { elementPrompt, pagePrompt, RequestTooLong, type Finding } from "@loupe/engine";
-import { addressOf } from "../lib/address";
+import { addressOf, elementPrompt, isFailure, pagePrompt, RequestTooLong, type Finding } from "@loupe/engine";
 import { AnswerError, createBridgeClient, type BridgeState } from "../lib/bridge-client";
 import { count, renderInto } from "../lib/html";
 import type { CheckId, PageState, Replies, Reply, ToPage } from "../lib/messages";
@@ -124,6 +123,7 @@ async function ask<M extends ToPage>(id: number, message: M): Promise<Replies[M[
     const added = browser.scripting.executeScript({ target: { tabId: id }, files: ["/content-scripts/content.js"] }).catch(() => {
       throw new Unreachable();
     });
+    added.catch(() => {}); // it can still fail after loupe has stopped waiting
     await Promise.race([added, tooLong]).finally(() => clearTimeout(timer));
     reply = await browser.tabs.sendMessage(id, message).catch(() => {
       throw new Unreachable();
@@ -174,7 +174,7 @@ function scan(from?: Extract<Result, { kind: "page" }>): Promise<void> {
       const before = from?.audit.score;
       return { kind: "page", audit, url, check, request: from?.request ?? "", ...(typeof before === "number" ? { before } : {}) };
     },
-    (r) => (r.kind === "page" ? `Checked ${count(r.audit.checked, "element")}. ${count(r.audit.findings.filter((f) => f.category !== "note").length, "problem")}.` : ""),
+    (r) => (r.kind === "page" ? `Checked ${count(r.audit.checked, "element")}. ${count(r.audit.findings.filter(isFailure).length, "problem")}.` : ""),
   );
 }
 
@@ -342,7 +342,7 @@ function clearErrors(): void {
 
 async function sendToAgent(result: Result): Promise<void> {
   clearErrors();
-  const nothingToFix = result.kind === "element" && !failures(result.packet.findings).length;
+  const nothingToFix = result.kind === "element" && !result.packet.findings.some(isFailure);
   if (nothingToFix && !requestOf(result).trim()) return fieldError("request", "loupe found no problems here, so say what you want changed.");
   if (!folder.value.trim()) return fieldError("folder", "Enter the project folder first.");
   const what = result.kind === "element" ? { packet: result.packet } : result.kind === "page" ? { page: aboutPage(result) } : {};
@@ -355,15 +355,14 @@ async function sendToAgent(result: Result): Promise<void> {
   }
 }
 
-const failures = (findings: Finding[]): Finding[] => findings.filter((f) => f.category !== "note");
-const aboutPage = ({ url, audit }: Extract<Result, { kind: "page" }>) => ({ url, score: audit.score, notChecked: audit.notChecked, findings: failures(audit.findings) });
+const aboutPage = ({ url, audit }: Extract<Result, { kind: "page" }>) => ({ url, score: audit.score, notChecked: audit.notChecked, findings: audit.findings.filter(isFailure) });
 
 async function copy(result: Result): Promise<void> {
   clearErrors();
   let text = "";
   try {
     if (result.kind === "element") text = elementPrompt(result.packet, result.request);
-    if (result.kind === "page") text = pagePrompt(failures(result.audit.findings), result.request, aboutPage(result));
+    if (result.kind === "page") text = pagePrompt(result.audit.findings.filter(isFailure), result.request, aboutPage(result));
   } catch (e) {
     if (e instanceof RequestTooLong) return fieldError("request", e.message);
     throw e;
@@ -399,7 +398,7 @@ document.addEventListener("click", (e) => {
   if (action === "locate") {
     const check = "check" in result ? result.check : undefined;
     const done = check ? "Outlined on the page." : "Outlined what is in that place on this page. loupe found the problem in its own browser.";
-    void quick({ type: "locate", selector: selector!, ...(check ? { check } : {}) }, ({ found }) => (found ? done : PREVIEW_SAYS["not found"]));
+    void quick({ type: "locate", selector: selector!, ...(check ? { check } : {}) }, ({ found }) => ({ shown: done, hidden: "That element is hidden at this window size, so there is nothing to outline.", gone: PREVIEW_SAYS["not found"] })[found]);
   }
   if (action === "preview" && "check" in result && finding?.fix) void preview(result, finding);
 });

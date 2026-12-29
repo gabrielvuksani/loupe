@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { analyzeElement, contrastFailure, contrastRatio, elementNotes, targetFailure } from "../src/index";
-import type { ElementSnapshot } from "../src/index";
+import { analyzeElement, contrastFailure, elementNotes, targetFailure } from "../src/analyze";
+import { contrastRatio } from "../src/contrast";
+import type { ElementSnapshot } from "../src/types";
 
 const el = (over: Partial<ElementSnapshot>): ElementSnapshot => ({ selector: "#x", tag: "button", styles: {}, ...over });
 const rules = (s: ElementSnapshot): string[] => elementNotes(s).map((f) => f.ruleId);

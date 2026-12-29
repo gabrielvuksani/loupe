@@ -103,6 +103,9 @@ export function analyzeElement(el: ElementSnapshot): Finding[] {
   return problems.map((p) => at(el, p));
 }
 
+// A note is for a person to judge. Everything else is wrong.
+export const isFailure = (f: Finding): boolean => f.category !== "note";
+
 export function at(place: { selector: string; label?: string }, problem: Problem): Finding {
   return { ...problem, selector: place.selector, ...(place.label ? { label: place.label } : {}) };
 }

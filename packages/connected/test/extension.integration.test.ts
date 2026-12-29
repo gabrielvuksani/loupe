@@ -863,6 +863,22 @@ describe("Preview and Locate act on what was checked", () => {
     expect(await popover.waitFor(/Fixed on the page/)).toMatch(/100\/100.*1 note/);
   });
 
+  it("does not call it fixed when the check could not decide, in the panel and in the popover", async () => {
+    const { page, panel, popover } = await open("/crowded");
+    await scan(panel);
+    // The picture behind it arrives after the check.
+    await page.evaluate(() => (document.querySelector("p")!.style.background = "linear-gradient(#777,#888)"));
+    await panel.locator('#findings [data-rule="contrast"][data-do=preview]').click();
+    await panel.locator("#status", { hasText: "Changed on the page, but loupe could not check the result" }).waitFor();
+    expect(await panel.locator("#findings").textContent()).toMatch(/Not checked.*Contrast of 1 piece of text/);
+    await page.reload();
+    await pick(page, panel, "p", "p");
+    await popover.waitFor(/Copy for your agent/);
+    await page.evaluate(() => (document.querySelector("p")!.style.background = "linear-gradient(#777,#888)"));
+    await popover.press("preview");
+    expect(await popover.waitFor(/loupe could not check the result/)).not.toMatch(/Fixed on the page/);
+  });
+
   it("does not call it fixed when something else keeps it failing", async () => {
     const { page, panel, popover } = await open("/crowded");
     // The page puts its own color back as soon as it is changed.
@@ -874,6 +890,16 @@ describe("Preview and Locate act on what was checked", () => {
     await popover.press("preview");
     await popover.waitFor(/Tried on the page, but it still fails/);
     expect(await popover.text()).not.toMatch(/Fixed on the page/);
+  });
+});
+
+describe("what cannot be shown", () => {
+  it("Locate says so when the element is hidden at this size", async () => {
+    const { page, panel } = await open("/plans");
+    await scan(panel);
+    await page.evaluate(() => (document.querySelector<HTMLElement>("#list")!.style.display = "none"));
+    await panel.locator("#findings [data-do=locate]").first().click();
+    await panel.locator("#status", { hasText: "That element is hidden at this window size, so there is nothing to outline." }).waitFor();
   });
 });
 
@@ -1017,7 +1043,13 @@ describe("no stuck or silent states", () => {
     await scan(panel);
     await page.goto(`${site.url}/stuck`, { waitUntil: "commit" });
     await panel.getByRole("button", { name: "Scan page" }).click();
+    const errors: string[] = [];
+    panel.on("pageerror", (e) => errors.push(e.message));
     await panel.getByText("This page is still loading. Try again when it has finished.").waitFor({ timeout: 25_000 });
+    // The page goes away, and with it what loupe was still waiting for.
+    await page.close();
+    await panel.waitForTimeout(500);
+    expect(errors).toEqual([]);
     expect(await panel.locator(".spinner").count()).toBe(0);
   });
 

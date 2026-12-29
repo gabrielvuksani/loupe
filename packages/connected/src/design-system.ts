@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DesignSystem } from "@loupe/engine";
+import { parseColor, type DesignSystem } from "@loupe/engine";
 
 const FILE = "loupe.tokens.json";
 const LISTS = {
@@ -34,6 +34,15 @@ export function loadDesignSystem(root: string): { system: DesignSystem; problems
     const usable = Array.isArray(file[name]) ? given.filter((v) => typeof v === kind && v !== "") : [];
     if (usable.length) system[name] = usable;
     if (usable.length < given.length) problems.push(`Some of "${name}" in ${FILE}. It takes a list of ${kind === "number" ? "numbers, in px" : "text"}, like ${example}.`);
+  }
+  const colors = (system["colors"] ?? []) as string[];
+  const unreadable = colors.filter((c) => !parseColor(c));
+  if (unreadable.length) {
+    system["colors"] = colors.filter((c) => parseColor(c));
+    if (unreadable.length === colors.length) delete system["colors"];
+    const named = unreadable.slice(0, 5).map((c) => `"${c.slice(0, 40)}"`).join(", ") + (unreadable.length > 5 ? ` and ${unreadable.length - 5} more` : "");
+    const [one, them] = unreadable.length === 1 ? ["color", "it"] : ["colors", "them"];
+    problems.push(`The ${one} ${named} in ${FILE}, because loupe cannot read ${them}. Write a color like "#2563eb" or "oklch(60% 0.18 260)".`);
   }
   const unknown = Object.keys(file).filter((name) => !Object.hasOwn(LISTS, name) && !name.startsWith("$"));
   if (unknown.length) problems.push(`"${unknown.join('", "')}" in ${FILE}. loupe reads ${Object.keys(LISTS).join(", ")}.`);

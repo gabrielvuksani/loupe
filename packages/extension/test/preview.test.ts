@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Finding } from "@loupe/engine";
-import { addressOf } from "../entrypoints/lib/address";
 import { previewOutcome } from "../entrypoints/lib/preview";
 
 const finding = (over: Partial<Finding> = {}): Finding => ({ ruleId: "target-size", title: "", category: "a11y", severity: "high", selector: "#b", message: "", ...over });
-const isTried = (selector: string, ruleId: string): boolean => selector === "#b" && ruleId === "target-size";
+// What became of the one fix that was tried: is it still among the failures, and could it be judged at all?
+const tried = { fails: (f: Finding): boolean => f.selector === "#b" && f.ruleId === "target-size", judged: true };
 
 describe("what came of a preview", () => {
   it.each([
@@ -16,15 +16,12 @@ describe("what came of a preview", () => {
     ["no effect", "no change did anything", ["no effect", "no effect"], { score: 100, findings: [] }],
     ["not found", "the element is gone", ["not found"], { score: 100, findings: [] }],
   ] as const)("%s, when %s", (outcome, _why, applied, after) => {
-    expect(previewOutcome(applied, after, isTried)).toBe(outcome);
+    expect(previewOutcome(applied, after, tried)).toBe(outcome);
   });
-});
 
-describe("addressOf", () => {
-  it.each([
-    ["https://x.test/a?b=1#part", "https://x.test/a?b=1"],
-    ["https://x.test/a", "https://x.test/a"],
-    ["https://x.test/#/settings", "https://x.test/#/settings"],
-    ["https://x.test/#!/settings#part", "https://x.test/#!/settings#part"],
-  ])("%s is %s", (url, address) => expect(addressOf(url)).toBe(address));
+  it("is not called fixed when the check could not decide about it, also when others were", () => {
+    expect(previewOutcome(["applied", "applied"], { score: 100, findings: [] }, { ...tried, judged: false })).toBe("not checked");
+    expect(previewOutcome(["applied"], { score: 88, findings: [finding()] }, { ...tried, judged: false })).toBe("still failing");
+    expect(previewOutcome(["applied", "not found"], { score: 100, findings: [] }, { ...tried, judged: false })).toBe("not checked");
+  });
 });

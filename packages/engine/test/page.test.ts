@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { analyzePage } from "../src/index";
-import type { PageSnapshot } from "../src/index";
+import { analyzePage } from "../src/page";
+import type { PageSnapshot } from "../src/types";
 
 const clean: PageSnapshot = {
   fontFamilies: ["Inter"],

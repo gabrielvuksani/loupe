@@ -62,6 +62,13 @@ describe("renderAndAnalyze on a real page", () => {
     expect(messages(report, "cross-browser")).toMatch(/container-type.*chrome 99/);
   });
 
+  it("goes on without a browser list or a color it cannot read, and names them", async () => {
+    const report = await renderAndAnalyze(site.url, project({ "loupe.tokens.json": '{"colors":["#111827","2563eb"]}', ".browserslistrc": "last 2 versoins" }));
+    expect(report.score).toBeLessThan(100);
+    expect(report.browsers.length).toBeGreaterThan(5);
+    expect(report.notChecked).toEqual(expect.arrayContaining([expect.stringMatching(/^Your own browser list, because/), expect.stringMatching(/^The color "2563eb" in loupe\.tokens\.json/)]));
+  });
+
   it("honors a tokens file that only lists fonts", async () => {
     const report = await renderAndAnalyze(site.url, project({ "loupe.tokens.json": '{"fontFamilies":["Inter"]}', ".browserslistrc": "chrome 120" }));
     expect(messages(report, "system-font-family")).toMatch(/Georgia/);

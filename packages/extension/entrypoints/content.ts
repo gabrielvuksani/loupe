@@ -1,11 +1,10 @@
-import { childrenOf, elementPrompt, isInside, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
+import { addressOf, childrenOf, elementPrompt, isInside, isShown, nothingSeen, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
 import type { AppliedChange, InPage } from "@loupe/engine/in-page";
-import { addressOf } from "./lib/address";
 import { simulate } from "./lib/color-vision";
 import { replyWith, type CheckId, type PageState, type Preview, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
 import { createOverlay } from "./lib/overlay";
 import { popoverHtml, type PopoverState } from "./lib/popover-view";
-import { matches, PREVIEW_SAYS, previewOutcome, type Tried } from "./lib/preview";
+import { PREVIEW_SAYS, previewOutcome, verdictOn, type Tried } from "./lib/preview";
 
 const NOTICE_MS = 1600;
 // Chrome takes two pictures a second and refuses the next.
@@ -61,7 +60,7 @@ export default defineContentScript({
     let numbered = false;
     let vision = "";
 
-    const newCheck = (): Check => ({ id: `${page}-${++checksMade}`, address: addressOf(location.href), seen: new Map() });
+    const newCheck = (): Check => ({ id: `${page}-${++checksMade}`, address: addressOf(location.href), seen: nothingSeen() });
     // An app can move to another address and leave this script running.
     const isHere = (check: Check): boolean => check.address === addressOf(location.href);
     function checkFor(id: CheckId): Check {
@@ -206,7 +205,7 @@ export default defineContentScript({
       const check = newCheck();
       const packet = await (await checks()).inspect(el, check.seen);
       if (mine !== turn) return;
-      const said = applied.length ? { said: PREVIEW_SAYS[previewOutcome(applied, packet, matches(tried, check.seen))] } : {};
+      const said = applied.length ? { said: PREVIEW_SAYS[previewOutcome(applied, packet, verdictOn(tried, check.seen))] } : {};
       picked = { id: picked.id, el, check, packet: withPicture(packet, image), ...(before === undefined ? {} : { before }), ...said };
       drawPacket();
       if (picked.said) overlay.announce(picked.said);
@@ -334,20 +333,21 @@ export default defineContentScript({
       const el = seenElement(seen, fix.selector);
       if (!el) return { outcome: "not found" };
       const { applied, tried } = await tryFixes([fix], seen);
-      const after: Seen = new Map();
-      const outcome = previewOutcome(applied, await (await checks()).inspect(el, after), matches(tried, after));
+      const after = nothingSeen();
+      const outcome = previewOutcome(applied, await (await checks()).inspect(el, after), verdictOn(tried, after));
       if (picked?.packet && isInside(el, picked.el)) await checkAgain({ before: picked.packet.score ?? undefined, applied: [], tried: [] });
       return { outcome };
     }
 
     async function locate(selector: string, check?: CheckId): Promise<Replies["locate"]> {
       const el = check === undefined ? (await checks()).find(selector) : seenElement(checkFor(check).seen, selector);
-      if (!el) return { found: false };
+      if (!el) return { found: "gone" };
+      if (!isShown(el)) return { found: "hidden" };
       const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
       el.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
       await new Promise((r) => setTimeout(r, calm ? 50 : 400));
       overlay.mark([el], NOTICE_MS);
-      return { found: true };
+      return { found: "shown" };
     }
 
     async function scan(): Promise<Replies["scan"]> {

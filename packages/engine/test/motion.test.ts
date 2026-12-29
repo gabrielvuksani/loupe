@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { reducedMotionFindings } from "../src/index";
+import { reducedMotionFindings } from "../src/motion";
 
 describe("reducedMotionFindings", () => {
   it("reports each animation that keeps running, by name", () => {

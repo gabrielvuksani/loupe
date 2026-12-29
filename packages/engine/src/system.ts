@@ -52,13 +52,19 @@ export function systemFindings(snapshot: ElementSnapshot, system: DesignSystem):
   }
 
   const color = snapshot.styles.color;
-  if (system.colors?.length && color) {
+  const alpha = parseColor(color ?? "")?.alpha;
+  if (system.colors?.length && color && alpha) {
     let best: { token: string; dist: number } | null = null;
+    let known = false;
     for (const token of system.colors) {
       const d = colorDistance(color, token);
-      if (d !== null && (!best || d < best.dist)) best = { token, dist: d };
+      if (d === null) continue;
+      // A see-through token is for lines and overlays. It says nothing about text, except about text
+      // that is see-through in the same way. It is never a color to change text to.
+      if (parseColor(token)!.alpha === 1) best = !best || d < best.dist ? { token, dist: d } : best;
+      else if (Math.abs(parseColor(token)!.alpha - alpha) < 0.01 && d <= COLOR_TOL) known = true;
     }
-    if (best && best.dist > COLOR_TOL) {
+    if (best && best.dist > COLOR_TOL && !known) {
       findings.push({
         ruleId: "system-color",
         title: "Color off your palette",

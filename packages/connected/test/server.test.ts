@@ -75,6 +75,14 @@ describe("the MCP server", () => {
     expect((result.content as Part[])[0]!.text).toMatch(/The user's request is too long.*Ask them to make it shorter/);
   });
 
+  it("refuses two profiles with one name, or one without, before it opens a browser", async () => {
+    const viewport = { width: 390, height: 844 };
+    const ask = (names: Array<string | undefined>): Promise<string> => text("loupe_analyze_responsive", { url: "http://localhost:1/", profiles: names.map((name) => ({ name, viewport })) });
+    expect(await ask(["phone", "phone "])).toBe('Two profiles are called "phone". Give each one a name of its own.');
+    expect(await ask(["phone", " "])).toBe("Every profile needs a name.");
+    expect(await ask([undefined])).toBe("Every profile needs a name.");
+  });
+
   it("answers a page it will not open with an error, not a crash", async () => {
     const result = await client.callTool({ name: "loupe_analyze_url", arguments: { url: "file:///etc/passwd" } });
     expect(result.isError).toBe(true);

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { profileDelta } from "../src/index";
-import type { Finding } from "../src/index";
+import { profileDelta } from "../src/viewport";
+import type { Finding } from "../src/types";
 
 const contrast = (selector: string): Finding => ({
   ruleId: "contrast",

@@ -41,11 +41,24 @@ describe("resolveTargets", () => {
   it("reads the project's own list", () => {
     const project = mkdtempSync(join(tmpdir(), "loupe-targets-"));
     writeFileSync(join(project, ".browserslistrc"), "chrome 99\n");
-    expect(resolveTargets(project)).toEqual(["chrome 99"]);
+    expect(resolveTargets(project)).toEqual({ browsers: ["chrome 99"], problems: [] });
+  });
+
+  it.each([
+    ["a typing mistake", "last 2 versoins\n", /Unknown browser query/],
+    ["a shared list that is not installed", "extends browserslist-config-that-is-not-there\n", /browserslist-config-that-is-not-there/],
+  ])("uses the defaults when the list has %s, and says why", (_name, list, why) => {
+    const project = mkdtempSync(join(tmpdir(), "loupe-targets-"));
+    writeFileSync(join(project, ".browserslistrc"), list);
+    const { browsers, problems } = resolveTargets(project);
+    expect(browsers).toEqual(resolveTargets().browsers);
+    expect(problems).toEqual([expect.stringMatching(/^Your own browser list, because it could not be read \(.*\)\. The usual browsers were used\.$/)]);
+    expect(problems[0]).toMatch(why);
   });
 
   it("uses the common defaults without a project, wherever the daemon was started", () => {
-    const targets = resolveTargets();
+    const { browsers: targets, problems } = resolveTargets();
+    expect(problems).toEqual([]);
     expect(targets.length).toBeGreaterThan(5);
     expect(targets.every((t) => /\S+\s+\S+/.test(t))).toBe(true);
   });

@@ -1,4 +1,5 @@
 import { chromium, type BrowserContextOptions, type Page, type Request } from "playwright";
+import { addressOf } from "@loupe/engine";
 import type { InPage } from "@loupe/engine/in-page";
 import { assertWebUrl, startAddressGuard, type AddressGuard } from "./address-guard";
 import { inPageScript } from "./in-page-script";
@@ -97,17 +98,18 @@ async function goto(page: Page, url: string, guard: AddressGuard): Promise<strin
 }
 
 export function arrivalNotices(asked: string, arrived: string, status: number): string[] {
-  const plain = (address: string): string => new URL(address).href.split("#")[0]!;
+  const page = (url: string): string => addressOf(new URL(url).href);
   return [
-    ...(plain(asked) === plain(arrived) ? [] : [`${asked} led to ${arrived}. These results are about the page it led to.`]),
+    ...(page(asked) === page(arrived) ? [] : [`${asked} led to ${arrived}. These results are about the page it led to.`]),
     ...(status >= 400 ? [`The server answered with error ${status}, so this may be an error page and not the page you meant.`] : []),
   ];
 }
 
 export function launchProblem(message: string): string {
-  if (/Executable doesn't exist|playwright install/i.test(message)) return "loupe's browser is not installed yet. Run: npx loupe-cli install-browser";
   if (/No usable sandbox/i.test(message)) return "The browser could not start its sandbox. In a container or CI, set LOUPE_NO_SANDBOX=1 and only open pages you trust.";
+  // Before the next one: for this, Playwright names a command that starts the same way.
   if (/missing dependencies|loading shared libraries/i.test(message)) return "This computer is missing system libraries the browser needs. Run: npx playwright install-deps chromium";
+  if (/Executable doesn't exist|playwright install/i.test(message)) return "loupe's browser is not installed yet. Run: npx loupe-cli install-browser";
   // Playwright can start with an empty line and draw a box around the rest.
   const lines = message.split("\n").map((l) => l.replace(/^(Error: )?browserType\.\w+:/, "").replace(/[\u2500-\u257f]/g, "").trim());
   return `The browser did not start. ${lines.find((l) => /[a-z]{2}/i.test(l)) ?? ""}`.trim();

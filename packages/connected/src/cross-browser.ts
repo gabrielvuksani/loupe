@@ -27,10 +27,17 @@ const NAME_TO_BCD: Record<string, string> = {
   android: "webview_android",
 };
 
-// The browsers to support, like "chrome 99": the project's own list, or the common defaults.
-// Never the list of whatever folder the daemon was started in.
-export function resolveTargets(projectRoot?: string): string[] {
-  return projectRoot ? browserslist(undefined, { path: projectRoot }) : browserslist("defaults");
+// The browsers to support, like "chrome 99": the project's own list, or the common defaults, and why
+// its own could not be used. Never the list of whatever folder the daemon was started in.
+export function resolveTargets(projectRoot?: string): { browsers: string[]; problems: string[] } {
+  const usual = browserslist("defaults");
+  if (!projectRoot) return { browsers: usual, problems: [] };
+  try {
+    return { browsers: browserslist(undefined, { path: projectRoot }), problems: [] };
+  } catch (e) {
+    const why = (e instanceof Error ? e.message : String(e)).split("\n")[0]!.replace(/\.$/, "");
+    return { browsers: usual, problems: [`Your own browser list, because it could not be read (${why}). The usual browsers were used.`] };
+  }
 }
 
 // "14.5-14.8" is a range. Its oldest version is the one that has to work.

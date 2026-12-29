@@ -1,7 +1,6 @@
-import { parseColor } from "../contrast";
 import type { ElementSnapshot, PageSnapshot, SourceLocation } from "../types";
 import { hundredths } from "../system";
-import { childrenOf, describe, elementsIn, idOf, OVERLAY_TAG, ownText } from "./selector";
+import { childrenOf, describe, elementsIn, idOf, isClear, isSeen, OVERLAY_TAG, showsText } from "./selector";
 
 const IDENTIFYING_ATTRS = ["id", "data-testid", "data-test", "data-cy", "name", "type", "href", "aria-label", "placeholder", "role", "title", "for"];
 const LANDMARKS = new Set(["header", "nav", "main", "footer", "aside", "section", "article", "form", "ul", "ol", "table"]);
@@ -126,12 +125,12 @@ export function capturePage(): PageSnapshot {
   for (const el of elementsIn(document.body)) {
     if (!el.textContent?.trim() || !isSeen(el)) continue;
     const cs = getComputedStyle(el);
-    if (ownText(el)) {
+    if (showsText(el)) {
       const family = cs.fontFamily.split(",")[0]?.trim().replace(/^["']|["']$/g, "");
       if (family) fontFamilies.add(family);
       fontSizesPx.add(hundredths(Number.parseFloat(cs.fontSize)));
       fontWeights.add(Number(cs.fontWeight));
-      textColors.add(cs.color);
+      if (!isClear(cs.color)) textColors.add(cs.color);
       count(cs.color);
     }
     count(cs.backgroundColor);
@@ -148,14 +147,4 @@ export function capturePage(): PageSnapshot {
     spacings: [...spacings],
     colorUsage: [...colorCount].map(([color, n]) => ({ color, count: n })),
   };
-}
-
-// Text for screen readers only is often squeezed into one pixel.
-function isSeen(el: Element): boolean {
-  const { width, height } = el.getBoundingClientRect();
-  return width > 1 && height > 1 && el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true });
-}
-
-function isClear(color: string): boolean {
-  return parseColor(color)?.alpha === 0;
 }

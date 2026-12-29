@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { converter } from "culori";
-import { contrastRatio, nearestPassingColor, apcaContrast } from "../src/index";
+import { contrastRatio, nearestPassingColor, apcaContrast } from "../src/contrast";
 
 const toOklch = converter("oklch");
 const hueDiff = (a: number, b: number): number => {

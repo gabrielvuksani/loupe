@@ -1,5 +1,4 @@
-import type { Audit, Finding, ProfileDelta } from "@loupe/engine";
-import { addressOf } from "./address";
+import { addressOf, isFailure, type Audit, type Finding, type ProfileDelta } from "@loupe/engine";
 import { cautionHtml, count, escapeHtml, fixHtml, nothingFailed, scoreHtml, severityHtml } from "./html";
 import type { CheckId, PagePick } from "./messages";
 
@@ -34,7 +33,6 @@ export interface Mode {
 }
 
 const SHOWN_FIRST = 3;
-const isFailure = (f: Finding): boolean => f.category !== "note";
 
 // What is under "Results", in the order it is read. The request box sits between summary and action.
 export interface ResultParts {
@@ -80,8 +78,8 @@ export function resultParts(result: Result, mode: Mode): ResultParts {
 // An app can move to another page without loading one. What was found then stays readable.
 function earlierHtml({ url, earlier }: { url: string; earlier?: boolean }): string {
   if (!earlier) return "";
-  const { origin } = new URL(url);
-  return cautionHtml([`This is from an earlier page (${addressOf(url).slice(origin.length)}). Check again to see this one.`]);
+  const { pathname, search, hash } = new URL(addressOf(url));
+  return cautionHtml([`This is from an earlier page (${pathname}${search}${hash}). Check again to see this one.`]);
 }
 
 function card(title: string, score: string, about: string): string {
@@ -123,17 +121,20 @@ interface GroupOptions<T> {
   extra?: (f: T) => string;
 }
 
-// One block per problem, with every place it was found.
+// One block per problem and how serious it is, with every place it was found.
 function groupsHtml<T extends Finding>(findings: readonly T[], { inside, canLocate = true, canPreview = false, extra = () => "" }: GroupOptions<T> = {}): string {
   const groups = new Map<string, T[]>();
-  for (const f of findings) groups.set(f.ruleId, [...(groups.get(f.ruleId) ?? []), f]);
+  for (const f of findings) {
+    const kind = `${f.ruleId} ${f.severity}`;
+    groups.set(kind, [...(groups.get(kind) ?? []), f]);
+  }
   return [...groups]
-    .map(([rule, group]) => {
+    .map(([kind, group]) => {
       const first = group[0]!;
       const places = group.map((f) => placeHtml(f, f.selector === inside, canLocate, canPreview, extra(f)));
       const more = places.splice(SHOWN_FIRST);
       const rest = more.length
-        ? `<details data-key="more-${escapeHtml(rule)}"><summary data-key="more-${escapeHtml(rule)}-toggle">${count(more.length, "more place")}</summary><ul>${more.join("")}</ul></details>`
+        ? `<details data-key="more-${escapeHtml(kind)}"><summary data-key="more-${escapeHtml(kind)}-toggle">${count(more.length, "more place")}</summary><ul>${more.join("")}</ul></details>`
         : "";
       return `<section class="group"><h4>${severityHtml(first.severity, !isFailure(first))} ${escapeHtml(first.title)}${group.length > 1 ? ` <span class="n">${count(group.length, "place")}</span>` : ""}</h4><ul>${places.join("")}</ul>${rest}</section>`;
     })

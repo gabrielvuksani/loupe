@@ -5,7 +5,7 @@ import { systemFindings, systemPageFindings, type DesignSystem } from "../system
 import type { AnimationProbe } from "../motion";
 import type { A11yNode, Audit, ElementPacket, ElementSnapshot, Finding, Severity } from "../types";
 import { captureElement, capturePage, nameWithoutTyped } from "./capture";
-import { activeElement, describe, elementsIn, find, findAll, isShown, OVERLAY_TAG, ownText, parentOf, seenElement, VISION_FILTER_ID, type Place, type Seen } from "./selector";
+import { activeElement, describe, elementsIn, find, findAll, isClear, isShown, OVERLAY_TAG, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Place, type Seen } from "./selector";
 import { tabStops } from "./tab-order";
 
 // WCAG 2.0, 2.1 and 2.2, levels A and AA.
@@ -54,6 +54,8 @@ type Locator = (el: Element) => Place;
 export type InPage = ReturnType<typeof createInPage>;
 
 export function createInPage(axe: Axe) {
+  // The controls that keyboard focus has been on since these checks were loaded.
+  const visited = new WeakSet<Element>();
   // axe can only do one thing at a time.
   let last: Promise<unknown> = Promise.resolve();
   const inTurn = <T>(job: () => Promise<T>): Promise<T> => {
@@ -66,7 +68,7 @@ export function createInPage(axe: Axe) {
   async function check(scope: Element, system: DesignSystem | undefined, seen: Seen | undefined): Promise<Audit & { a11y?: A11yNode }> {
     const locate: Locator = (el) => {
       const place = describe(el);
-      seen?.set(place.selector, new WeakRef(el));
+      seen?.elements.set(place.selector, new WeakRef(el));
       return place;
     };
     const looked = lookThrough(axe, scope, locate, system);
@@ -82,11 +84,12 @@ export function createInPage(axe: Axe) {
       );
       failures = results.violations.flatMap((r) => toFindings(r, locate));
       notChecked.push(...undecided(results.incomplete));
+      for (const r of results.incomplete) for (const { element } of r.nodes) if (element) seen?.undecided.push({ ruleId: ruleIdOf(r.id), el: new WeakRef(element) });
     } catch (e) {
       ran = false;
       notChecked.push(`Accessibility, because the check did not run (${e instanceof Error ? e.message : String(e)}).`);
     }
-    const frames = Array.from(scope.querySelectorAll("iframe, frame")).filter(isShown).length;
+    const { frames } = looked;
     if (frames) notChecked.push(`${frames} embedded frame${frames === 1 ? "" : "s"}. Open ${frames === 1 ? "it" : "them"} in a tab to check ${frames === 1 ? "it" : "them"}.`);
 
     // One small control should not be both a failure and a note.
@@ -110,7 +113,14 @@ export function createInPage(axe: Axe) {
         .slice(0, 10),
     }),
     runningAnimations,
-    focused,
+    // The control with keyboard focus, or null when nothing has it.
+    focused: () => {
+      const el = activeElement();
+      if (el) visited.add(el);
+      return focusOn(el);
+    },
+    // How many stops of the Tab key have not had focus yet. A frame cannot be looked into from here.
+    notVisited: (): number => tabStops().filter(({ el }) => el.localName !== "iframe" && !visited.has(el)).length,
     blur: () => (activeElement() as HTMLElement | null)?.blur(),
     // `seen` is filled with the elements that were found.
     audit: (system?: DesignSystem, seen?: Seen): Promise<Audit> =>
@@ -127,22 +137,24 @@ export function createInPage(axe: Axe) {
 }
 
 // loupe's own look at every visible element, with axe's help for names, roles and visibility.
-function lookThrough(axe: Axe, scope: Element, locate: Locator, system?: DesignSystem): { notes: Finding[]; checked: number; a11y?: A11yNode } {
+function lookThrough(axe: Axe, scope: Element, locate: Locator, system?: DesignSystem): { notes: Finding[]; checked: number; frames: number; a11y?: A11yNode } {
   const notes: Finding[] = [];
   const offSystem = new Map<string, { finding: Finding; places: number }>();
   let checked = 0;
+  let frames = 0;
   axe.setup(document.documentElement);
   try {
     for (const el of elementsIn(scope)) {
       if (!isShown(el)) continue;
       checked++;
+      if (el.matches("iframe, frame")) frames++;
       const facts = factsFor(axe, el);
       const problems = facts ? elementNotes(facts) : [];
       if (problems.length) {
         const place = locate(el);
         notes.push(...problems.map((p) => at(place, p)));
       }
-      if (system && ownText(el)) {
+      if (system && showsText(el)) {
         const cs = getComputedStyle(el);
         for (const f of systemFindings({ selector: "", tag: el.localName, styles: { color: cs.color, fontSize: cs.fontSize } }, system)) {
           const seen = offSystem.get(f.message);
@@ -156,7 +168,7 @@ function lookThrough(axe: Axe, scope: Element, locate: Locator, system?: DesignS
     }
     const role = axe.commons.aria.getRole(scope);
     const name = role ? nameWithoutTyped(axe.commons.text.accessibleText(scope), scope).slice(0, 120) : "";
-    return { notes, checked, ...(role ? { a11y: { role, name } } : {}) };
+    return { notes, checked, frames, ...(role ? { a11y: { role, name } } : {}) };
   } finally {
     axe.teardown();
   }
@@ -182,6 +194,10 @@ function factsFor(axe: Axe, el: Element): ElementSnapshot | null {
     ...(control ? { inline: axe.commons.dom.isInTextBlock(el, { noLengthCompare: true, includeInlineBlock: true }), browserSized: isBrowserSized(el, EASY_TARGET_PX) } : {}),
   };
 }
+
+// Two rules have words and fixes of loupe's own. The others keep the name axe gives them.
+const OWN_RULES: Record<string, string> = { "color-contrast": "contrast", "target-size": "target-size" };
+const ruleIdOf = (axeId: string): string => OWN_RULES[axeId] ?? `axe:${axeId}`;
 
 function toFindings(result: AxeResult, locate: Locator): Finding[] {
   return result.nodes.flatMap((node): Finding[] => {
@@ -213,7 +229,7 @@ function toFindings(result: AxeResult, locate: Locator): Finding[] {
     }
     return [
       at(place, {
-        ruleId: `axe:${result.id}`,
+        ruleId: ruleIdOf(result.id),
         title: result.help,
         category: "a11y",
         severity: SEVERITY[node.impact ?? result.impact ?? "minor"] ?? "low",
@@ -399,11 +415,15 @@ function runningAnimations(): AnimationProbe[] {
   });
 }
 
-// The control with keyboard focus, or null when nothing has it.
-function focused(): (Place & { box: { x: number; y: number; width: number; height: number }; typing: boolean }) | null {
-  const el = activeElement();
+function focusOn(el: Element | null): (Place & { box: { x: number; y: number; width: number; height: number }; typing: boolean }) | null {
   if (!el || el === document.body || el === document.documentElement) return null;
   const { x, y, width, height } = el.getBoundingClientRect();
-  const typing = el.matches("textarea, [contenteditable]:not([contenteditable=false])") || (el instanceof HTMLInputElement && TEXT_INPUTS.has(el.type));
-  return { ...describe(el), box: { x, y, width, height }, typing };
+  return { ...describe(el), box: { x, y, width, height }, typing: showsCursor(el) };
+}
+
+// A blinking cursor says where focus is. A field that cannot be changed has none, and a page can make
+// it clear.
+function showsCursor(el: Element): boolean {
+  const holdsText = el instanceof HTMLInputElement ? TEXT_INPUTS.has(el.type) : el instanceof HTMLTextAreaElement || (el as HTMLElement).isContentEditable;
+  return holdsText && el.matches(":read-write") && !isClear(getComputedStyle(el).caretColor);
 }

@@ -1,3 +1,5 @@
+import { parseColor } from "../contrast";
+
 // A selector string can cross open shadow roots with this separator.
 const INTO_SHADOW = " >>> ";
 // The element that holds loupe's own drawing on the page. Never checked or picked.
@@ -78,11 +80,17 @@ export function findAll(selector: string): Element[] {
   return found;
 }
 
-// The elements one check found, by selector. The page can change later, and then the same selector
-// can match another element. These are the ones the check really looked at.
-export type Seen = Map<string, WeakRef<Element>>;
+// What one check saw. The page can change later, and then the same selector can match another
+// element. These are the ones the check really looked at.
+export interface Seen {
+  // The elements it found something about, by selector.
+  elements: Map<string, WeakRef<Element>>;
+  // Rules it could not decide about an element. That is not the same as passing them.
+  undecided: Array<{ ruleId: string; el: WeakRef<Element> }>;
+}
+export const nothingSeen = (): Seen => ({ elements: new Map(), undecided: [] });
 export function seenElement(seen: Seen, selector: string): Element | null {
-  const el = seen.get(selector)?.deref();
+  const el = seen.elements.get(selector)?.deref();
   return el?.isConnected ? el : null;
 }
 
@@ -126,6 +134,23 @@ export function isShown(el: Element): boolean {
   if (!el.checkVisibility({ checkVisibilityCSS: true })) return false;
   const { width, height } = el.getBoundingClientRect();
   return width > 0 && height > 0;
+}
+
+// What a visitor sees. Text for screen readers only is often squeezed into one pixel.
+export function isSeen(el: Element): boolean {
+  const { width, height } = el.getBoundingClientRect();
+  return width > 1 && height > 1 && el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true });
+}
+
+// Text of its own that a visitor sees. Clear text only shows when it is cut out of a background.
+export function showsText(el: Element): boolean {
+  if (!ownText(el) || !isSeen(el)) return false;
+  const { webkitTextFillColor, backgroundClip } = getComputedStyle(el);
+  return !isClear(webkitTextFillColor) || backgroundClip.includes("text");
+}
+
+export function isClear(color: string): boolean {
+  return parseColor(color)?.alpha === 0;
 }
 
 // The text directly inside an element, not in its children.

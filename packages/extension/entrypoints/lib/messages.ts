@@ -54,7 +54,8 @@ export interface Replies {
   sync: PageState;
   inspect: PageState;
   scan: { audit: Audit; url: string; check: CheckId };
-  locate: { found: boolean };
+  // Hidden: it is on the page, and not to be seen at this window size.
+  locate: { found: "shown" | "hidden" | "gone" };
   preview: { outcome: PreviewOutcome };
   // Whether the page scrolls sideways, and how many elements were found that make it.
   overflow: { scrolls: boolean; count: number };
