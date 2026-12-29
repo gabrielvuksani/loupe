@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "loupe Lens. MV3 extension for deterministic design and a11y verdicts on any page, in-browser.",
+  "description": "The loupe Chrome extension.",
   "scripts": {
     "dev": "wxt",
     "icons": "node scripts/make-icons.mjs",
@@ -13,10 +13,10 @@
   },
   "dependencies": {
     "@loupe/engine": "workspace:*",
-    "axe-core": "^4.12.1"
+    "axe-core": "^4.14.1"
   },
   "devDependencies": {
     "typescript": "^6.0.3",
-    "wxt": "^0.20.0"
+    "wxt": "^0.20.27"
   }
 }
