@@ -1,144 +1,78 @@
-// WCAG 2.1 contrast math, with an OKLCH lightness search for the suggested fix.
-import { converter, clampRgb } from "culori";
+import { clampRgb, converter, differenceEuclidean, formatRgb, parse, type Rgb } from "culori";
 import { apcaLc } from "./apca";
 
-const toOklch = converter("oklch");
 const toRgb = converter("rgb");
+const toOklch = converter("oklch");
+const distance = differenceEuclidean("oklab");
 
-export function parseColor(input: string): [number, number, number] | null {
-  const s = input.trim().toLowerCase();
+// Any CSS color the browser can report, including alpha and oklch(). Null if unreadable.
+export function parseColor(input: string): (Rgb & { alpha: number }) | null {
+  const color = toRgb(parse(input.trim()));
+  return color ? { ...clampRgb(color), alpha: color.alpha ?? 1 } : null;
+}
 
-  const m = s.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
-  if (m) {
-    const [, r, g, b] = m;
-    if (r && g && b) return [Number(r), Number(g), Number(b)];
-  }
+// How different two colors look, or null if either is unreadable.
+export function colorDistance(a: string, b: string): number | null {
+  const x = parseColor(a);
+  const y = parseColor(b);
+  return x && y ? distance(x, y) : null;
+}
 
-  if (s.startsWith("#")) {
-    let h = s.slice(1);
-    if (h.length === 3) {
-      h = h
-        .split("")
-        .map((c) => c + c)
-        .join("");
+function luminance({ r, g, b }: Rgb): number {
+  const linear = (v: number): number => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+}
+
+// See-through text takes on some of the color behind it.
+function readPair(text: string, background: string): { fg: Rgb; bg: Rgb } | null {
+  const fg = parseColor(text);
+  const bg = parseColor(background);
+  if (!fg || !bg || bg.alpha < 1) return null;
+  const mix = (over: number, under: number): number => over * fg.alpha + under * (1 - fg.alpha);
+  return { fg: { mode: "rgb", r: mix(fg.r, bg.r), g: mix(fg.g, bg.g), b: mix(fg.b, bg.b) }, bg };
+}
+
+// 1 to 21. Null when a color is unreadable or the background is see-through.
+export function contrastRatio(text: string, background: string): number | null {
+  const pair = readPair(text, background);
+  if (!pair) return null;
+  const a = luminance(pair.fg);
+  const b = luminance(pair.bg);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+// A second opinion on readability (APCA Lc), shown next to the WCAG ratio.
+export function apcaContrast(text: string, background: string): number | null {
+  const pair = readPair(text, background);
+  return pair ? apcaLc(formatRgb(pair.fg), formatRgb(pair.bg)) : null;
+}
+
+// The closest color to `text` that passes on `background`, or null if there is none.
+// It moves lighter and darker at the same hue and keeps whichever changes less.
+export function nearestPassingColor(text: string, background: string, target: number): string | null {
+  const pair = readPair(text, background);
+  if (!pair) return null;
+  // Every candidate is measured after rounding, as it will be written. axe wants more than the limit.
+  const passes = (color: string): boolean => (contrastRatio(color, background) ?? 0) > target;
+  const start = toOklch(pair.fg);
+
+  const towards = (end: 0 | 1): string | null => {
+    const at = (t: number): string =>
+      t === 1
+        ? formatRgb({ mode: "rgb", r: end, g: end, b: end })
+        : formatRgb(clampRgb(toRgb({ ...start, l: start.l + t * (end - start.l) })));
+    if (!passes(at(1))) return null;
+    let near = 0;
+    let far = 1;
+    for (let i = 0; i < 20; i++) {
+      const middle = (near + far) / 2;
+      if (passes(at(middle))) far = middle;
+      else near = middle;
     }
-    if (/^[0-9a-f]{6}$/.test(h)) {
-      return [
-        parseInt(h.slice(0, 2), 16),
-        parseInt(h.slice(2, 4), 16),
-        parseInt(h.slice(4, 6), 16),
-      ];
-    }
-  }
-
-  return null;
-}
-
-export function relativeLuminance([r, g, b]: [number, number, number]): number {
-  const lin = (c: number): number => {
-    const v = c / 255;
-    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-  };
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-}
-
-// Contrast ratio (1 to 21). Null if either color is unparseable.
-export function contrastRatio(c1: string, c2: string): number | null {
-  const a = parseColor(c1);
-  const b = parseColor(c2);
-  if (!a || !b) return null;
-  const l1 = relativeLuminance(a);
-  const l2 = relativeLuminance(b);
-  const [hi, lo] = l1 >= l2 ? [l1, l2] : [l2, l1];
-  return (hi + 0.05) / (lo + 0.05);
-}
-
-export function rgbString([r, g, b]: [number, number, number]): string {
-  return `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`;
-}
-
-// APCA perceptual lightness contrast (Lc), an advisory signal alongside WCAG.
-export function apcaContrast(fg: string, bg: string): number | null {
-  const f = parseColor(fg);
-  const b = parseColor(bg);
-  if (!f || !b) return null;
-  return apcaLc(rgbString(f), rgbString(b));
-}
-
-// The suggested fix color: search OKLCH lightness, keeping the original hue and
-// chroma, for the nearest color that meets the target contrast against bg.
-export function minimalAccessibleColor(fg: string, bg: string, target = 4.5): string | null {
-  const f = parseColor(fg);
-  const b = parseColor(bg);
-  if (!f || !b) return null;
-
-  const passes = (c: [number, number, number]): boolean => {
-    const r = contrastRatio(rgbString(c), bg);
-    return r !== null && r >= target;
-  };
-  if (passes(f)) return rgbString(f);
-
-  const okl = toOklch({ mode: "rgb", r: f[0] / 255, g: f[1] / 255, b: f[2] / 255 });
-  const l0 = okl.l;
-  const targetL = relativeLuminance(b) > 0.5 ? 0 : 1; // darken on light bg, lighten on dark
-  const at = (l: number): [number, number, number] => {
-    const c = clampRgb(toRgb({ mode: "oklch", l, c: okl.c, h: okl.h }));
-    return [c.r * 255, c.g * 255, c.b * 255];
+    return at(far);
   };
 
-  let lo = 0;
-  let hi = 1;
-  let best = at(targetL);
-  for (let i = 0; i < 24; i++) {
-    const t = (lo + hi) / 2;
-    const candidate = at(l0 + t * (targetL - l0));
-    if (passes(candidate)) {
-      best = candidate;
-      hi = t;
-    } else {
-      lo = t;
-    }
-  }
-  return rgbString(best);
-}
-
-// The simpler alternative: binary search a blend toward black or white. Always
-// reaches AA but desaturates toward gray.
-export function alternativeAccessibleColor(fg: string, bg: string, target = 4.5): string | null {
-  const f = parseColor(fg);
-  const b = parseColor(bg);
-  if (!f || !b) return null;
-
-  const passes = (c: [number, number, number]): boolean => {
-    const r = contrastRatio(rgbString(c), bg);
-    return r !== null && r >= target;
-  };
-  if (passes(f)) return rgbString(f);
-
-  const toward: [number, number, number] =
-    relativeLuminance(b) > 0.5 ? [0, 0, 0] : [255, 255, 255];
-  const mix = (
-    a: [number, number, number],
-    z: [number, number, number],
-    t: number,
-  ): [number, number, number] => [
-    a[0] + (z[0] - a[0]) * t,
-    a[1] + (z[1] - a[1]) * t,
-    a[2] + (z[2] - a[2]) * t,
-  ];
-
-  let lo = 0;
-  let hi = 1;
-  let best = toward;
-  for (let i = 0; i < 24; i++) {
-    const t = (lo + hi) / 2;
-    const c = mix(f, toward, t);
-    if (passes(c)) {
-      best = c;
-      hi = t;
-    } else {
-      lo = t;
-    }
-  }
-  return rgbString(best);
+  const options = [towards(0), towards(1)].filter((c): c is string => c !== null);
+  const change = (c: string): number => distance(parse(c)!, pair.fg);
+  return options.sort((a, b) => change(a) - change(b))[0] ?? null;
 }

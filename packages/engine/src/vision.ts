@@ -1,5 +1,6 @@
 import type { Finding } from "./types";
 import { parseColor } from "./contrast";
+import { pageNote } from "./analyze";
 import { converter } from "culori";
 
 const toOklab = converter("oklab");
@@ -55,6 +56,7 @@ const ACCENT_CHROMA = 0.05; // both colors must be saturated, not neutral grey
 const DISTINCT = 0.15; // clearly different to normal vision (skip near-shades)
 const CONFUSE = 0.22; // after simulation, perceptually close enough to confuse
 const COLLAPSE_RATIO = 0.65; // and the separation shrank by at least a third
+const LIGHTNESS_CUE = 0.15; // this far apart in brightness, no one needs the hue
 
 const DICHROMACIES: readonly CvdType[] = ["protanopia", "deuteranopia", "tritanopia"];
 const AXIS: Record<string, string> = {
@@ -79,19 +81,16 @@ function labDistance(a: Lab, b: Lab): number {
   return Math.hypot(a.l - b.l, a.a - b.a, a.b - b.b);
 }
 
-// color-vision: two colors a sighted viewer tells apart by hue alone, that
-// collapse to nearly the same color for a color-blind viewer. WCAG contrast
-// cannot catch this (the pair often has fine luminance contrast); the failure
-// is relying on hue with no brightness cue to fall back on. Like
-// responsive-overflow, no single computed fix is attached: the right remedy is
-// a judgment call between recoloring and adding a non-color cue, so loupe
-// detects precisely, names the pair and the deficiency, and leaves the fix to
-// the agent.
+// color-vision: two colors told apart by hue alone that look nearly the same to a
+// color-blind person. It is a note, because loupe cannot know whether the difference
+// between them means anything on this page.
 export function colorVisionFindings(colors: readonly string[]): Finding[] {
   const parsed = colors
     .map((raw) => {
-      const rgb = parseColor(raw);
-      return rgb ? { raw, rgb, lab: toLab(rgb) } : null;
+      const color = parseColor(raw);
+      if (!color) return null;
+      const rgb: [number, number, number] = [color.r * 255, color.g * 255, color.b * 255];
+      return { raw, rgb, lab: toLab(rgb) };
     })
     .filter((x): x is { raw: string; rgb: [number, number, number]; lab: Lab } => x !== null)
     .filter((x) => x.lab.chroma > ACCENT_CHROMA);
@@ -103,6 +102,7 @@ export function colorVisionFindings(colors: readonly string[]): Finding[] {
       const b = parsed[j]!;
       const normal = labDistance(a.lab, b.lab);
       if (normal < DISTINCT) continue; // already similar to normal vision
+      if (Math.abs(a.lab.l - b.lab.l) > LIGHTNESS_CUE) continue;
 
       let worst: { type: CvdType; dist: number } | null = null;
       for (const type of DICHROMACIES) {
@@ -111,13 +111,13 @@ export function colorVisionFindings(colors: readonly string[]): Finding[] {
       }
       if (!worst) continue;
       if (worst.dist < CONFUSE && worst.dist < normal * COLLAPSE_RATIO) {
-        findings.push({
-          ruleId: "color-vision",
-          category: "a11y",
-          severity: "medium",
-          selector: ":root",
-          message: `${a.raw} and ${b.raw} look distinct but collapse to nearly the same color under ${worst.type} (${AXIS[worst.type]} color blindness). Separate them by lightness or add a non-color cue (icon, label, pattern), not hue alone.`,
-        });
+        findings.push(
+          pageNote(
+            "color-vision",
+            "Colors that can look alike",
+            `${a.raw} and ${b.raw} look nearly the same with ${AXIS[worst.type]} color blindness (${worst.type}). If the difference carries meaning, add an icon, a label or a change in brightness.`,
+          ),
+        );
       }
     }
   }

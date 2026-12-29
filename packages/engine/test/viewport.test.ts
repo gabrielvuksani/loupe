@@ -1,9 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { profileDelta } from "../src/viewport";
-import type { Finding } from "../src/types";
+import { profileDelta } from "../src/index";
+import type { Finding } from "../src/index";
 
 const contrast = (selector: string): Finding => ({
   ruleId: "contrast",
+  title: "Low text contrast",
   category: "a11y",
   severity: "high",
   selector,
@@ -11,6 +12,7 @@ const contrast = (selector: string): Finding => ({
 });
 const targetSize = (selector: string): Finding => ({
   ruleId: "target-size",
+  title: "Small target",
   category: "a11y",
   severity: "medium",
   selector,
@@ -37,7 +39,7 @@ describe("profileDelta", () => {
       { profile: "dark", findings: [targetSize(".tap")] },
     ]);
     expect(delta.divergent).toHaveLength(0);
-    expect(delta.commonCount).toBe(1);
+    expect(delta.common.map((f) => f.selector)).toEqual([".tap"]);
   });
 
   it("stays quiet when profiles carry identical findings (zero false positives)", () => {
@@ -48,9 +50,10 @@ describe("profileDelta", () => {
     expect(delta.divergent).toHaveLength(0);
   });
 
-  it("never reports divergence from a single profile", () => {
+  it("treats everything as common when there is a single profile", () => {
     const delta = profileDelta([{ profile: "light", findings: [contrast("a")] }]);
     expect(delta.divergent).toHaveLength(0);
+    expect(delta.common).toHaveLength(1);
   });
 
   it("records which profiles a divergent finding appears in and which it does not", () => {

@@ -1,8 +1,7 @@
 import type { ElementSnapshot, Finding, PageSnapshot } from "./types";
-import { parseColor } from "./contrast";
-import { converter, parse } from "culori";
+import { colorDistance, parseColor } from "./contrast";
+import { pageNote } from "./analyze";
 
-const toOklab = converter("oklab");
 const FONT_TOL = 0.5; // px rounding tolerance
 const COLOR_TOL = 0.02; // OKLab distance within which a color counts as on-palette
 const SPACING_TOL = 0.5; // px rounding tolerance for spacing
@@ -13,6 +12,7 @@ export interface DesignSystem {
   fontSizes?: number[]; // px
   colors?: string[]; // any CSS color strings
   spacing?: number[]; // px
+  spacingStep?: number; // px. Tailwind v4 has one --spacing value and multiplies it.
   fontFamilies?: string[]; // authored font families (first name of each stack)
 }
 
@@ -26,20 +26,7 @@ function nearest(values: readonly number[], x: number): number {
   return values.reduce((best, v) => (Math.abs(v - x) < Math.abs(best - x) ? v : best), values[0]!);
 }
 
-function oklabDistance(a: string, b: string): number | null {
-  const ra = parseColor(a);
-  const rb = parseColor(b);
-  if (!ra || !rb) return null;
-  const la = toOklab({ mode: "rgb", r: ra[0] / 255, g: ra[1] / 255, b: ra[2] / 255 });
-  const lb = toOklab({ mode: "rgb", r: rb[0] / 255, g: rb[1] / 255, b: rb[2] / 255 });
-  return Math.hypot(la.l - lb.l, la.a - lb.a, la.b - lb.b);
-}
-
-// Grade an element against the project's authored tokens. An off-scale font size
-// or off-palette color is an objective deviation with an exact nearest-token
-// fix. This is the canonical design-system check: it grades against what the
-// project declared, not only the universal taste invariants. It runs only when
-// a token list is given, so a project without a system sees nothing.
+// Compare an element with the project's own tokens. Without tokens it says nothing.
 export function systemFindings(snapshot: ElementSnapshot, system: DesignSystem): Finding[] {
   const findings: Finding[] = [];
 
@@ -50,16 +37,13 @@ export function systemFindings(snapshot: ElementSnapshot, system: DesignSystem):
       const to = nearest(system.fontSizes, fs);
       findings.push({
         ruleId: "system-font-size",
-        category: "taste",
+        title: "Font size off your scale",
+        category: "note",
         severity: "low",
         selector: snapshot.selector,
+        ...(snapshot.label ? { label: snapshot.label } : {}),
         message: `font-size ${Math.round(fs)}px is off your type scale (${system.fontSizes.join(", ")}). Nearest token is ${to}px.`,
-        fix: {
-          property: "font-size",
-          from: `${Math.round(fs)}px`,
-          to: `${to}px`,
-          rationale: "Snap to the nearest authored type-scale step.",
-        },
+        fix: { changes: [{ property: "font-size", from: `${Math.round(fs)}px`, to: `${to}px` }], rationale: "the nearest size on your scale" },
       });
     }
   }
@@ -68,22 +52,19 @@ export function systemFindings(snapshot: ElementSnapshot, system: DesignSystem):
   if (system.colors?.length && color) {
     let best: { token: string; dist: number } | null = null;
     for (const token of system.colors) {
-      const d = oklabDistance(color, token);
+      const d = colorDistance(color, token);
       if (d !== null && (!best || d < best.dist)) best = { token, dist: d };
     }
     if (best && best.dist > COLOR_TOL) {
       findings.push({
         ruleId: "system-color",
-        category: "taste",
+        title: "Color off your palette",
+        category: "note",
         severity: "low",
         selector: snapshot.selector,
+        ...(snapshot.label ? { label: snapshot.label } : {}),
         message: `color ${color} is not in your palette. Nearest token is ${best.token}.`,
-        fix: {
-          property: "color",
-          from: color,
-          to: best.token,
-          rationale: "Snap to the nearest authored palette color.",
-        },
+        fix: { changes: [{ property: "color", from: color, to: best.token }], rationale: "the nearest color in your palette" },
       });
     }
   }
@@ -104,12 +85,13 @@ export function tokensFromCss(css: string): DesignSystem {
   const colors = new Set<string>();
   const fontSizes = new Set<number>();
   const spacing = new Set<number>();
+  let spacingStep: number | undefined;
   const re = /--([\w-]+)\s*:\s*([^;{}]+?)\s*(?:;|\})/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(css)) !== null) {
     const name = m[1]!;
     const value = m[2]!.trim();
-    if (parse(value)) {
+    if (parseColor(value)) {
       colors.add(value);
       continue;
     }
@@ -117,13 +99,15 @@ export function tokensFromCss(css: string): DesignSystem {
     if (!len) continue;
     const px = Number(len[1]) * (len[2] === "rem" ? 16 : 1);
     if (!Number.isFinite(px) || px <= 0) continue;
-    if (FONT_NAME.test(name)) fontSizes.add(px);
+    if (name === "spacing") spacingStep = px;
+    else if (FONT_NAME.test(name)) fontSizes.add(px);
     else if (SPACE_NAME.test(name)) spacing.add(px);
   }
   const sys: DesignSystem = {};
   if (colors.size) sys.colors = [...colors];
   if (fontSizes.size) sys.fontSizes = [...fontSizes];
   if (spacing.size) sys.spacing = [...spacing];
+  if (spacingStep) sys.spacingStep = spacingStep;
   return sys;
 }
 
@@ -141,6 +125,8 @@ export function mergeDesignSystems(...systems: DesignSystem[]): DesignSystem {
     for (const ff of s.fontFamilies ?? []) fontFamilies.add(ff);
   }
   const out: DesignSystem = {};
+  const step = systems.find((s) => s.spacingStep)?.spacingStep;
+  if (step) out.spacingStep = step;
   if (colors.size) out.colors = [...colors];
   if (fontSizes.size) out.fontSizes = [...fontSizes];
   if (spacing.size) out.spacing = [...spacing];
@@ -155,20 +141,19 @@ export function mergeDesignSystems(...systems: DesignSystem[]): DesignSystem {
 export function systemPageFindings(page: PageSnapshot, system: DesignSystem): Finding[] {
   const findings: Finding[] = [];
 
-  if (system.spacing?.length) {
-    const scale = system.spacing;
+  const { spacing: scale = [], spacingStep: step } = system;
+  if (scale.length || step) {
+    // Tailwind's own classes use whole and half steps.
+    const onStep = (s: number): boolean => step !== undefined && Math.abs(s - Math.round(s / (step / 2)) * (step / 2)) < 0.01;
     const offScale = [...new Set(page.spacings)]
-      .filter((s) => s > 0 && !scale.some((t) => Math.abs(t - s) <= SPACING_TOL))
+      .filter((s) => s > 0 && !onStep(s) && !scale.some((t) => Math.abs(t - s) <= SPACING_TOL))
       .sort((a, b) => a - b);
     if (offScale.length) {
       const named = offScale.slice(0, 6).map((s) => `${s}px`).join(", ");
-      findings.push({
-        ruleId: "system-spacing",
-        category: "taste",
-        severity: "low",
-        selector: ":root",
-        message: `Spacing ${named} ${offScale.length === 1 ? "is" : "are"} off your spacing scale (${scale.join(", ")}). Snap to the nearest authored step.`,
-      });
+      const yours = [step ? `steps of ${step}px` : "", ...scale].filter(Boolean).join(", ");
+      findings.push(
+        pageNote("system-spacing", "Spacing off your scale", `Spacing ${named} ${offScale.length === 1 ? "is" : "are"} off your spacing scale (${yours}).`),
+      );
     }
   }
 
@@ -178,13 +163,13 @@ export function systemPageFindings(page: PageSnapshot, system: DesignSystem): Fi
       (f) => f && !GENERIC_FAMILIES.has(normalizeFamily(f)) && !allowed.has(normalizeFamily(f)),
     );
     if (off.length) {
-      findings.push({
-        ruleId: "system-font-family",
-        category: "taste",
-        severity: "low",
-        selector: ":root",
-        message: `Font ${off.length === 1 ? "family" : "families"} ${off.join(", ")} ${off.length === 1 ? "is" : "are"} not in your authored set (${system.fontFamilies.join(", ")}).`,
-      });
+      findings.push(
+        pageNote(
+          "system-font-family",
+          "Font not in your set",
+          `Font ${off.length === 1 ? "family" : "families"} ${off.join(", ")} ${off.length === 1 ? "is" : "are"} not in your authored set (${system.fontFamilies.join(", ")}).`,
+        ),
+      );
     }
   }
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { responsiveFindings } from "../src/responsive";
+import { responsiveFindings } from "../src/index";
 
 describe("responsiveFindings", () => {
   it("flags horizontal overflow at a viewport width and names the worst element", () => {
@@ -8,8 +8,8 @@ describe("responsiveFindings", () => {
         width: 375,
         documentWidth: 412,
         overflow: [
-          { selector: ".wide-table", overflowBy: 37 },
-          { selector: ".hero", overflowBy: 5 },
+          { selector: "main > table", label: "table.wide-table", overflowBy: 37 },
+          { selector: "main > div", label: "div.hero", overflowBy: 5 },
         ],
       },
       { width: 1280, documentWidth: 1280, overflow: [] },
@@ -20,7 +20,8 @@ describe("responsiveFindings", () => {
     expect(f.category).toBe("responsive");
     expect(f.severity).toBe("high");
     expect(f.message).toMatch(/375/);
-    expect(f.message).toMatch(/\.wide-table/);
+    expect(f.message).toMatch(/table\.wide-table/);
+    expect(f.selector).toBe("main > table");
   });
 
   it("stays quiet when every viewport fits, within a 1px rounding tolerance", () => {

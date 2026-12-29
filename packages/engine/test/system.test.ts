@@ -13,9 +13,9 @@ describe("systemFindings: conformance to the project's authored tokens", () => {
       (x) => x.ruleId === "system-font-size",
     );
     expect(f).toBeDefined();
-    expect(f?.category).toBe("taste");
-    expect(f?.fix?.property).toBe("font-size");
-    expect(f?.fix?.to).toBe("16px");
+    expect(f?.category).toBe("note");
+    expect(f?.fix?.changes[0]?.property).toBe("font-size");
+    expect(f?.fix?.changes[0]?.to).toBe("16px");
   });
 
   it("does not flag a font size that sits on the scale", () => {
@@ -29,8 +29,8 @@ describe("systemFindings: conformance to the project's authored tokens", () => {
       system,
     ).find((x) => x.ruleId === "system-color");
     expect(f).toBeDefined();
-    expect(f?.fix?.property).toBe("color");
-    expect(system.colors).toContain(f?.fix?.to);
+    expect(f?.fix?.changes[0]?.property).toBe("color");
+    expect(system.colors).toContain(f?.fix?.changes[0]?.to);
   });
 
   it("does not flag a color that is already a palette token", () => {
@@ -43,6 +43,32 @@ describe("systemFindings: conformance to the project's authored tokens", () => {
 
   it("returns nothing when no tokens are provided", () => {
     expect(systemFindings({ selector: "p", tag: "p", styles: { fontSize: "17px", color: "rgb(58,58,58)" } }, {})).toEqual([]);
+  });
+});
+
+describe("systemFindings: colors written in oklch", () => {
+  const modern: DesignSystem = { colors: ["oklch(60% 0.18 260)", "#fff"] };
+
+  it("suggests the nearest token even when it is written in oklch", () => {
+    const [f] = systemFindings({ selector: "p", tag: "p", styles: { color: "rgb(0, 0, 160)" } }, modern);
+    expect(f?.fix?.changes[0]?.to).toBe("oklch(60% 0.18 260)");
+  });
+
+  it("accepts the same color written another way", () => {
+    expect(systemFindings({ selector: "p", tag: "p", styles: { color: "oklch(0.6 0.18 260)" } }, modern)).toEqual([]);
+  });
+});
+
+describe("Tailwind v4: one --spacing value is a step, not a scale", () => {
+  const page = { fontFamilies: [], fontSizesPx: [], fontWeights: [], textColors: [] };
+  const sys = tokensFromCss(":root, :host { --spacing: 0.25rem; }");
+
+  it("accepts multiples and half steps", () => {
+    expect(systemPageFindings({ ...page, spacings: [2, 4, 6, 8, 12, 16, 24] }, sys)).toEqual([]);
+  });
+
+  it("still notes a value off the step", () => {
+    expect(systemPageFindings({ ...page, spacings: [8, 13] }, sys)[0]?.message).toMatch(/13px/);
   });
 });
 
@@ -61,7 +87,7 @@ describe("systemPageFindings: spacing conformance to the authored scale", () => 
       (x) => x.ruleId === "system-spacing",
     );
     expect(f).toBeDefined();
-    expect(f?.category).toBe("taste");
+    expect(f?.category).toBe("note");
     expect(f?.message).toMatch(/13px/);
     expect(f?.message).toMatch(/17px/);
   });
@@ -120,7 +146,7 @@ describe("tokensFromCss: discover tokens from CSS custom properties", () => {
     --font-size-base: 1rem;
     --space-4: 16px;
     --gap-sm: 8px;
-    --radius: 8px;
+    --radius: 12px;
     --shadow: 0 1px 2px rgba(0,0,0,.1);
   }`;
 
@@ -144,9 +170,8 @@ describe("tokensFromCss: discover tokens from CSS custom properties", () => {
 
   it("does not miscategorize a radius length as font size or spacing", () => {
     const sys = tokensFromCss(css);
-    expect(sys.fontSizes ?? []).not.toContain(8);
-    expect(sys.spacing ?? []).not.toContain(8.0001);
-    // 8px appears only via --gap-sm, never via --radius
+    expect(sys.fontSizes).not.toContain(12);
+    expect(sys.spacing).not.toContain(12);
   });
 
   it("returns an empty system for CSS with no usable custom properties", () => {

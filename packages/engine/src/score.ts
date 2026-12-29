@@ -1,23 +1,20 @@
-import type { Finding, FindingCategory, Severity } from "./types";
+import type { Finding, Severity } from "./types";
 
-const WEIGHT: Record<Severity, number> = { high: 12, medium: 7, low: 3 };
-const CATEGORIES: readonly FindingCategory[] = ["a11y", "taste", "cross-browser", "responsive"];
+const COST: Record<Severity, number> = { high: 0.12, medium: 0.07, low: 0.03 };
 
-export interface Score {
-  overall: number;
-  byCategory: Record<FindingCategory, number>;
-}
-
-// Score: 100 minus severity-weighted deductions, clamped to 0 to 100.
-export function scoreFindings(findings: readonly Finding[]): Score {
-  const clamp = (n: number): number => Math.max(0, Math.min(100, n));
-  const sum = (xs: number[]): number => xs.reduce((a, b) => a + b, 0);
-  const deduct = (subset: readonly Finding[]): number =>
-    sum(subset.map((f) => WEIGHT[f.severity]));
-
-  const byCategory = Object.fromEntries(
-    CATEGORIES.map((c) => [c, clamp(100 - deduct(findings.filter((f) => f.category === c)))]),
-  ) as Record<FindingCategory, number>;
-
-  return { overall: clamp(100 - deduct(findings)), byCategory };
+// The accessibility score, 0 to 100. Each kind of failure takes a share of what is left,
+// by how serious it is. More places cost more, but slowly: ten places cost twice what one
+// does. So a large site does not sink to 0, and every fix still helps.
+export function scoreFindings(findings: readonly Finding[]): number {
+  const kinds = new Map<string, { cost: number; places: Set<string> }>();
+  for (const f of findings) {
+    if (f.category !== "a11y") continue;
+    const kind = kinds.get(f.ruleId) ?? { cost: 0, places: new Set() };
+    kind.cost = Math.max(kind.cost, COST[f.severity]);
+    kind.places.add(f.selector);
+    kinds.set(f.ruleId, kind);
+  }
+  let left = 100;
+  for (const { cost, places } of kinds.values()) left *= (1 - cost) ** (1 + Math.log10(places.size));
+  return Math.round(left);
 }

@@ -1,163 +1,120 @@
-import type { ComputedFix, ElementSnapshot, ElementStyles, Finding } from "./types";
-import { contrastRatio, minimalAccessibleColor, alternativeAccessibleColor, apcaContrast } from "./contrast";
+import { apcaContrast, contrastRatio, nearestPassingColor } from "./contrast";
+import type { ElementSnapshot, ElementStyles, Finding, Problem, Severity, StyleChange } from "./types";
 
-const WCAG_AA_NORMAL = 4.5;
-const WCAG_AA_LARGE = 3;
-const MIN_TARGET_PX = 44;
-const INTERACTIVE_TAGS = new Set(["button", "a", "input", "select", "textarea"]);
-const MAX_CPL = 75; // Refactoring UI: comfortable line length is 45 to 75 characters.
-const MIN_WRAPPING_TEXT = 60; // Below this the text cannot fill a wide line, so skip.
-const AVG_GLYPH_RATIO = 0.5; // Mean glyph advance approximated as half the font size.
-const GENERIC_TAGS = new Set(["div", "span"]);
-const SEMANTIC_FOR_ROLE: Record<string, string> = { button: "<button>", link: "<a>" };
-// Link labels that read the same out of context: a screen-reader user tabbing
-// through links hears only these, with no idea where each goes (WCAG 2.4.4).
-const VAGUE_LINK_TEXT = new Set([
-  "click here",
-  "here",
-  "read more",
-  "learn more",
-  "more",
-  "details",
-  "this link",
-  "link",
-  "click",
-  "see more",
-]);
+const MIN_TARGET_PX = 24; // WCAG 2.2 AA, 2.5.8
+const EASY_TARGET_PX = 44; // WCAG 2.2 AAA, 2.5.5
+const MAX_LINE_CHARS = 75;
+const GLYPH_WIDTH = 0.5; // An average letter is about half as wide as the font size.
+const TARGET_TAGS = new Set(["button", "a", "input", "select", "textarea", "summary"]);
+const REAL_TAG: Record<string, string> = { button: "<button>", link: "<a href>" };
+const VAGUE_LINKS = new Set(["click here", "here", "read more", "learn more", "more", "details", "this link", "link", "click", "see more"]);
 
-// Element-level rules: contrast and target size.
-export function analyzeElement(snapshot: ElementSnapshot): Finding[] {
-  const findings: Finding[] = [];
-  const { color, backgroundColor } = snapshot.styles;
-
-  if (color && backgroundColor) {
-    const ratio = contrastRatio(color, backgroundColor);
-    const min = isLargeText(snapshot.styles) ? WCAG_AA_LARGE : WCAG_AA_NORMAL;
-    if (ratio !== null && ratio < min) {
-      const lc = apcaContrast(color, backgroundColor);
-      const apcaNote = lc !== null ? ` (APCA Lc ${lc})` : "";
-      const finding: Finding = {
-        ruleId: "contrast",
-        category: "a11y",
-        severity: ratio < 3 ? "high" : "medium",
-        selector: snapshot.selector,
-        message: `Text contrast ${ratio.toFixed(2)}:1 is below the WCAG AA minimum of ${min}:1${apcaNote}.`,
-      };
-      const fixedColor = minimalAccessibleColor(color, backgroundColor, min);
-      if (fixedColor) {
-        const fix: ComputedFix = {
-          property: "color",
-          from: color,
-          to: fixedColor,
-          rationale: `Shift the text color to reach the ${min}:1 AA minimum, preserving the hue.`,
-        };
-        const alt = alternativeAccessibleColor(color, backgroundColor, min);
-        if (alt && alt !== fixedColor) {
-          fix.alternative = { to: alt, rationale: "Simpler blend toward black or white, less saturated." };
-        }
-        finding.fix = fix;
-      }
-      findings.push(finding);
-    }
-  }
-
-  // target-size: interactive elements must be reliably tappable. WCAG 2.5.5
-  // exempts inline targets (a link within a sentence), so an <a> rendered inline
-  // is treated as text, not a discrete tap target held to 44px.
-  const inlineLink = snapshot.tag === "a" && snapshot.styles.display === "inline";
-  if (snapshot.box && INTERACTIVE_TAGS.has(snapshot.tag) && !inlineLink) {
-    const { width, height } = snapshot.box;
-    const shortest = Math.min(width, height);
-    if (shortest < MIN_TARGET_PX) {
-      const dim = height < MIN_TARGET_PX ? "min-height" : "min-width";
-      const current = dim === "min-height" ? height : width;
-      findings.push({
-        ruleId: "target-size",
-        category: "a11y",
-        severity: shortest < 24 ? "high" : "medium",
-        selector: snapshot.selector,
-        message: `Touch target ${Math.round(shortest)}px is below the ${MIN_TARGET_PX}px recommended minimum for reliable tapping.`,
-        fix: {
-          property: dim,
-          from: `${Math.round(current)}px`,
-          to: `${MIN_TARGET_PX}px`,
-          rationale: `Grow the target to at least ${MIN_TARGET_PX}px so it's reliably tappable.`,
-        },
-      });
-    }
-  }
-
-  // semantic-tag: a generic element wearing an interactive role should be the real element.
-  const role = snapshot.a11y?.role;
-  if (role && GENERIC_TAGS.has(snapshot.tag)) {
-    const semantic = SEMANTIC_FOR_ROLE[role];
-    if (semantic) {
-      findings.push({
-        ruleId: "semantic-tag",
-        category: "a11y",
-        severity: "medium",
-        selector: snapshot.selector,
-        message: `<${snapshot.tag}> exposes the ${role} role. Use a real ${semantic} element for built-in keyboard and focus behavior.`,
-      });
-    }
-  }
-
-  // tabindex-order: a positive tabindex forces a manual tab order that diverges
-  // from the DOM and breaks as the page changes. 0 or absent is correct; a
-  // negative value is left alone (legitimate for roving tabindex and
-  // programmatic focus). The remedy is an attribute change, so no CSS fix is
-  // attached; the message carries the exact instruction.
-  if (snapshot.tabIndex !== undefined && snapshot.tabIndex > 0) {
-    findings.push({
-      ruleId: "tabindex-order",
-      category: "a11y",
-      severity: "medium",
-      selector: snapshot.selector,
-      message: `tabindex="${snapshot.tabIndex}" forces a manual tab order that fights the DOM and breaks as the page changes. Use tabindex="0" to join the natural order, or remove it.`,
-    });
-  }
-
-  // line-length: body text past ~75 characters per line is tiring to read.
-  if (snapshot.text && snapshot.text.length >= MIN_WRAPPING_TEXT && snapshot.box) {
-    const px = Number.parseFloat(snapshot.styles.fontSize ?? "");
-    const width = snapshot.box.width;
-    if (Number.isFinite(px) && px > 0 && width > 0) {
-      const cpl = width / (px * AVG_GLYPH_RATIO);
-      if (cpl > MAX_CPL) {
-        findings.push({
-          ruleId: "line-length",
-          category: "taste",
-          severity: "low",
-          selector: snapshot.selector,
-          message: `Line length is about ${Math.round(cpl)} characters, past the comfortable 45 to 75 range. Narrow the measure.`,
-        });
-      }
-    }
-  }
-
-  // link-text: a link whose entire accessible name is a generic phrase tells a
-  // screen-reader user scanning links nothing about its destination. axe's
-  // link-name only catches an empty name; this catches the unhelpful ones.
-  const isLink = snapshot.tag === "a" || snapshot.a11y?.role === "link";
-  const linkName = snapshot.a11y?.name?.trim();
-  if (isLink && linkName && VAGUE_LINK_TEXT.has(linkName.toLowerCase())) {
-    findings.push({
-      ruleId: "link-text",
-      category: "a11y",
-      severity: "low",
-      selector: snapshot.selector,
-      message: `Link text "${linkName}" doesn't describe its destination. Rewrite it to say where the link goes (WCAG 2.4.4).`,
-    });
-  }
-
-  return findings;
+export interface ContrastReading {
+  foreground: string; // as seen, after any transparency
+  background: string; // as seen
+  ratio: number;
+  needed: number;
+  color: string; // the element's own color value
+  canFix: boolean; // false when a new text color would not settle it
 }
 
-/** WCAG "large text": ≥24px, or ≥18.66px when bold. */
+export function contrastFailure(r: ContrastReading): Problem {
+  const lc = apcaContrast(r.foreground, r.background);
+  const to = r.canFix ? nearestPassingColor(r.foreground, r.background, r.needed) : null;
+  return {
+    ruleId: "contrast",
+    title: "Low text contrast",
+    category: "a11y",
+    severity: r.ratio < 3 ? "high" : "medium",
+    message: `Text contrast is ${r.ratio.toFixed(2)}:1. WCAG AA needs ${r.needed}:1${lc === null ? "" : ` (APCA Lc ${lc})`}.`,
+    ...(to
+      ? { fix: { changes: [{ property: "color", from: r.color, to }], rationale: `the closest color that passes ${r.needed}:1 on this background` } }
+      : {}),
+  };
+}
+
+export function targetFailure({ width, height, inline }: { width: number; height: number; inline: boolean }): Problem {
+  const changes: StyleChange[] = [];
+  if (inline) changes.push({ property: "display", from: "inline", to: "inline-block" });
+  if (width < MIN_TARGET_PX) changes.push({ property: "min-width", from: px(width), to: px(MIN_TARGET_PX) });
+  if (height < MIN_TARGET_PX) changes.push({ property: "min-height", from: px(height), to: px(MIN_TARGET_PX) });
+  return {
+    ruleId: "target-size",
+    title: "Target too small",
+    category: "a11y",
+    severity: "high",
+    message: `This control is ${size(width, height)} and too close to others. WCAG AA needs ${MIN_TARGET_PX} x ${MIN_TARGET_PX}px, or clear space around it.`,
+    ...(changes.some((c) => c.property.startsWith("min-"))
+      ? { fix: { changes, rationale: `the smallest size that passes, ${MIN_TARGET_PX} x ${MIN_TARGET_PX}px` } }
+      : {}),
+  };
+}
+
+// Things worth a look that only a person can call right or wrong.
+export function elementNotes(el: ElementSnapshot): Problem[] {
+  const notes: Problem[] = [];
+  const note = (ruleId: string, title: string, message: string): void => {
+    notes.push({ ruleId, title, category: "note", severity: "low", message });
+  };
+
+  if (el.box && TARGET_TAGS.has(el.tag) && !el.inline && !el.browserSized) {
+    const { width, height } = el.box;
+    if (Math.min(width, height) < EASY_TARGET_PX) {
+      note("target-size", "Small target", `This control is ${size(width, height)}. ${EASY_TARGET_PX} x ${EASY_TARGET_PX}px is easier to tap.`);
+    }
+  }
+
+  if (el.tabIndex !== undefined && el.tabIndex > 0) {
+    note("tabindex-order", "Manual tab order", `tabindex="${el.tabIndex}" moves this ahead of the rest of the page for keyboard users. Use tabindex="0" unless that is what you want.`);
+  }
+
+  const realTag = REAL_TAG[el.a11y?.role ?? ""];
+  if (realTag && (el.tag === "div" || el.tag === "span")) {
+    note("semantic-tag", `Not a real ${el.a11y!.role}`, `This <${el.tag}> acts as a ${el.a11y!.role}. A real ${realTag} handles the keyboard and focus for you.`);
+  }
+
+  const linkName = el.a11y?.role === "link" ? el.a11y.name.trim() : "";
+  if (VAGUE_LINKS.has(linkName.toLowerCase())) {
+    note("link-text", "Vague link text", `"${linkName}" does not say where the link goes. That is fine if the text around it does.`);
+  }
+
+  const chars = el.ownTextLength ?? el.text?.length ?? 0;
+  const fontPx = Number.parseFloat(el.styles.fontSize ?? "");
+  if (el.box && fontPx > 0) {
+    const perLine = Math.min(chars, el.box.width / (fontPx * GLYPH_WIDTH));
+    if (perLine > MAX_LINE_CHARS) {
+      note("line-length", "Long lines", `Lines run to about ${Math.round(perLine)} characters. 45 to ${MAX_LINE_CHARS} is easier to read.`);
+    }
+  }
+  return notes;
+}
+
+// For a snapshot written by hand, with no page to look at: contrast from its two colors, plus notes.
+export function analyzeElement(el: ElementSnapshot): Finding[] {
+  const { color, backgroundColor } = el.styles;
+  const problems = elementNotes(el);
+  const ratio = el.text && color && backgroundColor ? contrastRatio(color, backgroundColor) : null;
+  const needed = isLargeText(el.styles) ? 3 : 4.5;
+  if (ratio !== null && ratio < needed) {
+    problems.unshift(contrastFailure({ foreground: color!, background: backgroundColor!, ratio, needed, color: color!, canFix: true }));
+  }
+  return problems.map((p) => at(el, p));
+}
+
+export function at(place: { selector: string; label?: string }, problem: Problem): Finding {
+  return { ...problem, selector: place.selector, ...(place.label ? { label: place.label } : {}) };
+}
+
+// A note about the page as a whole.
+export function pageNote(ruleId: string, title: string, message: string, severity: Severity = "low"): Finding {
+  return { ruleId, title, category: "note", severity, selector: ":root", label: "Whole page", message };
+}
+
+// WCAG "large text": 24px, or 18.66px when bold.
 function isLargeText(styles: ElementStyles): boolean {
-  const px = Number.parseFloat(styles.fontSize ?? "");
-  if (!Number.isFinite(px)) return false;
-  const weight = Number(styles.fontWeight ?? "400");
-  const bold = Number.isFinite(weight) ? weight >= 700 : false;
-  return px >= 24 || (bold && px >= 18.66);
+  const fontPx = Number.parseFloat(styles.fontSize ?? "");
+  return fontPx >= 24 || (fontPx >= 18.66 && Number(styles.fontWeight) >= 700);
 }
+
+const px = (n: number): string => `${Math.round(n)}px`;
+const size = (w: number, h: number): string => `${Math.round(w)} x ${Math.round(h)}px`;

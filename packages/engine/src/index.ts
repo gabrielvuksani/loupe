@@ -1,31 +1,27 @@
-export { analyzeElement } from "./analyze";
+export { analyzeElement, contrastFailure, elementNotes, targetFailure } from "./analyze";
 export { analyzePage } from "./page";
-export { captureElement, capturePage } from "./capture";
-export { contrastRatio, minimalAccessibleColor, alternativeAccessibleColor, apcaContrast } from "./contrast";
+export { apcaContrast, contrastRatio, nearestPassingColor } from "./contrast";
 export { scoreFindings } from "./score";
-export { buildPacket, packetToMarkdown, findingsToMarkdown } from "./packet";
-export { reverifyElement, applyFix } from "./reverify";
+export { elementPrompt, packetToMarkdown, pagePrompt, selectionText } from "./packet";
 export { responsiveFindings } from "./responsive";
 export { colorVisionFindings, simulateCvd, svgColorMatrix, CVD_MATRICES } from "./vision";
 export { systemFindings, systemPageFindings, tokensFromCss, mergeDesignSystems } from "./system";
 export { focusFindings } from "./focus";
 export { profileDelta } from "./viewport";
 export { reducedMotionFindings } from "./motion";
+export { EXTENSION_ID, EXTENSION_KEY } from "./identity";
+export { OVERLAY_TAG } from "./dom/selector";
 export type {
+  Audit,
+  ElementPacket,
   ElementSnapshot,
-  ElementStyles,
-  PageSnapshot,
   Finding,
   FindingCategory,
+  PageSnapshot,
   Severity,
-  ComputedFix,
+  StyleChange,
 } from "./types";
-export type { Score } from "./score";
-export type { ElementPacket } from "./packet";
-export type { ReverifyResult } from "./reverify";
-export type { ViewportProbe } from "./responsive";
 export type { CvdType } from "./vision";
 export type { DesignSystem } from "./system";
 export type { FocusProbe } from "./focus";
-export type { ProfileFindings, DivergentFinding, ProfileDelta } from "./viewport";
-export type { AnimationProbe } from "./motion";
+export type { ProfileDelta } from "./viewport";

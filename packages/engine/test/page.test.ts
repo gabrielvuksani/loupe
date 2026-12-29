@@ -15,7 +15,7 @@ describe("analyzePage: typography and palette taste rules", () => {
     const findings = analyzePage({ ...clean, fontFamilies: ["Inter", "Georgia", "Roboto"] });
     const f = findings.find((x) => x.ruleId === "font-variety");
     expect(f).toBeDefined();
-    expect(f?.category).toBe("taste");
+    expect(f?.category).toBe("note");
     expect(f?.message).toMatch(/font famil/i);
   });
 
@@ -24,7 +24,7 @@ describe("analyzePage: typography and palette taste rules", () => {
     const findings = analyzePage({ ...clean, fontSizesPx: [15, 16, 32] });
     const f = findings.find((x) => x.ruleId === "type-scale");
     expect(f).toBeDefined();
-    expect(f?.category).toBe("taste");
+    expect(f?.category).toBe("note");
     expect(f?.message).toMatch(/identical|apart|pick one/i);
   });
 
@@ -37,14 +37,14 @@ describe("analyzePage: typography and palette taste rules", () => {
     const findings = analyzePage({ ...clean, fontWeights: [400, 500, 600, 700] });
     const f = findings.find((x) => x.ruleId === "font-weights");
     expect(f).toBeDefined();
-    expect(f?.category).toBe("taste");
+    expect(f?.category).toBe("note");
   });
 
   it("flags an inconsistent spacing scale when most spacings are off a 4px grid", () => {
     const findings = analyzePage({ ...clean, spacings: [3, 7, 11, 13, 17, 23, 29] });
     const f = findings.find((x) => x.ruleId === "spacing-scale");
     expect(f).toBeDefined();
-    expect(f?.category).toBe("taste");
+    expect(f?.category).toBe("note");
   });
 
   it("does not flag spacing when values sit on a consistent grid", () => {
@@ -69,7 +69,7 @@ describe("analyzePage: typography and palette taste rules", () => {
     });
     const f = findings.find((x) => x.ruleId === "color-count");
     expect(f).toBeDefined();
-    expect(f?.category).toBe("taste");
+    expect(f?.category).toBe("note");
     expect(f?.severity).toBe("low");
     expect(f?.message).toMatch(/color|palette/i);
   });
@@ -96,7 +96,7 @@ describe("analyzePage: typography and palette taste rules", () => {
     });
     const f = findings.find((x) => x.ruleId === "accent-spread");
     expect(f).toBeDefined();
-    expect(f?.category).toBe("taste");
+    expect(f?.category).toBe("note");
     expect(f?.message).toMatch(/accent|saturat/i);
   });
 
@@ -126,7 +126,7 @@ describe("analyzePage: typography and palette taste rules", () => {
     });
     const f = findings.find((x) => x.ruleId === "shades-per-color");
     expect(f).toBeDefined();
-    expect(f?.category).toBe("taste");
+    expect(f?.category).toBe("note");
     expect(f?.message).toMatch(/shade/i);
   });
 
