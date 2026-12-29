@@ -1,4 +1,4 @@
-import { OVERLAY_TAG, VISION_FILTER_ID } from "@loupe/engine";
+import { VISION_FILTER_ID } from "@loupe/engine";
 import { cropRect } from "./lib/crop";
 import { replyWith, type ToBackground } from "./lib/messages";
 
@@ -6,11 +6,23 @@ import { replyWith, type ToBackground } from "./lib/messages";
 declare const chrome: { dom: { openOrClosedShadowRoot(el: HTMLElement): ShadowRoot | null } };
 
 const PICTURE_MARGIN = 6;
-// While the picture is taken: hide whatever people typed into fields, loupe's own drawing, and its
-// color blindness preview.
-const TYPED = `:is(input:not([type=submit], [type=button], [type=reset]), textarea):not(:placeholder-shown), [contenteditable]:not([contenteditable="false"])`;
-const HIDE_TYPED = `:is(${TYPED}), :is(${TYPED}) * { -webkit-text-fill-color: transparent !important; caret-color: transparent !important; }`;
-const FOR_PICTURE = `${HIDE_TYPED} ${OVERLAY_TAG} { visibility: hidden !important; } html[style*="${VISION_FILTER_ID}"] { filter: none !important; }`;
+// Long enough on a busy computer. A frame that never answers costs this much, and only the picture.
+const PICTURE_LIMIT_MS = 1000;
+
+// While the picture is taken, nothing shows what people typed. A field keeps its box, and every way
+// its letters can be painted is off. An editor can hold anything, so it is left out as a whole.
+const FIELD = ":is(input:not([type=submit], [type=button], [type=reset]), textarea):not(:placeholder-shown)";
+const EDITOR = ":read-write:not(input, textarea)";
+const NO_LETTERS = "-webkit-text-fill-color: transparent !important; text-shadow: none !important; -webkit-text-stroke-width: 0 !important;";
+// Without the end of the transitions the old color would stay on screen for a moment.
+const COVERED = "{ opacity: 0 !important; transition: none !important; }";
+const FOR_PICTURE = `
+  ${FIELD} { ${NO_LETTERS} background-clip: border-box !important; caret-color: transparent !important; transition: none !important; }
+  ${FIELD}::selection { ${NO_LETTERS} color: transparent !important; }
+  ${FIELD}::-webkit-datetime-edit, ${EDITOR} ${COVERED}
+  html[style*="${VISION_FILTER_ID}"] { filter: none !important; }`;
+// How far a highlight reaches says how long the text is. Chrome only clears it for a style of the page.
+const NO_HIGHLIGHT = `${FIELD}::selection { color: transparent !important; background: transparent !important; }`;
 
 export default defineBackground(() => {
   void browser.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
@@ -19,7 +31,8 @@ export default defineBackground(() => {
     const tab = sender.tab;
     if (tab?.id === undefined) return undefined;
     if (message.type === "load-checks") return replyWith(browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["/in-page.js"] }).then(() => ({})), reply);
-    if (message.type === "picture") return replyWith(inTurn(() => picture(tab.id!, tab.windowId, message)).then((image) => ({ image })), reply);
+    if (message.type === "picture") return replyWith(inTurn(tab.id, () => picture(tab.id!, tab.windowId, message)).then((image) => ({ image })), reply);
+    if (message.type === "uncover") return replyWith(uncover(tab.id), reply);
     return undefined;
   });
 
@@ -28,30 +41,51 @@ export default defineBackground(() => {
   });
 });
 
-// One picture at a time. The end of one would show again what the next is still hiding.
-let last: Promise<unknown> = Promise.resolve();
-function inTurn<T>(job: () => Promise<T>): Promise<T> {
-  const next = last.then(job);
-  last = next.catch(() => {});
+// One picture of a tab at a time. The end of one would show again what the next is still hiding.
+const last = new Map<number, Promise<unknown>>();
+function inTurn<T>(tabId: number, job: () => Promise<T>): Promise<T> {
+  const next = (last.get(tabId) ?? Promise.resolve()).then(job);
+  const settled = next.catch(() => {}).then(() => void (last.get(tabId) === settled && last.delete(tabId)));
+  last.set(tabId, settled);
   return next;
 }
 
-// A picture of one element, or null when its tab is not the one on screen.
-async function picture(tabId: number, windowId: number, { rect, dpr }: Extract<ToBackground, { type: "picture" }>): Promise<string | null> {
-  // Fields for a card number are often in a frame of their own.
-  const target = { tabId, allFrames: true };
-  const css = { target, css: FOR_PICTURE, origin: "USER" as const };
-  let screen: string;
-  await browser.scripting.insertCSS(css);
+// Fields for a card number are often in a frame of their own.
+const everyFrame = (tabId: number) => ({ tabId, allFrames: true });
+const styles = (tabId: number) => [
+  { target: everyFrame(tabId), css: FOR_PICTURE, origin: "USER" as const },
+  { target: everyFrame(tabId), css: NO_HIGHLIGHT, origin: "AUTHOR" as const },
+];
+
+// What is on screen in this tab, without what people typed. Null when it is not on screen, when
+// something typed could still be seen, or when a frame takes too long.
+async function screenOf(tabId: number, windowId: number): Promise<string | null> {
+  const take = async (): Promise<string | null> => {
+    await Promise.all(styles(tabId).map((css) => browser.scripting.insertCSS(css)));
+    // Now, and not when the frame has loaded: some never do.
+    const frames = await browser.scripting.executeScript({ target: everyFrame(tabId), injectImmediately: true, func: coverInShadowRoots, args: [`${FIELD}, ${EDITOR}`, COVERED, PICTURE_LIMIT_MS] });
+    if (!frames.every((f) => f.result) || !(await isOnScreen(tabId))) return null;
+    const screen = await browser.tabs.captureVisibleTab(windowId, { format: "png" });
+    return (await isOnScreen(tabId)) ? screen : null;
+  };
   try {
-    await browser.scripting.executeScript({ target, func: hideInShadowRoots, args: [HIDE_TYPED] });
-    if (!(await isOnScreen(tabId))) return null;
-    screen = await browser.tabs.captureVisibleTab(windowId, { format: "png" });
-    if (!(await isOnScreen(tabId))) return null;
+    return await Promise.race([take(), new Promise<null>((r) => setTimeout(() => r(null), PICTURE_LIMIT_MS))]);
   } finally {
-    await browser.scripting.removeCSS(css).catch(() => {});
-    await browser.scripting.executeScript({ target, func: showInShadowRoots }).catch(() => {});
+    // Not waited for, because the frame that is late with everything else is late with this too.
+    void uncover(tabId).catch(() => {});
   }
+}
+
+const uncover = (tabId: number): Promise<unknown> =>
+  Promise.all([
+    ...styles(tabId).map((css) => browser.scripting.removeCSS(css)),
+    browser.scripting.executeScript({ target: everyFrame(tabId), injectImmediately: true, func: () => (globalThis as { __loupeUncover?: () => void }).__loupeUncover?.() }),
+  ]);
+
+// A picture of one element.
+async function picture(tabId: number, windowId: number, { rect, dpr }: Extract<ToBackground, { type: "picture" }>): Promise<string | null> {
+  const screen = await screenOf(tabId, windowId);
+  if (!screen) return null;
   const image = await createImageBitmap(await (await fetch(screen)).blob());
   const { sx, sy, sw, sh } = cropRect(rect, dpr, image, PICTURE_MARGIN);
   if (sw < 1 || sh < 1) return null;
@@ -63,11 +97,12 @@ async function picture(tabId: number, windowId: number, { rect, dpr }: Extract<T
   return `data:image/png;base64,${btoa(binary)}`;
 }
 
-// These two run in the page. Styles for a page do not reach into its shadow roots, so each root gets
-// them for the moment of the picture. The layer makes them win from the root's own styles.
-async function hideInShadowRoots(css: string): Promise<void> {
+// Runs in every frame. Styles for a page do not reach into its shadow roots, so each root gets its own
+// for the moment of the picture. The layer makes them win from the root's own styles. The answer is
+// whether everything typed is out of sight, once that has been drawn.
+async function coverInShadowRoots(typed: string, covered: string, limit: number): Promise<boolean> {
   const sheet = new CSSStyleSheet();
-  sheet.replaceSync(`@layer { ${css} }`);
+  sheet.replaceSync(`@layer { ${typed} ${covered} }`);
   const roots: ShadowRoot[] = [];
   const look = (within: Document | ShadowRoot): void => {
     for (const el of within.querySelectorAll<HTMLElement>("*")) {
@@ -79,17 +114,18 @@ async function hideInShadowRoots(css: string): Promise<void> {
     }
   };
   look(document);
-  Object.assign(globalThis, { __loupeHiding: { sheet, roots } });
+  const uncover = (): void => {
+    for (const root of roots.splice(0)) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet);
+  };
+  Object.assign(globalThis, { __loupeUncover: uncover });
+  // In case nobody asks for it: this frame can be so late that the picture is long over.
+  setTimeout(uncover, limit);
   // Two frames, so everything has been drawn without them. A frame that is out of view never draws.
   await new Promise<void>((done) => {
     setTimeout(done, 200);
     requestAnimationFrame(() => requestAnimationFrame(() => done()));
   });
-}
-
-function showInShadowRoots(): void {
-  const { __loupeHiding: hiding } = globalThis as { __loupeHiding?: { sheet: CSSStyleSheet; roots: ShadowRoot[] } };
-  for (const root of hiding?.roots ?? []) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== hiding!.sheet);
+  return roots.every((root) => [...root.querySelectorAll(typed)].every((el) => getComputedStyle(el).opacity === "0"));
 }
 
 const isOnScreen = async (tabId: number): Promise<boolean> => (await browser.tabs.get(tabId)).active;

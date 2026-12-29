@@ -107,6 +107,7 @@ export class Popover {
     const [x1, y1, , , x2, y2] = model.border as [number, number, number, number, number, number];
     await this.page.mouse.click((x1 + x2) / 2, (y1 + y2) / 2);
   }
+  has = async (tag: string): Promise<boolean> => (await this.find((n) => n.nodeName.toLowerCase() === tag)) !== undefined;
   // The numbers of the tab order, with the middle of each.
   async numbers(): Promise<Array<{ n: string; x: number; y: number }>> {
     const badges = await this.findAll((n) => /^order\b/.test(this.attr(n, "class") ?? ""));

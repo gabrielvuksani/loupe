@@ -8,6 +8,8 @@ import { popoverHtml, type PopoverState } from "./lib/popover-view";
 import { matches, PREVIEW_SAYS, previewOutcome, type Tried } from "./lib/preview";
 
 const NOTICE_MS = 1600;
+// Chrome takes two pictures a second and refuses the next.
+const PICTURE_PAUSE_MS = 1100;
 
 // One check, the address it was made at, and the elements it found.
 interface Check {
@@ -182,9 +184,8 @@ export default defineContentScript({
           overlay.closePopover();
           request = ""; // it was about the element before
         }
-        const { left, top, width, height } = el.getBoundingClientRect();
-        // Before the popover opens, so it is never in the picture.
-        const { image } = await background<{ image: string | null }>({ type: "picture", rect: { left, top, width, height }, dpr: window.devicePixelRatio }).catch(() => ({ image: null }));
+        // Before the popover opens, so it does not come and go.
+        const image = await pictureOf(el, () => mine === turn);
         if (mine !== turn) return;
         const check = newCheck();
         if (!attempt) {
@@ -197,12 +198,27 @@ export default defineContentScript({
         picked = { el, check, packet: { ...packet, ...(image ? { screenshot: image } : {}) }, ...(attempt?.before === undefined ? {} : { before: attempt.before }), ...(outcome ? { said: PREVIEW_SAYS[outcome] } : {}) };
         drawPacket();
         if (picked.said) overlay.announce(picked.said);
-        // Taking the picture hid the popover for a moment, and focus with it.
-        if (attempt) overlay.focusPopover();
       } catch (e) {
         if (mine === turn) draw({ checking: name, problem: `This could not be checked. ${e instanceof Error ? e.message : ""}` });
       }
       tellPanel();
+    }
+
+    // Null when there is none to be had. A pick goes on without it.
+    async function pictureOf(el: Element, wanted: () => boolean, again = true): Promise<string | null> {
+      const { left, top, width, height } = el.getBoundingClientRect();
+      overlay.unseen(true);
+      try {
+        return (await background<{ image: string | null }>({ type: "picture", rect: { left, top, width, height }, dpr: window.devicePixelRatio })).image;
+      } catch (e) {
+        // Chrome can end the background halfway, and then the page is still covered.
+        await background({ type: "uncover" }).catch(() => {});
+        if (!again || !/MAX_CAPTURE_VISIBLE_TAB/.test(String(e))) return null;
+      } finally {
+        overlay.unseen(false);
+      }
+      await new Promise((r) => setTimeout(r, PICTURE_PAUSE_MS));
+      return wanted() ? pictureOf(el, wanted, false) : null;
     }
 
     function draw(popover: PopoverState): void {

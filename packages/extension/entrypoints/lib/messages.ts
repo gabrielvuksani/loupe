@@ -60,7 +60,9 @@ export interface Replies {
 // From a page to the background.
 export type ToBackground =
   | { type: "load-checks" }
-  | { type: "picture"; rect: { left: number; top: number; width: number; height: number }; dpr: number };
+  | { type: "picture"; rect: { left: number; top: number; width: number; height: number }; dpr: number }
+  // Show again what was hidden for a picture, when that ended halfway.
+  | { type: "uncover" };
 
 export type Reply<T> = { ok: T } | { error: string };
 

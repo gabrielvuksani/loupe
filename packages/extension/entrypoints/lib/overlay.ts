@@ -13,6 +13,7 @@ const CSS = `
   :host { all: initial; position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }
   * { box-sizing: border-box; }
   .layer { position: absolute; inset: 0; }
+  .unseen { opacity: 0; }
   .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .target { position: absolute; border: 2px solid ${GOLD}; border-radius: 6px; box-shadow: 0 0 0 1px rgba(20,23,31,.6); background: rgba(232,181,74,.07); }
   .size { position: absolute; left: -2px; top: -19px; font: 600 11px/1 ui-monospace, monospace; color: #1a1407; background: ${GOLD}; padding: 2px 5px; border-radius: 4px; white-space: nowrap; }
@@ -80,7 +81,9 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
   popover.tabIndex = -1;
   popover.setAttribute("role", "dialog");
   popover.hidden = true;
-  root.append(style, marks, order, measure, target, scan, spoken, popover);
+  const all = layer();
+  all.append(marks, order, measure, target, scan, popover);
+  root.append(style, all, spoken);
 
   let numbered: ReadonlyArray<{ el: Element; manual: boolean }> = [];
   let frame = 0;
@@ -206,7 +209,8 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
       anchor = null;
     },
     isPopoverOpen: (): boolean => !popover.hidden,
-    focusPopover: (): void => popover.focus({ preventScroll: true }),
+    // Out of sight for a picture. It keeps its place, its open lists and keyboard focus.
+    unseen: (on: boolean): void => void all.classList.toggle("unseen", on),
 
     // For copying where the page has no clipboard access. Kept in here so the page cannot read it.
     copyWithSelection(text: string): boolean {
