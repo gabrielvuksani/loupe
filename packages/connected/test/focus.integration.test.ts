@@ -1,46 +1,50 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { createServer, type Server } from "node:http";
-import { renderAndAnalyze } from "../src/playwright-adapter";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { chromium, type Browser } from "playwright";
+import { probeFocus } from "../src/focus-probe";
+import { inPageScript } from "../src/in-page-script";
+import { page as html } from "./helpers/serve";
 
-// .bad kills its focus outline with nothing in its place; .good draws a real
-// :focus-visible ring. A keyboard user can see .good but not .bad, and the probe
-// must tell them apart, since :focus-visible only matches under keyboard focus.
-const HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>focus</title>
-<style>
-  button { font-size: 16px; padding: 12px 20px; margin: 10px; border: 0; }
-  .bad:focus { outline: none; }
-  .good:focus-visible { outline: 3px solid #2563eb; }
-</style></head><body>
-  <button class="good">Save</button>
-  <button class="bad">Delete</button>
-</body></html>`;
-
-let server: Server;
-let base = "";
-
+let browser: Browser;
 beforeAll(async () => {
-  server = createServer((_req, res) => {
-    res.setHeader("content-type", "text/html");
-    res.end(HTML);
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  const addr = server.address();
-  base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}/`;
+  browser = await chromium.launch();
 });
+afterAll(() => browser?.close());
 
-afterAll(async () => {
-  await new Promise<void>((r) => server.close(() => r()));
-});
+// Controls with the same class, so each one has to be judged on its own.
+const CSS = `
+  button, a, input { display: block; font-size: 16px; padding: 12px 20px; margin: 60px 10px; border: 0; background: #eee; color: #111; }
+  :focus { outline: none; }
+  #outline:focus-visible { outline: 3px solid #2563eb; }
+  #background:focus-visible { background: #fde047; }
+  #underline:focus-visible { border-bottom: 2px solid #2563eb; }
+  #wrapper:focus-within { box-shadow: 0 0 0 3px #2563eb; }
+  #slow { transition: box-shadow .4s; } #slow:focus-visible { box-shadow: 0 0 0 3px #2563eb; }
+  #color { transition: none; }`;
 
-describe("connected · focus-visible probe (real keyboard navigation)", () => {
-  it(
-    "flags the control with no focus ring but not the one with a :focus-visible ring",
-    async () => {
-      const report = await renderAndAnalyze(base);
-      const focus = report.findings.filter((f) => f.ruleId === "focus-visible");
-      expect(focus.some((f) => f.selector.includes("bad"))).toBe(true);
-      expect(focus.some((f) => f.selector.includes("good"))).toBe(false);
-    },
-    180000,
+it("flags only the controls that look the same when focused", async () => {
+  const page = await browser.newPage({ viewport: { width: 800, height: 900 } });
+  await page.setContent(
+    html(
+      `<button class="b" id="outline">Outline</button><button class="b" id="background">Background</button><button class="b" id="underline">Underline</button>
+       <div id="wrapper"><button class="b" id="wrapped">Ring on the wrapper</button></div><button class="b" id="slow">Slow ring</button>
+       <button class="b" id="bad">Nothing</button><a href="/x" id="badlink">Nothing either</a><input aria-label="Name" id="text"><button class="b" id="last">Nothing at the end</button>`,
+      CSS,
+    ),
   );
+  await page.evaluate(inPageScript());
+  const { probes, limited } = await probeFocus(page);
+  expect(probes.filter((p) => !p.changed).map((p) => p.selector)).toEqual(["#bad", "#badlink", "#last"]);
+  expect(probes).toHaveLength(9);
+  expect(limited).toBe(false);
+  await page.close();
+});
+
+it("stops after a set number of controls and says so", async () => {
+  const page = await browser.newPage();
+  await page.setContent(html(Array.from({ length: 30 }, (_, i) => `<button id="b${i}">${i}</button>`).join("")));
+  await page.evaluate(inPageScript());
+  const { probes, limited } = await probeFocus(page);
+  expect(probes).toHaveLength(20);
+  expect(limited).toBe(true);
+  await page.close();
 });

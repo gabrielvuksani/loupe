@@ -1,139 +1,71 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { createServer, type Server } from "node:http";
-import { chromium, type BrowserContext } from "playwright";
-import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
-import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import type { Server } from "node:http";
+import type { BrowserContext } from "playwright";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { startBridge } from "../src/ws-bridge";
 import { startHttpMcp } from "../src/http-mcp";
 import { createSelectionStore } from "../src/selection-store";
+import { startBridge } from "../src/ws-bridge";
+import { portOf } from "./helpers/daemon";
+import { connectPanel, openBrowser, openPanel, Popover } from "./helpers/extension";
+import { page as html, serve, type Site } from "./helpers/serve";
 
-// The full headline pull flow with real components: a real browser running the
-// built MV3 extension publishes the Lens selection over the WS bridge, and a
-// real MCP-over-HTTP client (the exact transport an agent uses) pulls it. The
-// only piece not present is the LLM deciding to call the tool, which is not a
-// transport concern. Gated behind LOUPE_LIVE_PULL: it needs the built
-// extension, headed Chromium, and the fixed WS port 8791.
-const live = Boolean(process.env["LOUPE_LIVE_PULL"]);
+// The whole way from a click to an agent: the built extension in a real browser, the bridge, the
+// shared selection, and an agent's own client over HTTP. Only the agent's decision to ask is missing.
+let site: Site;
+let bridge: ReturnType<typeof startBridge>;
+let mcp: Server;
+let context: BrowserContext;
 
-declare const chrome: {
-  tabs: {
-    query: (q: object) => Promise<Array<{ id?: number }>>;
-    sendMessage: (id: number, m: unknown) => void;
-  };
-};
-
-const EXT = resolve(dirname(fileURLToPath(import.meta.url)), "../../extension/.output/chrome-mv3");
-
-const HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>fixture</title>
-<style>
-  body { font-family: Inter, sans-serif; }
-  h1 { font-size: 40px; }
-  .ghost { color: #aeb6c2; background: #fff; font-size: 15px; padding: 4px 8px; border: 0; }
-</style></head><body>
-  <h1>Know your runway</h1>
-  <button class="ghost">Watch the tour</button>
-</body></html>`;
-
-async function waitFor(cond: () => boolean, ms: number): Promise<boolean> {
-  const start = Date.now();
-  while (Date.now() - start < ms) {
-    if (cond()) return true;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  return cond();
-}
-
-describe.runIf(live)("pull flow · real browser publishes, an HTTP MCP client pulls", () => {
-  let fixture: Server;
-  let base = "";
-  let ctx: BrowserContext;
-  let wss: ReturnType<typeof startBridge>;
-  let httpServer: Server;
-  let httpPort = 0;
+beforeAll(async () => {
   const store = createSelectionStore();
-
-  beforeAll(async () => {
-    fixture = createServer((_q, res) => {
-      res.setHeader("content-type", "text/html");
-      res.end(HTML);
-    });
-    await new Promise<void>((r) => fixture.listen(0, "127.0.0.1", () => r()));
-    base = `http://127.0.0.1:${(fixture.address() as AddressInfo).port}/`;
-
-    // The extension hardcodes ws://127.0.0.1:8791, so the bridge must use it.
-    wss = startBridge(8791, store);
-    await new Promise<void>((r) => wss.once("listening", () => r()));
-    httpServer = startHttpMcp(0, store);
-    httpPort = await new Promise<number>((r) =>
-      httpServer.once("listening", () => r((httpServer.address() as AddressInfo).port)),
-    );
-
-    ctx = await chromium.launchPersistentContext("", {
-      headless: false,
-      args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`],
-    });
-  }, 60000);
-
-  afterAll(async () => {
-    await ctx?.close();
-    await new Promise<void>((r) => httpServer?.close(() => r()));
-    await new Promise<void>((r) => wss?.close(() => r()));
-    await new Promise<void>((r) => fixture?.close(() => r()));
+  site = await serve({
+    "/": html(
+      `<button class="ghost">First</button><button class="ghost" id="second">Watch the tour</button>`,
+      `body{margin:0} h1{margin:0;height:40px} .ghost{position:absolute;left:20px;top:100px;width:150px;height:50px;border:0;background:#fff;color:#aeb6c2} #second{left:200px;top:300px}`,
+    ).replace(' id="second"', ' id="second" data-source="src/Hero.tsx:42"'),
   });
+  bridge = startBridge(0, store);
+  mcp = startHttpMcp(0, store);
+  context = await openBrowser(await portOf(bridge));
+});
+afterAll(async () => {
+  await context?.close();
+  mcp?.closeAllConnections();
+  await new Promise<void>((r) => void mcp?.close(() => r()));
+  await new Promise<void>((r) => void bridge?.close(() => r()));
+  await site?.close();
+});
 
-  it("a Connected-mode Lens selection reaches loupe_get_selection over HTTP", async () => {
-    const content = await ctx.newPage();
-    await content.goto(base, { waitUntil: "load" });
-    let sw = ctx.serviceWorkers()[0];
-    if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15000 });
-    const extId = new URL(sw.url()).host;
+it("an element picked in the browser reaches an agent that asks, with the request and a picture", async () => {
+  const page = await context.newPage();
+  await page.goto(site.url);
+  const panel = await openPanel(context);
+  await page.bringToFront();
+  await connectPanel(panel, "/tmp");
+  await panel.getByRole("button", { name: "Inspect element" }).click();
+  await panel.getByRole("button", { name: "Stop inspecting" }).waitFor();
+  // One click. Nothing is repeated to hide a lost first message.
+  await page.click("#second");
+  await (await Popover.of(page)).waitFor(/Watch the tour.*Copy/);
+  await panel.getByLabel("What do you want changed?").fill("make it the primary button");
+  await panel.getByLabel("What do you want changed?").blur();
 
-    // Open the side panel and switch it to Connected mode. This opens the WS to
-    // 127.0.0.1:8791 from a chrome-extension:// origin, exercising the bridge's
-    // origin allow-list with a real extension.
-    const panel = await ctx.newPage();
-    await panel.goto(`chrome-extension://${extId}/sidepanel.html`, { waitUntil: "load" });
-    await panel.click('#mode .pill[data-mode="connected"]');
-    await panel.fill("#root", "/tmp/loupe-pull");
-    await panel.fill("#request", "make it the primary button");
-    // The panel's WS reaching the bridge proves the chrome-extension:// origin is
-    // accepted; wait on that rather than a blind timeout.
-    const connected = await waitFor(() => wss.clients.size >= 1, 10000);
-    expect(connected, "side panel WS did not connect to the bridge").toBe(true);
+  const client = new Client({ name: "agent", version: "0" }, { capabilities: {} });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${await portOf(mcp)}/mcp`)));
+  const ask = async () => (await client.callTool({ name: "loupe_get_selection", arguments: {} })).content as Array<{ type: string; text?: string; mimeType?: string; data?: string }>;
+  await expect.poll(async () => (await ask())[0]!.text, { timeout: 5000 }).toContain("User request: make it the primary button");
 
-    // Make the content page the active tab so set-inspect targets it, not the panel.
-    await content.bringToFront();
-    await sw.evaluate(async () => {
-      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-      const id = tabs[0]?.id;
-      if (id != null) chrome.tabs.sendMessage(id, { type: "set-inspect", value: true });
-    });
-    await content.waitForTimeout(200);
-
-    // The agent's transport: a real MCP client over HTTP.
-    const client = new Client({ name: "agent", version: "0" }, { capabilities: {} });
-    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${httpPort}/mcp`)));
-
-    // Re-select until the publish lands, covering the WS-open race.
-    let text = "";
-    for (let i = 0; i < 15 && !/ghost/.test(text); i++) {
-      await content.click(".ghost").catch(() => {});
-      await content.waitForTimeout(1000);
-      const res = await client.callTool({ name: "loupe_get_selection", arguments: {} });
-      text = (res.content as Array<{ text?: string }>).map((c) => c.text ?? "").join(" ");
-    }
-
-    expect(text).toMatch(/ghost/);
-    expect(text.toLowerCase()).toContain("contrast");
-    // The enriched context a weak model needs: an exact selector to target and
-    // where the element sits, both captured by the real content script.
-    expect(text).toContain("target:");
-    expect(text).toMatch(/at viewport \(/);
-    // The user's request, typed in the Lens, reaches the pulling agent.
-    expect(text).toMatch(/User request: make it the primary button/);
-    await client.close();
-  }, 120000);
+  const [text, picture] = await ask();
+  // This element, not the other .ghost.
+  expect(text!.text).toContain("## button `#second`");
+  expect(text!.text).toContain('Text: "Watch the tour"');
+  expect(text!.text).toContain("Size: 150 x 50px at (200, 300)");
+  expect(text!.text).toContain('Role: button, name "Watch the tour"');
+  expect(text!.text).toContain("Source: src/Hero.tsx:42");
+  expect(text!.text).toMatch(/Low text contrast: Text contrast is 2\.\d+:1/);
+  expect(text!.text).toMatch(/color: rgb\(174, 182, 194\) -> rgb\(/);
+  expect(picture).toMatchObject({ type: "image", mimeType: "image/png" });
+  expect(picture!.data!.length).toBeGreaterThan(200);
+  await client.close();
 });
