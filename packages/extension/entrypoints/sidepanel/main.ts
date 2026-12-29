@@ -164,13 +164,15 @@ function keepRequest(last: Result, next: Result): Result {
   return next;
 }
 
-function scan(before?: number | null): Promise<void> {
+// After a preview, `from` is the result it was tried on.
+function scan(from?: Extract<Result, { kind: "page" }>): Promise<void> {
   return check(
     "Checking the page",
     "The page could not be checked",
     async (id) => {
       const { audit, url, check } = await ask(id, { type: "scan" });
-      return { kind: "page", audit, url, check, request: "", ...(typeof before === "number" ? { before } : {}) };
+      const before = from?.audit.score;
+      return { kind: "page", audit, url, check, request: from?.request ?? "", ...(typeof before === "number" ? { before } : {}) };
     },
     (r) => (r.kind === "page" ? `Checked ${count(r.audit.checked, "element")}. ${count(r.audit.findings.filter((f) => f.category !== "note").length, "problem")}.` : ""),
   );
@@ -211,7 +213,9 @@ function onPageState(id: number, state: PageState): void {
   if (news) {
     tab.pick = pick.check;
     tab.turn++;
-    const result = keepRequest(tab.result, { kind: "element", request: "", url: state.url, ...pick }) as Extract<Result, { kind: "element" }>;
+    // Picked again, by hand or after a preview. The panel may have shown the whole page in between.
+    const wanted = shared?.tab === id && shared.packet.selector === pick.packet.selector ? shared.request : "";
+    const result = keepRequest(tab.result, { kind: "element", request: wanted, url: state.url, ...pick }) as Extract<Result, { kind: "element" }>;
     tab.result = result;
     shared = { tab: id, check: pick.check, packet: pick.packet, request: result.request };
     publish();
@@ -370,7 +374,7 @@ async function preview(result: Extract<Result, { check: CheckId }>, { selector, 
   await quick({ type: "preview", check: result.check, selector, ruleId, changes: fix!.changes }, (r) => PREVIEW_SAYS[(outcome = r.outcome)]);
   // The same check of the whole page, so nothing else that is wrong drops off the list.
   if (result.kind !== "page" || !outcome || outcome === "not found" || id !== tabId) return;
-  await scan(result.audit.score);
+  await scan(result);
   say(PREVIEW_SAYS[outcome]);
 }
 

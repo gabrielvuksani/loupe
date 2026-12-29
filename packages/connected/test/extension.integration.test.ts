@@ -433,6 +433,21 @@ describe("a pick, its request and its page stay together", () => {
     expect(await copied(page)).toMatch(/do not edit anything until they do/);
   });
 
+  it("a preview from the page's list keeps the page's request and the pick's request", async () => {
+    const { page, panel } = await open();
+    await connectPanel(panel, project);
+    await pick(page, panel, ".ghost", "button.ghost");
+    await wish(panel).fill("Make the button blue");
+    await expect.poll(() => store.getRequest()).toBe("Make the button blue");
+    await scan(panel);
+    await wish(panel).fill("Tidy the page");
+    await panel.locator('#findings [data-do=preview][data-selector*="button"]').first().click();
+    await panel.locator("#status", { hasText: "Fixed on the page" }).waitFor();
+    await panel.locator("#summary h3", { hasText: "This page" }).waitFor();
+    expect(await wish(panel).inputValue()).toBe("Tidy the page");
+    await expect.poll(() => [store.get()?.score, store.getRequest()]).toEqual([100, "Make the button blue"]);
+  });
+
   it("another panel that connects changes nothing, and closing the one that shared takes it back", async () => {
     const { page, panel } = await open();
     await connectPanel(panel, project);
