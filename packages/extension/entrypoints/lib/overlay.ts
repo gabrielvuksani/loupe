@@ -1,4 +1,4 @@
-import { OVERLAY_TAG } from "@loupe/engine";
+import { closestAround, openModal, OVERLAY_TAG } from "@loupe/engine";
 import { betweenGaps } from "./measure";
 import { placePopover } from "./position";
 import { renderInto } from "./html";
@@ -8,11 +8,13 @@ const MINT = "#5fd0a8";
 const RED = "#ff6b6b";
 
 // Everything loupe draws on a page, in one element with a closed shadow root. The page cannot
-// look inside it or press its buttons from a script.
+// look inside it or press its buttons from a script. It can sit inside a dialog of the page, whose
+// rules for everything in there would win from these without the !important. It has no size, because
+// axe does not judge the contrast of text with something over it. What is drawn hangs out of it.
 const CSS = `
-  :host { all: initial; position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }
+  :host { all: initial !important; position: fixed !important; left: 0 !important; top: 0 !important; width: 0 !important; height: 0 !important; z-index: 2147483647 !important; pointer-events: none !important; }
   * { box-sizing: border-box; }
-  .layer { position: absolute; inset: 0; }
+  .layer { position: fixed; inset: 0; }
   .unseen { opacity: 0; }
   .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .target { position: absolute; border: 2px solid ${GOLD}; border-radius: 6px; box-shadow: 0 0 0 1px rgba(20,23,31,.6); background: rgba(232,181,74,.07); }
@@ -61,10 +63,13 @@ const CSS = `
   .sev { font-size: 10.5px; font-weight: 700; border: 1px solid; border-radius: 5px; padding: 0 5px; }
   .high { color: #ff8f8f; } .medium { color: #ffb454; } .low, .note { color: #aab2c0; }`;
 
+const LAYER = "dialog:modal, :popover-open";
 const px = (n: number): string => `${n}px`;
 
 export function createOverlay(onAction: (action: string, button: HTMLElement) => void) {
   const host = document.createElement(OVERLAY_TAG);
+  // Puts it in the browser's top layer, next to open dialogs and menus. Opening it closes nothing.
+  host.popover = "manual";
   const root = host.attachShadow({ mode: "closed" });
   const style = document.createElement("style");
   style.textContent = CSS;
@@ -110,12 +115,39 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
     if (e.isTrusted && button) onAction(button.dataset["do"]!, button);
   });
   // The page's own shortcuts should not react to what happens in here.
-  for (const type of ["click", "keydown", "keyup", "keypress", "pointerdown", "mousedown"]) popover.addEventListener(type, (e) => e.stopPropagation());
+  // Some also pull focus back into a dialog of theirs as soon as something else has it.
+  for (const type of ["click", "keydown", "keyup", "keypress", "pointerdown", "mousedown", "focusin", "focusout"]) popover.addEventListener(type, (e) => e.stopPropagation());
   new ResizeObserver(place).observe(popover);
 
-  function show(): void {
-    if (!host.isConnected) document.documentElement.append(host);
+  // An open dialog covers everything outside it and switches it off. An open menu closes when
+  // something outside it is pressed. So loupe draws inside the one around what this is about, or
+  // inside the dialog on top. Whatever opened last is on top, which is why it can have to open again.
+  let covered = true;
+  function show(about: Element | null): void {
+    const stays = !covered && host.checkVisibility() ? (host.parentNode as Element) : null;
+    const home = (about && closestAround(about, LAYER)) ?? stays ?? openModal() ?? document.documentElement;
+    if (!covered && home === stays) return;
+    const focused = root.activeElement as HTMLElement | null;
+    if (home !== host.parentNode) home.append(host);
+    else if (host.matches(":popover-open")) host.hidePopover();
+    host.showPopover();
+    focused?.focus({ preventScroll: true });
+    covered = false;
   }
+  document.addEventListener(
+    "toggle",
+    (e) => {
+      if (e.target === host || !(e.target as Element).matches(LAYER)) return;
+      covered = true;
+      if (host.isConnected) show(anchor);
+    },
+    true,
+  );
+  // The dialog or menu it was in has closed, or was taken off the page together with it.
+  new ResizeObserver(() => {
+    if (host.parentNode !== document.documentElement && !host.checkVisibility()) show(anchor);
+  }).observe(all);
+
   function box(className: string, r: { left: number; top: number; width: number; height: number }): HTMLElement {
     const el = document.createElement("div");
     el.className = className;
@@ -124,20 +156,20 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
   }
   function place(): void {
     // When its element has gone, it stays where it was.
-    if (popover.hidden || !anchor?.isConnected) return;
+    if (popover.hidden || !anchor?.checkVisibility()) return;
     const { width, height } = popover.getBoundingClientRect();
     const { top, left } = placePopover(anchor.getBoundingClientRect(), { width, height }, { width: window.innerWidth, height: window.innerHeight });
     Object.assign(popover.style, { top: px(top), left: px(left) });
   }
 
   return {
-    // True for events that come from loupe's own drawing.
-    owns: (t: EventTarget | null): boolean => t === host,
+    // True for events that come from loupe's own drawing, also when that is inside a web component.
+    owns: (e: Event): boolean => e.composedPath().includes(host),
 
     highlight(el: Element | null, name = ""): void {
-      show();
       target.replaceChildren();
       if (!el) return;
+      show(el);
       const r = el.getBoundingClientRect();
       const frame = box("target", r);
       const size = document.createElement("div");
@@ -170,14 +202,14 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
 
     // Outline elements for a few seconds.
     mark(els: readonly Element[], ms: number): void {
-      show();
+      if (els[0]) show(els[0]);
       clearTimeout(marksTimer);
       marks.replaceChildren(...els.slice(0, 80).map((el) => box("mark", el.getBoundingClientRect())));
       marksTimer = window.setTimeout(() => marks.replaceChildren(), ms);
     },
 
     numbers(stops: ReadonlyArray<{ el: Element; manual: boolean }>): void {
-      show();
+      if (stops[0]) show(stops[0].el);
       numbered = stops;
       order.replaceChildren(
         ...stops.map(({ manual }, i) => Object.assign(document.createElement("div"), { className: manual ? "order manual" : "order", textContent: String(i + 1) })),
@@ -190,12 +222,12 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
     },
 
     scanning(on: boolean): void {
-      show();
+      show(null);
       scan.replaceChildren(...(on ? [Object.assign(document.createElement("div"), { className: "scan" })] : []));
     },
 
     openPopover(el: Element, name: string, html: string): void {
-      show();
+      show(el);
       const opening = popover.hidden || anchor !== el;
       anchor = el;
       popover.hidden = false;

@@ -96,6 +96,12 @@ export function isInside(el: Element, outer: Element): boolean {
   return false;
 }
 
+// Like closest(), but also out of a shadow root.
+export function closestAround(el: Element, selector: string): Element | null {
+  for (let n: Element | null = el; n; n = parentOf(n)) if (n.matches(selector)) return n;
+  return null;
+}
+
 // The element with keyboard focus, also inside open shadow roots.
 export function activeElement(): Element | null {
   let el = document.activeElement;

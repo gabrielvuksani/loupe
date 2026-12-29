@@ -1,7 +1,7 @@
 import { parseColor } from "../contrast";
 import type { ElementSnapshot, PageSnapshot, SourceLocation } from "../types";
 import { hundredths } from "../system";
-import { childrenOf, describe, elementsIn, idOf, ownText } from "./selector";
+import { childrenOf, describe, elementsIn, idOf, OVERLAY_TAG, ownText } from "./selector";
 
 const IDENTIFYING_ATTRS = ["id", "data-testid", "data-test", "data-cy", "name", "type", "href", "aria-label", "placeholder", "role", "title", "for"];
 const LANDMARKS = new Set(["header", "nav", "main", "footer", "aside", "section", "article", "form", "ul", "ol", "table"]);
@@ -54,7 +54,7 @@ function withoutTypedValues(el: Element): Element {
     field.removeAttribute("value");
     field.textContent = "";
   }
-  for (const code of copy.querySelectorAll("script, style")) code.remove();
+  for (const other of copy.querySelectorAll(`script, style, ${OVERLAY_TAG}`)) other.remove();
   return copy;
 }
 

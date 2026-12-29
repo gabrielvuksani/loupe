@@ -112,7 +112,7 @@ export default defineContentScript({
     // The element under an event, also inside open shadow roots. Null for loupe's own.
     function under(e: Event): Element | null {
       const el = e.composedPath()[0];
-      return overlay.owns(e.target) || !(el instanceof Element) ? null : el;
+      return overlay.owns(e) || !(el instanceof Element) ? null : el;
     }
 
     function onMove(e: MouseEvent): void {
@@ -148,7 +148,7 @@ export default defineContentScript({
         return tellPanel();
       }
       // Buttons in the popover handle their own keys.
-      if (overlay.owns(e.target) || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (overlay.owns(e) || e.altKey || e.ctrlKey || e.metaKey) return;
       const from = hovered ?? (document.activeElement !== document.body ? document.activeElement : null);
       const to = from ? step(from, e.key) : e.key.startsWith("Arrow") ? visible(document.body.children)[0] : undefined;
       if (to) {

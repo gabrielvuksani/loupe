@@ -50,6 +50,21 @@ const PAGES = {
     `<div id="bar" style="position:fixed;top:0;left:0;right:0;height:40px;background:#00c"></div><p style="color:#bbb;background:#fff">Pale</p><div style="height:3000px;width:1200px"></div>`,
     `body{background:rgb(204,0,0)}`,
   ),
+  // Dialogs the way sites make them: moved with a transform, with rules for everything inside, and
+  // with a script that keeps focus in.
+  "/dialog": html(
+    `<button id="behind">Behind</button>
+     <dialog id="dlg"><h2>Pay now?</h2><button id="ok" style="color:#bbb;background:#fff">Pay</button><button id="no">Cancel</button><p id="wide">Some text</p></dialog>
+     <dialog id="late"><button id="sure">Sure</button></dialog>
+     <script>
+       const trap = (d) => { document.addEventListener("focusin", (e) => { if (d.open && !d.contains(e.target)) d.querySelector("button").focus(); }); d.addEventListener("click", (e) => { if (e.target === d) d.close(); }); };
+       trap(dlg);
+     </script>`,
+    `dialog{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);margin:0;width:400px;height:220px;overflow:hidden;padding:20px}
+     dialog > *{position:static;display:block;z-index:1;padding:4px;overflow:hidden;width:120px;margin:8px 0;inset:auto} dialog[open]{animation:in .2s} @keyframes in{from{opacity:0}}`,
+  ),
+  "/component": html(`<x-pay></x-pay>`),
+  "/menu": html(`<button id="menu" popovertarget="pop" style="margin-left:300px">Menu</button><button id="after">After</button><div popover id="pop" style="margin:0;top:200px;left:300px"><button id="m1" style="color:#bbb;background:#fff">One</button><button id="m2">Two</button></div>`),
   "/ad": html(`<a href="#">First</a><iframe title="ad" srcdoc="<button>x</button><button>y</button>" width="200" height="60"></iframe><a href="#">Last</a>`),
   "/ghost": html(`<div style="overflow:auto"><div style="width:3000px">x</div></div><div style="width:1600px;height:20px;visibility:hidden"></div>`),
   // Tries everything a page can do to press loupe's buttons by itself.
@@ -682,6 +697,134 @@ describe("the popover", () => {
     await (await scriptOf(page))(`void (globalThis.__loupe = { ...__loupe, apply() { throw new Error("Something went wrong here."); } })`);
     await popover.press("preview");
     await popover.waitFor(/Something went wrong here\./);
+  });
+});
+
+describe("while a dialog is open", () => {
+  // What a person sees at a point: loupe's own drawing, or something of the page.
+  const onTop = (page: Page, x: number, y: number): Promise<string> =>
+    page.evaluate(([px, py]) => {
+      let el = document.elementFromPoint(px!, py!);
+      while (el?.shadowRoot?.elementFromPoint(px!, py!)) el = el.shadowRoot.elementFromPoint(px!, py!);
+      return el?.localName ?? "";
+    }, [x, y]);
+  const openDialog = async (page: Page, id = "dlg"): Promise<void> => {
+    await page.evaluate((d) => (document.getElementById(d) as HTMLDialogElement).showModal(), id);
+    await page.waitForTimeout(300);
+  };
+
+  it("the popover is on top of it, and works with the mouse and the keyboard", async () => {
+    const { page, panel, popover } = await open("/dialog");
+    await openDialog(page);
+    await inspect(panel);
+    await page.click("#ok");
+    await popover.waitFor(/Copy for your agent/);
+    const r = await popover.rect();
+    expect(await onTop(page, (r.left + r.right) / 2, r.top + 12)).toBe("loupe-overlay");
+    expect(r.right - r.left).toBeGreaterThan(250);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    expect(await popover.focused()).toBe("Copy for your agent");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await popover.waitFor(/88 → 100\/100.*Fixed on the page/);
+    await popover.press("copy");
+    await popover.waitFor(/Copied/);
+    // Escape is for the popover first. The dialog stays.
+    await page.keyboard.press("Escape");
+    expect([await popover.text(), await page.evaluate(() => (document.getElementById("dlg") as HTMLDialogElement).open)]).toEqual(["", true]);
+  });
+
+  it("the numbers are on it, and nothing of loupe is in its HTML", async () => {
+    const { page, panel, popover } = await open("/dialog");
+    await openDialog(page);
+    await panel.getByRole("button", { name: "Focus order" }).click();
+    await panel.locator("#status", { hasText: "Numbers show the order" }).waitFor();
+    const corners = await page.$$eval("#ok, #no", (els) => els.map((el) => [el.getBoundingClientRect().left, el.getBoundingClientRect().top]));
+    const badges = await popover.numbers();
+    expect(badges.map((b) => b.n)).toEqual(["1", "2"]);
+    badges.forEach((b, i) => expect(Math.hypot(b.x - corners[i]![0]!, b.y - corners[i]![1]!)).toBeLessThan(3));
+    // Gold pixels where the first number is, so it is drawn over the dialog and not behind it.
+    const gold = async (): Promise<number> => {
+      const { data } = PNG.sync.read(await page.screenshot({ clip: { x: badges[0]!.x - 9, y: badges[0]!.y - 9, width: 18, height: 18 } }));
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) if (Math.abs(data[i]! - 232) < 12 && Math.abs(data[i + 1]! - 181) < 12) n++;
+      return n;
+    };
+    expect(await gold()).toBeGreaterThan(60);
+    await pick(page, panel, "#wide", "p#wide");
+    await page.mouse.move(5, 5);
+    await page.mouse.click(await page.$eval("#dlg", (d) => d.getBoundingClientRect().right - 10), await page.$eval("#dlg", (d) => d.getBoundingClientRect().bottom - 10));
+    await panel.locator("#summary h3", { hasText: "dialog#dlg" }).waitFor();
+    await panel.getByRole("button", { name: "Copy for your agent" }).click();
+    await panel.locator("#status", { hasText: "Copied" }).waitFor();
+    const prompt = await copied(panel);
+    expect(prompt).toContain("Pay now?");
+    expect(prompt).not.toContain("loupe-overlay");
+  });
+
+  it("the popover moves to a dialog that opens later, and back to the page when it closes or goes away", async () => {
+    const { page, panel, popover } = await open("/dialog");
+    await inspect(panel);
+    await page.click("#behind");
+    await popover.waitFor(/Copy for your agent/);
+    const usable = async (): Promise<void> => {
+      await expect.poll(async () => { const r = await popover.rect(); return onTop(page, (r.left + r.right) / 2, r.top + 12); }).toBe("loupe-overlay");
+      await popover.press("copy");
+      await popover.waitFor(/Copied/);
+      await page.waitForTimeout(1700); // the word goes away
+    };
+    await openDialog(page);
+    await usable();
+    await openDialog(page, "late");
+    await usable();
+    await page.evaluate(() => (document.getElementById("late") as HTMLDialogElement).close());
+    await usable();
+    await page.evaluate(() => document.getElementById("dlg")!.remove());
+    await usable();
+  });
+
+  it("also in a dialog inside a web component, and its own drawing is never picked or in the picture", async () => {
+    const { page, panel, popover } = await open("/component");
+    await connectPanel(panel, project);
+    await page.evaluate(() => {
+      const root = document.querySelector("x-pay")!.attachShadow({ mode: "open" });
+      root.innerHTML = `<style>dialog > *{position:static;display:block}</style><dialog style="width:400px;height:200px"><button id="in" style="color:#bbb;background:#fff;padding:20px">Pay</button><p id="t">Total</p></dialog>`;
+      root.querySelector("dialog")!.showModal();
+    });
+    await page.bringToFront();
+    await inspect(panel);
+    const at = (selector: string): Promise<[number, number]> =>
+      page.evaluate((s) => { const r = document.querySelector("x-pay")!.shadowRoot!.querySelector(s)!.getBoundingClientRect(); return [r.left + 5, r.top + 5] as [number, number]; }, selector);
+    await page.mouse.click(...(await at("#in")));
+    await popover.waitFor(/button#in.*88\/100.*Copy for your agent/);
+    await popover.press("preview");
+    await popover.waitFor(/88 → 100\/100/);
+    await expect.poll(() => store.get()?.score).toBe(100);
+    // The popover and the outline were on top of it when the picture was taken again.
+    const { data } = PNG.sync.read(Buffer.from(store.get()!.screenshot!.split(",")[1]!, "base64"));
+    let gold = 0;
+    for (let i = 0; i < data.length; i += 4) if (Math.abs(data[i]! - 232) < 12 && Math.abs(data[i + 1]! - 181) < 12 && Math.abs(data[i + 2]! - 74) < 12) gold++;
+    expect(gold).toBe(0);
+    await page.keyboard.press("Escape");
+    await page.mouse.click(...(await at("#t")));
+    await panel.locator("#summary h3", { hasText: "p#t" }).waitFor();
+  });
+
+  it("an open menu stays open while the popover about something in it is used", async () => {
+    const { page, panel, popover } = await open("/menu");
+    await page.click("#menu");
+    await panel.getByRole("button", { name: "Focus order" }).click();
+    await panel.locator("#status", { hasText: "Numbers show the order" }).waitFor();
+    const badges = await popover.numbers();
+    const corners = await page.$$eval("#menu, #m1, #m2, #after", (els) => els.map((el) => Math.round(el.getBoundingClientRect().left)));
+    expect(badges.map((b) => b.x)).toEqual([corners[0], corners[2], corners[3], corners[1]].map((x) => expect.closeTo(x!, -1)));
+    await inspect(panel);
+    await page.click("#m1");
+    await popover.waitFor(/Copy for your agent/);
+    await popover.press("preview");
+    await popover.waitFor(/88 → 100\/100/);
+    expect(await page.$eval("#pop", (el) => el.matches(":popover-open"))).toBe(true);
   });
 });
 
