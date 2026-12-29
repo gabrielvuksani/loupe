@@ -1092,6 +1092,24 @@ describe("Preview and Locate act on what was checked", () => {
     expect(await popover.waitFor(/loupe could not check the result/)).not.toMatch(/Fixed on the page|→/);
   });
 
+  it.each([
+    ["the text moved into another element and still fails", `p.innerHTML = '<span style="color:#bbb">' + p.textContent + "</span>"`],
+    ["nobody can see the element any more", `p.style.opacity = "0"`],
+  ])("does not call it fixed when %s", async (_name, script) => {
+    const { page, panel, popover } = await open("/crowded");
+    const change = (): Promise<void> => page.evaluate(`{ const p = document.querySelector("p"); new MutationObserver((_, watch) => { watch.disconnect(); ${script} }).observe(p, { attributes: true }); }`);
+    await scan(panel);
+    await change();
+    await panel.locator('#findings [data-rule="contrast"][data-do=preview]').click();
+    await panel.locator("#status", { hasText: "Changed on the page, but loupe could not check the result" }).waitFor();
+    await page.reload();
+    await pick(page, panel, "p", "p");
+    await popover.waitFor(/Copy for your agent/);
+    await change();
+    await popover.press("preview");
+    expect(await popover.waitFor(/loupe could not check the result/)).not.toMatch(/Fixed on the page|→/);
+  });
+
   it("does not call it fixed when something else keeps it failing", async () => {
     const { page, panel, popover } = await open("/crowded");
     // The page puts its own color back as soon as it is changed.

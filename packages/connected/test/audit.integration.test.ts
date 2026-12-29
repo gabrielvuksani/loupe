@@ -383,6 +383,31 @@ describe("the exact element", () => {
     expect(results).toEqual(["not found", "matches several", "not found", "no effect", "no effect", "applied"]);
   });
 
+  it("leaves every other style of the element as it was, also single ones for its transitions", async () => {
+    const styles = [
+      "color:#bbb;transition-duration:0.5s",
+      "color:#bbb;transition-property:color,opacity !important;transition-delay:1s",
+      "color:#bbb;transition:color 2s ease-in 1s !important",
+      "--t: color 3s;color:#bbb;transition:var(--t)",
+      "color:#bbb",
+    ];
+    await load(styles.map((style) => `<p style="${style}">Pale</p>`).join(""));
+    const [before, after, seen, running] = await page.evaluate(async () => {
+      const els = [...document.querySelectorAll("p")];
+      const all = () => els.map((el) => Object.fromEntries(Array.from(el.style, (name) => [name, `${el.style.getPropertyValue(name)} ${el.style.getPropertyPriority(name)}`])));
+      const transitions = () => els.map((el) => { const s = getComputedStyle(el); return [s.transitionProperty, s.transitionDuration, s.transitionDelay, s.transitionTimingFunction].join(" / "); });
+      const before = { styles: all(), transitions: transitions() };
+      const { findings } = await __loupe.audit();
+      const results = __loupe.apply(findings.filter((f) => f.fix).map((f) => ({ selector: f.selector, property: "color", to: "rgb(1, 2, 3)" })));
+      if (results.length !== 5 || results.some((r) => r.result !== "applied")) throw new Error(JSON.stringify(results));
+      return [before, { styles: all(), transitions: transitions() }, els.map((el) => getComputedStyle(el).color), document.getAnimations().length] as const;
+    });
+    expect(seen).toEqual(Array(5).fill("rgb(1, 2, 3)"));
+    expect(running).toBe(0);
+    expect(after.transitions).toEqual(before.transitions);
+    expect(after.styles).toEqual(before.styles.map((style) => ({ ...style, color: "rgb(1, 2, 3) important" })));
+  });
+
   it("sees the new value at once, even when the page animates the change", async () => {
     const a = await audit(`<p style="color:#bbb;transition:color 5s">Slow</p>`);
     expect(failures(await fixAll(a))).toEqual([]);
@@ -463,7 +488,7 @@ describe("the elements a check found", () => {
   it("stay the ones that are changed, whatever is added before them", async () => {
     await load(`<section><p>Basic</p></section><section><p style="color:#bbb">Pro</p></section>`);
     const [selector, results, colors] = await page.evaluate(async () => {
-      const seen = { elements: new Map(), undecided: [] };
+      const seen = { elements: new Map(), passed: [] };
       const { findings } = await __loupe.audit(undefined, seen);
       const change = { selector: findings[0]!.selector, property: "color", to: "rgb(1, 2, 3)" };
       document.querySelector("h1")!.insertAdjacentHTML("afterend", "<section><p>Free</p></section>");
@@ -565,10 +590,17 @@ describe("what makes a page scroll sideways", () => {
     ["a page that reads from the right", `<div style="overflow:auto">${far("table")}</div>${wide("banner")}`, "html{direction:rtl}", ["banner"]],
     ["a body that reads from the right", wide("banner"), "body{direction:rtl}", ["banner"]],
     ["something that cannot be seen", wide("ghost", "visibility:hidden"), "", []],
+    ...["contain:paint", "contain:content", "contain:strict;height:30px", "content-visibility:auto"].map((style): [string, string, string, string[]] => [`a box with ${style}`, `<div style="${style};width:300px">${far("inside")}</div>${wide("banner")}`, "", ["banner"]]),
+    ["a part placed by hand in a component that cuts it off", `<x-frame><div id="slide" style="position:absolute;left:1500px;width:200px;height:20px">x</div></x-frame>${wide("banner")}`, "", ["banner"]],
+    ["a fixed part of a box that is moved", `<div style="transform:translateZ(0)"><div id="bar" style="position:fixed;left:900px;width:400px;height:20px">x</div></div>`, "", ["bar"]],
+    ["a fixed part of a box with a filter", `<div style="filter:drop-shadow(0 0 2px #000)"><div id="bar" style="position:fixed;left:900px;width:400px;height:20px">x</div></div>`, "", ["bar"]],
+    ["a fixed part that is cut off by the box it is in", `<div style="contain:paint;height:40px"><div id="bar" style="position:fixed;left:900px;width:3000px;height:20px">x</div></div>${wide("banner")}`, "", ["banner"]],
+    ["a word that would cut off, if it were a box", `<span id="line" style="overflow:hidden;contain:paint"><i id="chip" style="display:inline-block;width:1100px;height:20px">x</i></span>`, "", ["line", "chip"]],
   ])("names only the cause, next to %s", async (_name, body, css, expected) => {
     await load(body, css);
     await page.evaluate(() => {
       for (const host of document.querySelectorAll("x-clip")) host.attachShadow({ mode: "open" }).innerHTML = `<div style="overflow:hidden"><slot></slot></div>`;
+      for (const host of document.querySelectorAll("x-frame")) host.attachShadow({ mode: "open" }).innerHTML = `<div style="overflow:hidden;position:relative;height:40px"><slot></slot></div>`;
     });
     const found = await page.evaluate(() => ({ ids: __loupe.overflowing().map((el) => el.id), past: __loupe.pastTheEdge(), width: __loupe.overflow().documentWidth }));
     expect(found.ids).toEqual(expected);
@@ -580,8 +612,15 @@ describe("what makes a page scroll sideways", () => {
     // Also from where it has been scrolled to.
     expect(await page.evaluate(() => __loupe.overflowing().map((el) => el.id))).toEqual(expected);
     if (!expected.length) return;
-    expect(await page.evaluate((ids) => (ids.forEach((id) => document.getElementById(id)!.remove()), __loupe.pastTheEdge()), expected)).toBe(0);
+    expect(await page.evaluate((ids) => (ids.forEach((id) => document.getElementById(id)?.remove()), __loupe.pastTheEdge()), expected)).toBe(0);
   });
+});
+
+it("a drawer outside the window is no cause while the color blindness preview is on", async () => {
+  await load(`<div id="drawer" style="position:fixed;top:0;left:100%;width:300px">x</div><div id="banner" style="width:1100px;height:20px"></div>`);
+  await page.evaluate(() => (document.documentElement.style.filter = "url(#loupe-color-vision)"));
+  expect(await page.evaluate(() => __loupe.overflowing().map((el) => el.id))).toEqual(["banner"]);
+  await page.evaluate(() => (document.documentElement.style.filter = ""));
 });
 
 describe("the order of the Tab key", () => {

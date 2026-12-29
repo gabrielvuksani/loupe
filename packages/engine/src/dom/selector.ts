@@ -85,10 +85,11 @@ export function findAll(selector: string): Element[] {
 export interface Seen {
   // The elements it found something about, by selector.
   elements: Map<string, WeakRef<Element>>;
-  // Rules it could not decide about an element. That is not the same as passing them.
-  undecided: Array<{ ruleId: string; el: WeakRef<Element> }>;
+  // The rules an element passed. Only a check of one element fills this in. A rule that is not here
+  // failed, could not decide, or did not look at the element at all.
+  passed: Array<{ ruleId: string; el: WeakRef<Element> }>;
 }
-export const nothingSeen = (): Seen => ({ elements: new Map(), undecided: [] });
+export const nothingSeen = (): Seen => ({ elements: new Map(), passed: [] });
 export function seenElement(seen: Seen, selector: string): Element | null {
   const el = seen.elements.get(selector)?.deref();
   return el?.isConnected ? el : null;

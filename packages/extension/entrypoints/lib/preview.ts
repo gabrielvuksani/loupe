@@ -1,4 +1,4 @@
-import { isFailure, isShown, seenElement, type Audit, type Finding, type Seen } from "@loupe/engine";
+import { isFailure, seenElement, type Audit, type Finding, type Seen } from "@loupe/engine";
 import type { AppliedChange } from "@loupe/engine/in-page";
 
 export type PreviewOutcome = "fixed" | "still failing" | "not checked" | "no effect" | "not found";
@@ -20,17 +20,18 @@ export interface Tried {
 export interface Verdict {
   // This failure is one of those that were to be fixed.
   fails: (f: Finding) => boolean;
-  // The check decided about every one of them.
-  judged: boolean;
+  // The check looked at every one of those elements again, and it passed.
+  passes: boolean;
 }
 
-// Fixed means the failure is gone and a check that decided says so. A note that is left is not a failure.
+// Fixed means that the rule looked again and the element passed. That the failure is gone is not enough:
+// the text can have moved into another element, or be out of sight. A note that is left is not a failure.
 export function previewOutcome(applied: ReadonlyArray<AppliedChange["result"]>, after: { score: Audit["score"]; findings: readonly Finding[] }, tried: Verdict): PreviewOutcome {
   if (applied.every((r) => r === "not found")) return "not found";
   if (applied.every((r) => r === "no effect" || r === "not found")) return "no effect";
   if (after.score === null) return "not checked";
   if (after.findings.some((f) => isFailure(f) && tried.fails(f))) return "still failing";
-  return tried.judged ? "fixed" : "not checked";
+  return tried.passes ? "fixed" : "not checked";
 }
 
 // The same element can get another selector when the page changes, so compare the elements.
@@ -40,6 +41,6 @@ export function verdictOn(tried: readonly Tried[], seen: Seen): Verdict {
       const el = seenElement(seen, f.selector);
       return el !== null && tried.some((t) => t.ruleId === f.ruleId && t.el === el);
     },
-    judged: tried.every(({ ruleId, el }) => el !== null && isShown(el) && !seen.undecided.some((u) => u.ruleId === ruleId && u.el.deref() === el)),
+    passes: tried.every(({ ruleId, el }) => el !== null && seen.passed.some((p) => p.ruleId === ruleId && p.el.deref() === el)),
   };
 }

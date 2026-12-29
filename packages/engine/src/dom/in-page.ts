@@ -20,7 +20,7 @@ const TEXT_INPUTS = new Set(["text", "search", "url", "tel", "password", "email"
 export interface Axe {
   setup(node: Element): unknown;
   teardown(): void;
-  run(context: object, options: object): Promise<{ violations: AxeResult[]; incomplete: AxeResult[] }>;
+  run(context: object, options: object): Promise<{ violations: AxeResult[]; incomplete: AxeResult[]; passes: AxeResult[] }>;
   commons: {
     aria: { getRole(el: Element): string | null };
     text: { accessibleText(el: Element): string };
@@ -84,11 +84,12 @@ export function createInPage(axe: Axe) {
     try {
       const results = await axe.run(
         { include: [scope], exclude: Array.from(document.querySelectorAll(OVERLAY_TAG)) },
-        { runOnly: { type: "tag", values: WCAG_AA }, resultTypes: ["violations", "incomplete"], elementRef: true, iframes: false, preload: false },
+        // What passed is a long list, and only a check of one element needs it, to say if a fix worked.
+        { runOnly: { type: "tag", values: WCAG_AA }, resultTypes: ["violations", "incomplete", ...(page ? [] : ["passes"])], elementRef: true, iframes: false, preload: false },
       );
       failures = results.violations.flatMap((r) => toFindings(r, locate, quote));
       notChecked.push(...undecided(results.incomplete));
-      for (const r of results.incomplete) for (const { element } of r.nodes) if (element) seen?.undecided.push({ ruleId: ruleIdOf(r.id), el: new WeakRef(element) });
+      if (!page) for (const r of results.passes) for (const { element } of r.nodes) if (element) seen?.passed.push({ ruleId: ruleIdOf(r.id), el: new WeakRef(element) });
     } catch (e) {
       ran = false;
       notChecked.push(`Accessibility, because the check did not run (${e instanceof Error ? e.message : String(e)}).`);
@@ -373,12 +374,12 @@ function apply(changes: readonly Change[], seen?: Seen): AppliedChange[] {
       return /^(min|max)-/.test(change.property) ? `${width} x ${height}` : value;
     };
     const before = look();
-    // A transition would keep the old value on screen for a moment.
-    const { transition } = el.style;
-    el.style.setProperty("transition", "none", "important");
+    const running = new Set(el.getAnimations());
     el.style.setProperty(change.property, change.to, "important");
+    // A transition would keep the old value on screen for a moment. Ending it leaves the element's own
+    // settings for transitions alone.
+    for (const a of el.getAnimations()) if (a instanceof CSSTransition && !running.has(a)) a.cancel();
     const after = look();
-    el.style.transition = transition;
     return { ...change, result: after === before ? "no effect" : "applied" };
   });
 }
@@ -408,17 +409,37 @@ function overflowOf(el: Element): number {
 // True when the page does not scroll because of this element: it is fixed to the window, or
 // something around it cuts it off or scrolls by itself.
 function isHeldBack(el: Element): boolean {
-  for (let n: Element | null = el; n && n !== document.body; n = boxAround(n)) {
-    const { position, overflowX } = getComputedStyle(n);
-    if (position === "fixed" || (n !== el && overflowX !== "visible")) return true;
+  for (let n = boxAround(el); n && n !== document.body; n = boxAround(n)) {
+    if (n === "window" || cutsOff(n)) return true;
   }
   return false;
 }
 
-// What an element is laid out in. One that is placed by hand skips what is in between.
-function boxAround(el: Element): Element | null {
-  if (el instanceof HTMLElement && getComputedStyle(el).position === "absolute") return el.offsetParent;
-  return el.assignedSlot ?? parentOf(el);
+// What an element is laid out in. One that is placed by hand skips what is in between, and a fixed one
+// goes by the window, unless something around it is moved or painted by itself.
+function boxAround(el: Element): Element | "window" | null {
+  const { position } = getComputedStyle(el);
+  if (position !== "absolute" && position !== "fixed") return parentOf(el);
+  for (let n = parentOf(el); n && n !== document.documentElement; n = parentOf(n)) {
+    if (holdsFixed(n) || (position === "absolute" && getComputedStyle(n).position !== "static")) return n;
+  }
+  return position === "fixed" ? "window" : null;
+}
+
+// These do nothing for a piece of a line of text.
+const isBox = ({ display }: CSSStyleDeclaration): boolean => display !== "inline" && display !== "contents";
+
+function cutsOff(el: Element): boolean {
+  const style = getComputedStyle(el);
+  return isBox(style) && (style.overflowX !== "visible" || /paint|content|strict/.test(style.contain) || style.contentVisibility !== "visible");
+}
+
+function holdsFixed(el: Element): boolean {
+  const style = getComputedStyle(el);
+  const moves = [style.transform, style.translate, style.rotate, style.scale, style.perspective].some((value) => value !== "none");
+  const contains = /paint|layout|content|strict/.test(style.contain) || style.contentVisibility !== "visible";
+  const will = /transform|translate|rotate|scale|perspective|filter/.test(style.willChange);
+  return (isBox(style) && (moves || contains)) || will || style.filter !== "none" || style.backdropFilter !== "none";
 }
 
 // Animations that are playing now and never end.

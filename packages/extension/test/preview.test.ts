@@ -3,8 +3,8 @@ import type { Finding } from "@loupe/engine";
 import { previewOutcome } from "../entrypoints/lib/preview";
 
 const finding = (over: Partial<Finding> = {}): Finding => ({ ruleId: "target-size", title: "", category: "a11y", severity: "high", selector: "#b", message: "", ...over });
-// What became of the one fix that was tried: is it still among the failures, and could it be judged at all?
-const tried = { fails: (f: Finding): boolean => f.selector === "#b" && f.ruleId === "target-size", judged: true };
+// What became of the one fix that was tried: is it still among the failures, and did the element pass?
+const tried = { fails: (f: Finding): boolean => f.selector === "#b" && f.ruleId === "target-size", passes: true };
 
 describe("what came of a preview", () => {
   it.each([
@@ -19,9 +19,9 @@ describe("what came of a preview", () => {
     expect(previewOutcome(applied, after, tried)).toBe(outcome);
   });
 
-  it("is not called fixed when the check could not decide about it, also when others were", () => {
-    expect(previewOutcome(["applied", "applied"], { score: 100, findings: [] }, { ...tried, judged: false })).toBe("not checked");
-    expect(previewOutcome(["applied"], { score: 88, findings: [finding()] }, { ...tried, judged: false })).toBe("still failing");
-    expect(previewOutcome(["applied", "not found"], { score: 100, findings: [] }, { ...tried, judged: false })).toBe("not checked");
+  it("is not called fixed when nothing says that it passed, also when others did", () => {
+    expect(previewOutcome(["applied", "applied"], { score: 100, findings: [] }, { ...tried, passes: false })).toBe("not checked");
+    expect(previewOutcome(["applied"], { score: 88, findings: [finding()] }, { ...tried, passes: false })).toBe("still failing");
+    expect(previewOutcome(["applied", "not found"], { score: 100, findings: [] }, { ...tried, passes: false })).toBe("not checked");
   });
 });
