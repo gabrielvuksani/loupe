@@ -305,8 +305,6 @@ function onPageState(id: number, state: PageState): void {
   Object.assign(tab, { page: state.page, inspecting: state.inspecting, numbered: state.numbered, vision: state.vision });
   if (state.inspecting) holdLine(id);
   const { pick } = state;
-  // The app went somewhere else and came back at once, and the page has forgotten the pick.
-  if (!pick && tab.picked) hasMoved(id, tab);
   // Not seen before, on a load of the page that the panel already knew.
   const isNew = isKnown && pick !== null && pick.pick !== tab.lastPick;
   if (pick) tab.lastPick = pick.pick;
@@ -350,17 +348,15 @@ function movedTo(id: number, url: string): void {
   const tab = tabFor(id);
   const address = addressOf(url);
   if (tab.address === address) return;
-  if (tab.address !== undefined) hasMoved(id, tab);
+  if (tab.address !== undefined) {
+    tab.moves++;
+    if ("url" in tab.result) tab.result.earlier = true;
+    tab.picked = null;
+    forget(id);
+    pageGone(id);
+    if (id === tabId) happened++;
+  }
   tab.address = address;
-}
-function hasMoved(id: number, tab: Tab): void {
-  tab.moves++;
-  if (tab.result.kind === "element") setPicture(tab.result, null);
-  if ("url" in tab.result) tab.result.earlier = true;
-  tab.picked = null;
-  forget(id);
-  pageGone(id);
-  if (id === tabId) happened++;
 }
 
 // While this line is open the page may keep picking. Closing the panel cuts it.
@@ -508,8 +504,8 @@ async function addPicture(picked: Picked): Promise<void> {
   picked.isAdding = true;
   const slow = setTimeout(render, PICTURE_WORD_MS);
   await quick({ type: "add-picture", pick: picked.pick }, ({ image }) => {
-    // The panel shows something else by now, or the app has moved on. Then nobody would see what an agent gets.
-    if (!image || tab.result !== picked || picked.earlier) return null;
+    // When the panel shows something else by now, nobody would see what an agent gets.
+    if (!image || tab.result !== picked) return null;
     setPicture(picked, image);
     return isShared(picked) ? "Picture added. An agent that asks gets it." : "Picture added. Only you see it.";
   });

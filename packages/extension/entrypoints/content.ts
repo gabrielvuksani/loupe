@@ -84,10 +84,7 @@ export default defineContentScript({
     // An app can move to another address and leave this script running.
     const isHere = (check: Check): boolean => check.address === addressOf(location.href);
     function checkFor(id: CheckId): Check {
-      return stillHere([scanned, picked?.check, ...(picked?.earlier ?? [])].find((c) => c?.id === id) ?? undefined);
-    }
-    // For after a wait. The same pick can have been checked again meanwhile, and that is no other page.
-    function stillHere(check: Check | undefined): Check {
+      const check = [scanned, picked?.check, ...(picked?.earlier ?? [])].find((c) => c?.id === id);
       if (!check || !isHere(check)) throw new Error(CHANGED);
       return check;
     }
@@ -333,15 +330,13 @@ export default defineContentScript({
       if (wasOpen && returnFocus) own(returnFocus).focus({ preventScroll: true });
     }
 
-    // The app moved on, so what was picked is on a page that is no longer there. It can come back to that address at
-    // once, and Chrome does not say so. So the page does.
+    // The app moved on, so what was picked is on a page that is no longer there. Chrome tells the panel.
     navigation.addEventListener("currententrychange", () => {
       const last = unfinished ?? picked;
       if (!last || isHere(last.check)) return;
       turn++;
       picked = null;
       closePopover();
-      tellPanel();
     });
 
     // ---------- the popover's buttons ----------
@@ -409,14 +404,13 @@ export default defineContentScript({
 
     // ---------- what the panel asks for ----------
     async function preview(fix: Preview): Promise<Replies["preview"]> {
-      const check = checkFor(fix.check);
-      const { seen } = check;
+      const { seen } = checkFor(fix.check);
       const el = seenElement(seen, fix.selector);
       if (!el) return { outcome: "not found" };
       const { applied, tried } = await tryFixes([fix], seen);
       const after = nothingSeen();
       const outcome = previewOutcome(applied, await (await checks()).inspect(el, after), verdictOn(tried, after));
-      stillHere(check); // the change can have made the app move on
+      checkFor(fix.check); // the change can have made the app move on
       if (picked && isInside(el, picked.el)) await checkAgain({ before: outcome === "not checked" ? undefined : (picked.packet.score ?? undefined), applied: [], tried: [] });
       return { outcome };
     }
@@ -431,15 +425,14 @@ export default defineContentScript({
       return picture;
     }
 
-    async function locate(selector: string, id?: CheckId): Promise<Replies["locate"]> {
-      const check = id === undefined ? undefined : checkFor(id);
-      const el = check ? seenElement(check.seen, selector) : (await checks()).find(selector);
+    async function locate(selector: string, check?: CheckId): Promise<Replies["locate"]> {
+      const el = check === undefined ? (await checks()).find(selector) : seenElement(checkFor(check).seen, selector);
       if (!el) return { found: "gone" };
       if (!isShown(el)) return { found: "hidden" };
       const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
       own(el).scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
       await new Promise((r) => setTimeout(r, calm ? 50 : 400));
-      if (check) stillHere(check); // the app can have moved on meanwhile
+      if (check !== undefined) checkFor(check); // the app can have moved on meanwhile
       overlay.mark([el], NOTICE_MS);
       return { found: "shown" };
     }
