@@ -777,16 +777,19 @@ describe("results belong to one address", () => {
     "Focus order": (panel) => panel.locator("#focus-order").click(),
     "a color preview": (panel) => panel.locator("#vision").selectOption({ index: 1 }),
   };
-  // Holds back the next answer of the page.
+  // Holds back the next answer of the page, and lets nothing else through until then.
   const holdAnswer = (panel: Page): Promise<void> =>
     panel.evaluate(() => {
       const { tabs } = (globalThis as unknown as { chrome: { tabs: { sendMessage(...a: unknown[]): Promise<unknown> } } }).chrome;
       const send = tabs.sendMessage.bind(tabs);
       const held = globalThis as { release?: () => void };
+      let isFirst = true;
       tabs.sendMessage = async (...a) => {
+        if (!isFirst) return new Promise(() => {});
+        isFirst = false;
         const answer = await send(...a);
-        tabs.sendMessage = send;
         await new Promise<void>((go) => (held.release = go));
+        tabs.sendMessage = send;
         return answer;
       };
     });
