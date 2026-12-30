@@ -1271,6 +1271,18 @@ describe("while a dialog is open", () => {
     expect(errors).toEqual([]);
   });
 
+  it("a dialog inside something that is switched off is numbered, and the popover in it works", async () => {
+    const { page, panel, popover } = await open("/switched-off");
+    await panel.getByRole("button", { name: "Focus order" }).click();
+    await panel.locator("#status", { hasText: "Numbers show the order" }).waitFor();
+    expect(await popover.numbers()).toHaveLength(2);
+    await inspect(panel);
+    const { x, y } = (await page.locator("#ok").boundingBox())!;
+    await page.mouse.click(x + 5, y + 5);
+    expect(await popover.waitFor(/Copy for your agent/)).not.toMatch(/blocks the mouse/);
+    await works(page, popover);
+  });
+
   it("everything shows and works over a dialog that takes its content through a slot", async () => {
     const { page, panel, popover } = await open("/slotted");
     await page.evaluate(() => document.querySelector("x-modal")!.shadowRoot!.querySelector("dialog")!.showModal());

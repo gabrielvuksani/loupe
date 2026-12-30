@@ -4,6 +4,7 @@ import { buildSync } from "esbuild";
 import { chromium, type Browser, type Page } from "playwright";
 import type { InPage } from "@loupe/engine/in-page";
 import { inPageScript } from "../src/in-page-script";
+import { random } from "./helpers/random";
 import { serve, type Site } from "./helpers/serve";
 
 // Focus order against the real Tab key, on pages put together at random. The seed is fixed, so it is
@@ -29,17 +30,6 @@ afterAll(async () => {
   await browser?.close();
   await site?.close();
 });
-
-// Small and good enough. Each page has a generator of its own, so one can be built again by its number.
-function random(seed: number): () => number {
-  let s = Math.imul(seed, 0x9e3779b1);
-  return () => {
-    s = (s + 0x6d2b79f5) | 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 // Not in here:
 // - a tabindex above 0 inside <details> or an editor, or any on <details> itself. No real page has it.
@@ -93,6 +83,7 @@ function build(number: number): string {
       return html;
     },
     (d) => `<div inert>${some(d)}</div>`,
+    (d) => `<div style="interactivity:${one(["inert", "inert", "auto"])}">${some(d)}</div>`,
     (d) => `<div style="visibility:hidden">${some(d, 1)}<div style="visibility:visible">${some(d, 1)}</div></div>`,
     (d) => `<div style="display:none">${some(d, 1)}</div>`,
     (d) => `<form>${some(d)}</form>`,
@@ -133,7 +124,10 @@ function build(number: number): string {
   const thing = (depth: number): string => (depth <= 0 || next() < 0.45 ? one(leaves)() : one(boxes)(depth));
   const page = `<button id="first">f</button>${some(3, 2 + Math.floor(next() * 2))}`;
   const last = `<button id="last">l</button>`;
-  return next() < 0.25 ? `${page}<dialog id="modal" data-modal${one(["", ` style="height:60px"`])}><button id="in">i</button>${some(2)}</dialog>${last}` : page + last;
+  if (next() >= 0.25) return page + last;
+  // Some sites switch off everything around a dialog themselves, with the dialog inside it.
+  const [open, close] = one([["", ""], ["", ""], ["<div inert>", "</div>"], [`<div style="interactivity:inert">`, "</div>"]]);
+  return `${page}${open}<dialog id="modal" data-modal${one(["", ` style="height:60px"`])}><button id="in">i</button>${some(2)}</dialog>${close}${last}`;
 }
 
 // Runs in the page. Attaches the shadow roots, opens the menus and the dialog, and brings the Tab key

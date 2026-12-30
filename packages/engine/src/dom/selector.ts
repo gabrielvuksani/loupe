@@ -133,9 +133,22 @@ export function activeElement(): Element | null {
   return el;
 }
 
+// What the browser says about an element itself: by an attribute or a style, a page can switch it off for the
+// mouse and the keyboard. Browsers from before that style only have the attribute.
+export function saysInert(el: Element): boolean {
+  const { interactivity } = getComputedStyle(el) as CSSStyleDeclaration & { interactivity?: string };
+  return interactivity === undefined ? own(el).hasAttribute("inert") : interactivity === "inert";
+}
+// Switched off, on its own or with something around it. What is around an open modal dialog does not reach
+// into it. This says nothing about being outside of one.
+export function isInert(el: Element): boolean {
+  const decides = closestAround(el, (n) => saysInert(n) || own(n).matches("dialog:modal"));
+  return decides !== null && saysInert(decides);
+}
+
 // A dialog or a menu counts as open when a person can see it and use it. A page can hide one or switch it
 // off, and leave it where it is.
-export const isUsable = (el: Element): boolean => own(el).checkVisibility({ checkVisibilityCSS: true }) && !closestAround(el, (n) => own(n).hasAttribute("inert"));
+export const isUsable = (el: Element): boolean => own(el).checkVisibility({ checkVisibilityCSS: true }) && !isInert(el);
 const isModal = (el: Element): boolean => own(el).matches("dialog:modal") && isUsable(el);
 
 // What a press at this point would reach, also inside web components.

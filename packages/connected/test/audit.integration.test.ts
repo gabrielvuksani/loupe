@@ -773,6 +773,7 @@ describe("the order of the Tab key", () => {
       <input type="radio" name="r" id="a"><input type="radio" name="r" id="b" checked><input type="radio" name="n" id="n1"><input type="radio" name="n" id="n2"><input type="radio" id="alone">
       <details id="d"><summary id="more">More</summary><a href="#" id="inside">x</a></details><details open><summary id="open">Open</summary><a href="#" id="shown">x</a></details>
       <div contenteditable="true" id="edit">text</div><div contenteditable="false" id="fixed">text</div><a id="nohref">x</a><a href="#" id="neg" tabindex="-1">x</a><button id="faint" style="opacity:0">x</button><button id="last">last</button>`],
+    ["things a style switches off", `<button id="a">x</button><div style="interactivity:inert"><button id="off">x</button><p style="interactivity:auto"><button id="off2">x</button></p><input type="radio" name="r" id="r1" checked></div><input type="radio" name="r" id="r2"><button id="off3" style="interactivity:inert">x</button><div inert><p style="interactivity:auto"><button id="off4">x</button></p></div><button id="z">x</button>`],
     ["a manual order", `<button id="n1">1</button><button id="t3" tabindex="3">3</button><button id="t1" tabindex="1">1</button><button id="t1b" tabindex="1">1</button><div id="t0" tabindex="0">0</div>`],
     ["areas that scroll", `<div id="s1" style="overflow:auto;height:40px"><p style="height:200px">long</p></div><div id="s2" style="overflow:auto;height:40px"><button id="in" style="height:200px">x</button></div><div id="s3" style="overflow:hidden;height:40px"><p style="height:200px">cut</p></div><div id="s4" style="overflow-x:auto;width:80px"><pre style="width:400px">wide</pre></div><button id="z">z</button>`],
     ["radio groups whose chosen one cannot be reached", `
@@ -802,6 +803,9 @@ describe("the order of the Tab key", () => {
     ["two dialogs, the first in the HTML opened last", `<dialog id="late"><button id="yes">x</button></dialog>${DIALOG}`, `${SHOW}; late.showModal()`, ["yes"]],
     ["two dialogs and focus on neither", `<dialog id="late"><button id="yes">x</button></dialog>${DIALOG}`, `${SHOW}; late.showModal(); document.activeElement.blur()`, ["yes"]],
     ["a dialog that is open and that nobody can see", `<button id="behind">x</button>${DIALOG}`, `${SHOW}; dlg.style.display = "none"`, []],
+    ["a dialog inside something that is switched off", `<button id="behind">x</button><div inert><button id="off">x</button>${DIALOG}</div>`, SHOW, ["ok", "no"]],
+    ["one inside something that a style switches off, with a part of it switched off too", `<div style="interactivity:inert"><dialog id="dlg"><button id="ok">x</button><p style="interactivity:inert"><button id="off">x</button></p><p inert><button id="off2">x</button></p><button id="no">x</button></dialog></div>`, SHOW, ["ok", "no"]],
+    ["a dialog that is switched off itself", `<button id="behind">x</button><dialog id="dlg" inert><button id="ok">x</button></dialog>`, SHOW, []],
     ["a dialog opened from a dialog around it", `<dialog id="dlg"><button id="ok">ok</button><dialog id="sure"><button id="yes">x</button></dialog></dialog>`, `${SHOW}; sure.showModal()`, ["yes"]],
   ])("stays inside %s, as the real key does", async (_name, body, script, expected) => {
     await page.goto("about:blank");

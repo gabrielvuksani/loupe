@@ -1,4 +1,4 @@
-import { activeElement, anyShadowRoot, childrenOf, closestAround, elementsIn, isInside, isUsable, openModal, OVERLAY_TAG, own } from "./selector";
+import { activeElement, anyShadowRoot, childrenOf, elementsIn, isInert, isInside, isUsable, openModal, OVERLAY_TAG, own, saysInert } from "./selector";
 
 // A link in a drawing can be written with an older name for its address.
 const LINK = "a[*|href]";
@@ -68,7 +68,7 @@ export function tabOrder(openers: Openers = new WeakMap()): TabOrder {
   function stopsIn(els: Iterable<Element>, menuHere?: Element): Element[] {
     const places: Array<{ tabindex: number; stops: Element[] }> = [];
     const visit = (el: Element): void => {
-      if (own(el).localName === OVERLAY_TAG || own(el).hasAttribute("inert") || (el !== menuHere && atButton.has(el))) return;
+      if (own(el).localName === OVERLAY_TAG || saysInert(el) || (el !== menuHere && atButton.has(el))) return;
       if (setsOwnOrder(el)) unsure.add(OWN_ORDER);
       const stop = isStop(el);
       const menu = (menusOf.get(el) ?? []).flatMap((opened) => stopsIn([opened], opened));
@@ -129,9 +129,8 @@ export function tabOrder(openers: Openers = new WeakMap()): TabOrder {
   // The buttons of the same group that the Tab key could reach.
   function radioGroup(radio: HTMLInputElement): HTMLInputElement[] {
     const root = radio.getRootNode() as Document | ShadowRoot;
-    const isInert = (el: Element): boolean => own(el).hasAttribute("inert");
     return Array.from(root.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${CSS.escape(radio.name)}"]`)).filter(
-      (r) => r.form === radio.form && !r.matches(":disabled") && !closestAround(r, isInert) && isInside(r, scope) && tabindexOf(r) >= 0 && r.checkVisibility({ checkVisibilityCSS: true }),
+      (r) => r.form === radio.form && !r.matches(":disabled") && !isInert(r) && isInside(r, scope) && tabindexOf(r) >= 0 && r.checkVisibility({ checkVisibilityCSS: true }),
     );
   }
 
