@@ -4,7 +4,7 @@ import type { PreviewOutcome } from "./preview";
 // Each copy of the content script makes up its own id, so a reloaded page has a new one.
 export type PageId = string;
 // One check of a page or an element. The page keeps the elements it found, so Locate and Preview act
-// on those, and an id from another page or an older check is refused.
+// on those, and an id from another page, another pick or an older check of the page is refused.
 export type CheckId = `${PageId}-${number}`;
 export const pageOf = (check: CheckId): PageId => check.slice(0, check.lastIndexOf("-"));
 

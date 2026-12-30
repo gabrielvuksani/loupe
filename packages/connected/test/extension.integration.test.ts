@@ -181,7 +181,7 @@ const wish = (panel: Page) => panel.getByLabel("What do you want changed?");
 // Everything the daemon was given, in order.
 const shared = (): [string | undefined, string | null] => [store.get()?.selector, store.getRequest()];
 // Asks the page of the test something, as the panel does.
-const askPage = (panel: Page, message: object): Promise<{ ok?: { pick: { pick: string } | null }; error?: string }> =>
+const askPage = (panel: Page, message: object): Promise<{ ok?: { pick: { pick: string; check: string; packet: { selector: string } } | null }; error?: string }> =>
   panel.evaluate(async ([address, message]) => {
     const { tabs } = (globalThis as unknown as { chrome: { tabs: { query(q: object): Promise<Array<{ id: number }>>; sendMessage(id: number, m: unknown): Promise<never> } } }).chrome;
     return tabs.sendMessage((await tabs.query({ url: address }))[0]!.id, message);
@@ -1607,6 +1607,34 @@ describe("Preview and Locate act on what was checked", () => {
     await panel.locator("#findings [data-do=preview]").click();
     await panel.locator("#status", { hasText: "no longer on the page" }).waitFor();
     expect(await plans(page)).toEqual(["Basic rgb(0, 0, 0)", "Pro rgb(187, 187, 187)"]);
+  });
+
+  it("pressing Preview fix twice, or Locate while it is tried, does not say that the page has changed", async () => {
+    const { page, panel } = await open("/crowded");
+    const said: string[] = [];
+    await panel.exposeFunction("saying", (text: string) => void said.push(text));
+    await panel.evaluate(`new MutationObserver(() => saying(document.getElementById("status").textContent)).observe(document.getElementById("status"), { childList: true, characterData: true, subtree: true })`);
+    for (const presses of [["preview", "preview"], ["preview", "locate"], ["locate", "preview"]]) {
+      await page.evaluate(() => (document.querySelector("p")!.style.color = "#bbb"));
+      await pick(page, panel, "p", "p");
+      await expect.poll(() => said.at(-1), { timeout: 10_000 }).toBe("Picked p.");
+      // All at once, faster than the panel is drawn again.
+      await panel.evaluate((presses) => presses.map((what) => document.querySelector<HTMLElement>(`#findings [data-do=${what}]`)!).forEach((button) => button.click()), presses);
+      await panel.locator("#summary .score", { hasText: "100/100" }).waitFor();
+      await panel.waitForTimeout(700);
+      expect(said.filter((text) => /has changed/.test(text))).toEqual([]);
+    }
+    // For a moment the panel shows the check before, and its buttons are about that one.
+    await page.evaluate(() => (document.querySelector("p")!.style.color = "#bbb"));
+    await pick(page, panel, "p", "p");
+    await expect.poll(() => said.at(-1), { timeout: 10_000 }).toBe("Picked p.");
+    const { check, packet: found } = (await askPage(panel, { type: "vision", cvd: "" })).ok!.pick!;
+    await panel.locator("#findings [data-do=preview]").click();
+    await panel.locator("#summary .score", { hasText: "100/100" }).waitFor();
+    expect(await askPage(panel, { type: "locate", check, selector: found.selector })).toEqual({ ok: { found: "shown" } });
+    // The one of another pick is still refused.
+    await pick(page, panel, "button[aria-label=a]", /button/);
+    expect((await askPage(panel, { type: "locate", check, selector: found.selector })).error).toMatch(/has changed since/);
   });
 
   it("calls a control fixed when only a note is left, in the panel and in the popover", async () => {
