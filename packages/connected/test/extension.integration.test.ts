@@ -2012,11 +2012,12 @@ describe("loupe passes its own check", () => {
     await page.keyboard.press("Tab");
     await page.keyboard.press("Enter");
     await popover.waitFor(/High.*Low text contrast/);
+    // It moves up one frame after it has grown.
+    await expect.poll(async () => (await popover.rect()).bottom).toBeLessThanOrEqual(320);
     const r = await popover.rect();
     expect(r.left).toBeGreaterThanOrEqual(0);
     expect(r.top).toBeGreaterThanOrEqual(0);
     expect(r.right).toBeLessThanOrEqual(280);
-    expect(r.bottom).toBeLessThanOrEqual(320);
   });
 });
 
