@@ -123,13 +123,16 @@ function build(number: number): string | null {
     `<input placeholder="Last: {v}" style="width:260px;font:inherit">`,
     `<select style="font:inherit"><option>{v}</option></select>`,
     `<select size="2" style="font:inherit"><optgroup label="{v}"><option>x</option></optgroup></select>`,
+    `<ruby>\u5c71\u7530<rt style="${RED}">{v}</rt></ruby>`,
+    `<ruby><span>\u5c71\u7530</span><rt>Code {v}</rt></ruby>`,
     `<fieldset style="border:0;margin:0;padding:0"><legend style="${RED}">{v}</legend></fieldset>`,
     `<svg width="220" height="40" style="display:block"><text y="28" fill="#c00">{v}</text></svg>`,
     `<x-open><template><span style="${RED}">{v}</span></template></x-open>`,
     `<x-closed>{v}<template><b style="${RED}"><slot></slot></b></template></x-closed>`,
   ];
   const without = [`<canvas data-text="{v}" width="220" height="40" style="display:block"></canvas>`, `<div style="${RED}">{dots}</div>`];
-  const isInPlace = clear && over;
+  // An invisible field takes no focus, so it says nothing about what is drawn in its place.
+  const isInPlace = clear && over && !typed.includes("visibility:hidden");
   if (PAIRS[number % PAIRS.length]![0].length < 3 && !isInPlace) return null;
   let shown = isInPlace && next() < 0.35 ? one(without) : one(inWords);
   if (next() < 0.25) shown = boxless(shown);
@@ -206,6 +209,13 @@ describe("what it costs", () => {
     expect(many.ms).toBeLessThan(150);
   });
 
+  it("a table with a thousand filled fields does not hold the picture up", async () => {
+    await show(`<table>${Array.from({ length: 1000 }, (_, i) => `<tr><td><input value="item ${i * 7919}"></td><td>pale ${i}</td><td><a href="/x/${i}">open ${i}</a></td></tr>`).join("")}</table>`);
+    const { ms } = await look(AREA);
+    if (process.env["SHOW"]) console.log("a look at 1,000 filled fields", Math.round(ms), "ms");
+    expect(ms).toBeLessThan(250);
+  });
+
   it("a very large page costs little, with nothing typed and with something typed", async () => {
     const rows = Array.from({ length: 2500 }, (_, i) => `<div><b>Name ${i}</b><span><i>some words about item ${i}, which go on for a while</i></span><a href="/x/${i}">open</a><p><u>x</u><em title="t">more ${i}</em></p></div>`).join("");
     await show(`<input id="f">${rows}`);
@@ -253,6 +263,32 @@ describe("what is only in the way", () => {
       const other = await picture();
       expect(other === null || differing(before, other) > 0, without).toBe(true);
     }
+  });
+
+  // Nobody can type in these as they are now, so they are not what a person sees their typing in.
+  it.each([
+    ["a tab that is not chosen", `<div style="position:relative;height:80px"><div style="position:absolute;inset:0;visibility:hidden"><input style="width:240px;height:40px" value="Sample 4471"></div><p style="position:absolute;inset:0;margin:0">Words of this tab</p></div>`],
+    ["a search bar that is closed and keeps its search", `<h1 style="margin:0">A heading</h1><form style="position:absolute;top:0;left:0;width:300px;height:44px;visibility:hidden;opacity:0"><input style="width:100%;height:100%" value="Sample 4471"></form>`],
+    ["a wide wrapper with nothing there", `<div style="visibility:hidden;padding:10px"><input style="width:200px;height:40px" value="Sample 4471"></div><p style="margin:0">Words under it</p>`],
+  ])("a filled field in %s does not cost the picture", async (_name, body) => {
+    await show(body);
+    const before = await shoot();
+    const taken = await picture();
+    expect(taken && differing(before, taken)).toBe(0);
+  });
+
+  // A text area that grows with its text has a second one beside it or at the top of the page, to measure with.
+  it.each([
+    ["beside it", (helper: string) => `<div style="position:relative;width:240px"><textarea style="width:240px;height:60px;font:inherit">{v}</textarea>${helper}</div><p style="margin:0">Other words</p>`],
+    ["at the top of the page", (helper: string) => `${helper}<p style="margin:0">Other words</p><textarea style="width:240px;height:60px;font:inherit">{v}</textarea>`],
+  ])("the helper of a text area that grows does not cost the picture, %s", async (_name, around) => {
+    const helper = `<textarea aria-hidden="true" readonly tabindex="-1" style="visibility:hidden;position:absolute;overflow:hidden;height:0;top:0;left:0;width:240px;padding:0;border:0;z-index:-1000">{v}</textarea>`;
+    const taken: Array<PNG | null> = [];
+    for (const v of PAIRS[0]) {
+      await show(around(helper).replaceAll("{v}", v));
+      taken.push(await picture());
+    }
+    expect(taken.every(Boolean) && differing(taken[0]!, taken[1]!)).toBe(0);
   });
 
   it("there is no picture when one copy is all there is in it", async () => {

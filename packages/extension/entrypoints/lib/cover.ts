@@ -107,7 +107,7 @@ interface Look {
 // or that says it in another form: a canvas, a card number with dots, one or two letters.
 function look(area: Area): Look {
   const fields = Array.from(elementsIn(document.documentElement, anyShadowRoot)).filter((el) => holdsTyped(el) && isDrawn(el) && !isOutOfReach(el));
-  const clear = fields.filter((el) => touch(own(el).getBoundingClientRect(), area) && !isEmpty(el) && showsNothing(el));
+  const clear = fields.filter((el) => canHaveFocus(el) && touch(own(el).getBoundingClientRect(), area) && !isEmpty(el) && showsNothing(el));
   const typed = typedOnPage();
   if (!typed.length && !clear.length) return { all: fields, copies: [], unsure: false };
 
@@ -229,9 +229,12 @@ function hasClearLetters(el: Element): boolean {
   return isFaint(webkitTextFillColor) && isFaint(textShadow) && webkitTextStrokeWidth === "0px" && !backgroundClip.includes("text");
 }
 
+// Nobody can type in a field that is invisible, and pages have many: on a tab that is not chosen, in a menu that
+// is closed, or to measure how tall another one has to be. One that is only faded out takes focus.
+const canHaveFocus = (el: Element): boolean => getComputedStyle(el).visibility === "visible";
+
 // Every box around it fades it out a little more, also out of a web component and a slot.
 function showsNothing(el: Element): boolean {
-  if (getComputedStyle(el).visibility !== "visible") return true;
   let left = 1;
   for (let n: Element | null = el; n && left >= FAINT; n = parentOf(n)) left *= Number(getComputedStyle(n).opacity);
   return left < FAINT || [el, ...own(el).querySelectorAll("*")].every(hasClearLetters);
