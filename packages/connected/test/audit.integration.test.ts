@@ -653,6 +653,18 @@ describe("everything that leaves the page goes through one door", () => {
     expect(await namesOf(["submit", "reset"].map((type) => ({ typed: ["sub", "set"], body: `<input type="${type}" id="t">` })))).toEqual(["Submit", "Reset"]);
   });
 
+  // Too short to look for anywhere else, or only a part of what is typed there.
+  it("what is in a field or an editor is in no name, however little of it", async () => {
+    const editor = `<span contenteditable="true"><b id="part">Jo</b> writes</span>`;
+    const all = [
+      `<label for="t">Seat <input value="4B"> now</label><input type="checkbox" id="t">`,
+      `<div id="of">Hi <span contenteditable="true">Jo</span> now</div><button id="t" aria-labelledby="of">x</button>`,
+      `<div id="of">Hi <span contenteditable="true" role="textbox">Jo</span> now</div><button id="t" aria-labelledby="of">x</button>`,
+      `${editor}<button id="t" aria-labelledby="part">Send</button>`,
+    ];
+    expect(await namesOf(all.map((body) => ({ typed: [], body })))).toEqual(["Seatnow", "Hinow", "Hinow", "Send"]);
+  });
+
   it("a copy that is spread over several pieces is in no name, and what else could name the element does", async () => {
     const all = [
       `<button id="t" title="Account"><b>Jane</b> <i>Doe</i></button>`,
@@ -679,7 +691,7 @@ describe("everything that leaves the page goes through one door", () => {
   it("a name with nothing typed in it is letter by letter the one axe gives", async () => {
     const contents = `import axe from "axe-core"; globalThis.axeName = (el) => { axe.setup(document.documentElement); try { return axe.commons.text.accessibleText(el); } finally { axe.teardown(); } };`;
     const { outputFiles } = buildSync({ stdin: { contents, resolveDir: fileURLToPath(new URL("../../extension", import.meta.url)), loader: "ts" }, bundle: true, format: "iife", write: false });
-    const odd = [`<button id="t">  a\n\n b<b> c </b>&nbsp;<i>d</i>\t</button>`, `<button id="t" aria-label="  "> x <b></b> y</button>`, `<button id="t" title=" &nbsp; a  b "></button>`, `<button id="t"><span role="img" aria-label=" "></span><p> a</p><p>b </p>c</button>`, `<input id="t" type="image" alt="" value=" ">`, `<img id="t" src="data:," alt=" " title="x">`];
+    const odd = [`<button id="t">  a\n\n b<b> c </b>&nbsp;<i>d</i>\t</button>`, `<button id="t" aria-label="  "> x <b></b> y</button>`, `<button id="t" title=" &nbsp; a  b "></button>`, `<button id="t"><span role="img" aria-label=" "></span><p> a</p><p>b </p>c</button>`, `<button id="t"><p> a</p>c</button>`, `<input id="t" type="image" alt="" value=" ">`, `<img id="t" src="data:," alt=" " title="x">`];
     const all = [...odd, ...Object.values(SOURCES).flatMap((source) => Object.values(NAMED).map((named) => named(`Now ${source(" a  b ")} then`)))];
     await visit(`<input aria-label="Name" value="art"><div id="at"></div>`);
     await page.evaluate(outputFiles[0]!.text);

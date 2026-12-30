@@ -27,9 +27,11 @@ export function nameWithoutTyped(accessibleText: () => string, tree: AxeNode, ty
   const readWords = (words: string): string => withEdges(withoutCopies(words, typed));
   for (;;) {
     const name = whileReading(tree, readText, readWords, accessibleText);
-    const left = withoutCopiesAcross([...texts.values()], typed);
+    const read = [...texts];
+    const left = withoutCopiesAcross(read.map(([, text]) => text), typed);
+    read.forEach(([node], i) => texts.set(node, left[i]!));
     // Without a copy that was in it, axe can take the name from somewhere else.
-    if ([...texts.keys()].filter((node, i) => texts.get(node) !== left[i] && texts.set(node, left[i]!)).length) continue;
+    if (read.some(([, text], i) => text !== left[i])) continue;
     // Between two edges is what loupe has cleaned. Where the rest comes from it cannot tell.
     const known = name.split(EDGE).map((part, i) => (i % 2 || OF_AXE.test(part) || !hasLettersOf(part, typed) ? part : ""));
     return withoutCopies(known.join(EDGE), typed).replaceAll(EDGE, "");
