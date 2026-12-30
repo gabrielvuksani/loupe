@@ -145,11 +145,33 @@ it.each([
   expect((await probe(card + css(""))).unchanged).toHaveLength(1);
 });
 
-it("does not take one change of the page for visible focus", async () => {
-  // A clock that moves on just when loupe takes focus away, and then stands still for a while.
-  const buttons = `<button id="a">a</button><button id="b">b</button><p id="clock" style="font-size:30px">1</p>`;
-  const tick = `document.addEventListener("focusout", () => (document.querySelector("#clock").textContent += "1"))`;
-  expect(await probe(buttons, tick)).toEqual({ order: [], unchanged: [], notChecked: ["Keyboard focus on 2 controls, because the page changes by itself."] });
+// A page that changes its clock just before a picture is taken, whichever ones `at` says.
+async function probeWithClock(body: string, at: (picture: number) => string) {
+  const page = await browser.newPage({ viewport: { width: 800, height: 900 } });
+  await page.setContent(html(body, CSS));
+  const beside = await loadChecks(page);
+  const take = page.screenshot.bind(page);
+  let taken = 0;
+  page.screenshot = async (options) => {
+    await page.$eval("#clock", (el, text) => void (el.textContent = text), at(taken++));
+    return take(options);
+  };
+  const { probes, notChecked } = await probeFocus(page, beside);
+  await page.close();
+  return { order: probes.map((p) => p.selector), unchanged: probes.filter((p) => !p.changed).map((p) => p.selector), notChecked };
+}
+const clock = (away: string): string => `<p id="clock" style="font-size:30px;height:36px;margin:${away} 0 0">12:00</p>`;
+const MOVES = "Keyboard focus on 1 control, because the page changes by itself.";
+
+// The first picture is with focus, then come two without, and then one with focus again.
+it.each([
+  ["once, beside the control", "0111", "0"],
+  ["for a moment, beside the control", "0100", "0"],
+  ["for a while, far from the control", "011000", "300px"],
+  ["for a while and once more, far from the control", "011011", "300px"],
+])("does not take a change of the page for visible focus: %s", async (_name, shown, away) => {
+  const found = await probeWithClock(`<button id="a" style="margin:0">a</button>${clock(away)}`, (n) => (shown[n] === "1" ? "12:00" : ""));
+  expect(found).toEqual({ order: [], unchanged: [], notChecked: [MOVES] });
 });
 
 it("does not call a ring missing when the page takes focus back", async () => {
@@ -168,10 +190,9 @@ it("passes over a page inside the page, and says nothing about its focus", async
 });
 
 it("does not take a page that moves by itself for visible focus, and says that it could not check", async () => {
-  const clock = `let n = 0; setInterval(() => (document.querySelector("#clock").textContent = "x".repeat(++n % 40)), 20)`;
-  const body = `<p id="clock" style="margin-top:300px;font-size:30px"></p>`;
+  const always = (n: number): string => "x".repeat((n % 30) + 1);
   const buttons = `<button id="ring" class="ring">Ring</button><button id="none">None</button><style>.ring:focus-visible{outline:3px solid #2563eb}</style>`;
-  expect(await probe(buttons + body, clock)).toEqual({ order: ["#ring"], unchanged: [], notChecked: ["Keyboard focus on 1 control, because the page changes by itself."] });
+  expect(await probeWithClock(buttons + clock("300px"), always)).toEqual({ order: ["#ring"], unchanged: [], notChecked: [MOVES] });
   // Also when it is right next to it.
-  expect(await probe(`<p id="clock" style="font-size:30px;margin:0"></p><button id="none" style="margin:0">None</button>`, clock)).toEqual({ order: [], unchanged: [], notChecked: ["Keyboard focus on 1 control, because the page changes by itself."] });
+  expect(await probeWithClock(`${clock("0")}<button id="none" style="margin:0">None</button>`, always)).toEqual({ order: [], unchanged: [], notChecked: [MOVES] });
 });
