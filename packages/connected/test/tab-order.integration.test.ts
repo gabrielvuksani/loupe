@@ -4,6 +4,7 @@ import { buildSync } from "esbuild";
 import { chromium, type Browser, type Page } from "playwright";
 import type { InPage } from "@loupe/engine/in-page";
 import { inPageScript } from "../src/in-page-script";
+import { serve, type Site } from "./helpers/serve";
 
 // Focus order against the real Tab key, on pages put together at random. The seed is fixed, so it is
 // the same pages every time.
@@ -18,10 +19,16 @@ const TABS = 4;
 const KEEPER = buildSync({ stdin: { contents: `import { rememberOpeners } from "@loupe/engine"; Object.assign(globalThis, { rememberOpeners });`, resolveDir: fileURLToPath(new URL("..", import.meta.url)), loader: "ts" }, bundle: true, format: "iife", write: false }).outputFiles[0]!.text;
 
 let browser: Browser;
+let site: Site;
 beforeAll(async () => {
   browser = await chromium.launch();
+  // For what an <object> and an <embed> show. Everything else is not there.
+  site = await serve((req, res) => void res.writeHead(req.url === "/a.svg" || req.url === "/" ? 200 : 404, { "content-type": req.url === "/a.svg" ? "image/svg+xml" : "text/html" }).end(req.url === "/a.svg" ? `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>` : "x"));
 });
-afterAll(() => browser?.close());
+afterAll(async () => {
+  await browser?.close();
+  await site?.close();
+});
 
 // Small and good enough. Each page has a generator of its own, so one can be built again by its number.
 function random(seed: number): () => number {
@@ -39,6 +46,7 @@ function random(seed: number): () => number {
 // - a menu together with its button in one slot, which an open <details> has too. After the menu, Chrome
 //   skips what is between the two, or goes round in it. That is a fault of Chrome, and loupe's number
 //   is where the stop belongs.
+// - a tabindex on an <object> that shows what is inside it. No real page has it.
 function build(number: number): string {
   const next = random(SEED * 100_000 + number);
   const one = <T>(of: readonly T[]): T => of[Math.floor(next() * of.length)]!;
@@ -62,10 +70,15 @@ function build(number: number): string {
     () => `<div id="${id()}"${tab()}>text</div>`,
     () => `<div id="${id()}" style="overflow:auto;height:20px;width:60px"${tab()}>${LINES}</div>`,
     () => `<div id="${id()}" contenteditable="${one(["true", "false", "", "plaintext-only"])}"${tab()}>e <a id="${id()}" href="#y">l</a></div>`,
+    () => `<svg width="40" height="20"><a id="${id()}" ${one([`xlink:href="#x"`, `xlink:href="#x"`, `href="#x"`, ""])}${tab()}><rect width="40" height="20"/></a></svg>`,
+    () => `<object id="${id()}" ${one([`data="/a.svg"${tab()}`, `data="/a.svg"`, `data="/gone"`])} width="40" height="20"><button id="${id()}">instead</button></object>`,
+    () => `<embed id="${id()}"${one([` src="/a.svg"`, ` src="/a.svg"`, ""])}${tab()} width="40" height="20">`,
     () => `<iframe id="${id()}" srcdoc="<p>x"${one(["", ` tabindex="-1"`])} width="40" height="20"></iframe>`,
   ];
   const menu = (depth: number, name: string): string =>
     `<div id="${name}" popover${one(["", "", `="manual"`])}${one(["", "", ` tabindex="0"`, ` tabindex="-1"`])}${one(["", "", ` style="overflow:auto;height:30px"`])}>${some(depth)}${one(["", `<button id="${id()}" autofocus>f</button>`])}${LINES}</div>`;
+  // The page's own order, by the layout. loupe does not follow it, and has to say so.
+  const FLOW = "display:flex;flex-direction:row-reverse;reading-flow:flex-visual";
   const opener = (name: string): string => one([`popovertarget="${name}"`, `commandfor="${name}" command="show-popover"`]);
   const boxes: Array<(depth: number) => string> = [
     (d) => `<div>${some(d)}</div>`,
@@ -99,6 +112,15 @@ function build(number: number): string {
       return (one([true, true, false]) ? html : [html[2], html[0], html[1]]).join("");
     },
     (d) => `<div data-shown>${menu(d, id())}</div>`,
+    // A script opens it and names the button, which says nothing about it in the HTML.
+    (d) => {
+      if (inSlot) return some(d);
+      const name = id();
+      const html = [`<button type="button" id="${id()}" data-source="${name}"${one(["", "", ` tabindex="-1"`])}>open</button>${some(d, 1)}`, menu(d, name)];
+      return (one([true, true, false]) ? html : html.reverse()).join("");
+    },
+    (d) => (next() < 0.8 ? some(d) : `<div style="${FLOW}">${some(d)}</div>`),
+    (d) => (next() < 0.8 ? some(d) : `<x-h id="${id()}"${one([` style="${FLOW}"`, ""])}>${some(d)}<template><div style="${FLOW}"><slot></slot></div></template></x-h>`),
     (d) => {
       noManual++;
       const html = `<div id="${id()}" contenteditable>${some(d)}${one(["", `<pre id="${id()}" style="overflow:auto;width:60px">wide wide wide wide</pre>`])}</div>`;
@@ -131,6 +153,7 @@ function setUp(): void {
   }
   for (const dialog of all(document, "dialog[data-modal]") as HTMLDialogElement[]) dialog.showModal();
   for (const button of all(document, "[data-opens='1']")) if (button.checkVisibility()) button.click();
+  for (const button of all(document, "[data-source]")) if (button.checkVisibility()) (all(button.getRootNode() as Document, `#${button.dataset["source"]}`)[0] as HTMLElement & { showPopover(o: object): void }).showPopover({ source: button });
   for (const menu of all(document, "[data-shown] > [popover]")) if (menu.checkVisibility() || menu.parentElement!.checkVisibility()) menu.showPopover();
   const top = document.createElement("i");
   top.tabIndex = 1;
@@ -146,6 +169,7 @@ const deepest = (): string | null => {
 
 async function compare(page: Page, number: number): Promise<string | null> {
   const html = build(number);
+  if (!page.url().startsWith(site.url)) await page.goto(site.url);
   await page.setContent(`<!doctype html><body>${html}</body>`);
   await page.evaluate(`${inPageScript()};${KEEPER}`);
   await page.evaluate(setUp);
@@ -162,7 +186,14 @@ async function compare(page: Page, number: number): Promise<string | null> {
     const { stops, unsure } = __loupe.tabOrder((window as unknown as { openers: WeakMap<Element, Element | null> }).openers);
     return { ids: stops.map((s) => s.el.id || s.el.localName), unsure };
   });
-  if (JSON.stringify(said.ids) === JSON.stringify(real) && !said.unsure.length) return null;
+  // A word about it is as good, when there is a reason for one.
+  const reasons: Array<[RegExp, boolean]> = [
+    [/reading order of its own/, html.includes("reading-flow")],
+    [/which button opened/, /<template>.*popover/s.test(html)],
+    [/embedded content/, /<object|<embed/.test(html)],
+  ];
+  const unfounded = said.unsure.some((words) => !reasons.some(([about, is]) => is && about.test(words)));
+  if (!unfounded && (said.unsure.length || JSON.stringify(said.ids) === JSON.stringify(real))) return null;
   return `page ${number}\n  ${html}\n  loupe ${said.ids.join(" ")} ${said.unsure.join(" ")}\n  Tab   ${real.join(" ")}`;
 }
 

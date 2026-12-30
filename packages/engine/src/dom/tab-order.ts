@@ -1,9 +1,13 @@
-import { activeElement, childrenOf, closestAround, isInside, openModal, OVERLAY_TAG } from "./selector";
+import { activeElement, anyShadowRoot, childrenOf, closestAround, elementsIn, isInside, isUsable, openModal, OVERLAY_TAG } from "./selector";
 
-const NATIVE = 'button, input:not([type="hidden"]), select, textarea, iframe, audio[controls], video[controls]';
+// A link in a drawing can be written with an older name for its address.
+const LINK = "a[*|href]";
+const FIELDS = 'button, input:not([type="hidden"]), select, textarea';
+export const CONTROLS = `${LINK}, ${FIELDS}, summary`;
 
 const OWN_ORDER = "This page sets a reading order of its own (reading-flow). loupe does not follow it, so some numbers can be wrong.";
 const OPENER_UNKNOWN = "loupe does not know which button opened the menu, so its numbers can be in the wrong place.";
+const PAGE_UNKNOWN = "loupe cannot tell if the Tab key stops at the embedded content on this page, so the numbers after it can be too low.";
 
 export interface TabStop {
   el: Element;
@@ -17,6 +21,14 @@ export interface TabOrder {
 }
 // What opened each menu, as the browser said when it did. Null when that was a script.
 export type Openers = WeakMap<Element, Element | null>;
+
+// Whether an element holds another page, which cannot be looked into from here. An <object> can also hold a
+// picture, or show what is inside it instead. An <embed> does not say.
+export function holdsPage(el: Element): boolean | "maybe" {
+  if (el instanceof HTMLObjectElement) return el.contentDocument !== null || (el.contentWindow !== null && "maybe");
+  if (el instanceof HTMLEmbedElement) return el.getSVGDocument() !== null || (el.matches("[src], [type]") && "maybe");
+  return el.matches("iframe, frame");
+}
 
 const menuOf = (button: Element): Element | null => (button as HTMLButtonElement).popoverTargetElement ?? (button as HTMLButtonElement).commandForElement ?? null;
 
@@ -45,7 +57,10 @@ export function rememberOpeners(): Openers {
 // Every stop of the Tab key on this page, in the order it visits them. It follows what Chrome does,
 // and the tests compare it with real key presses. Stops inside frames cannot be seen from here.
 export function tabOrder(openers: Openers = new WeakMap()): TabOrder {
-  const scope = openModal() ?? document.body;
+  const modal = openModal();
+  // A dialog that is open and hidden still switches off everything outside it.
+  if (!modal && Array.from(elementsIn(document.documentElement, anyShadowRoot)).some((el) => el.matches("dialog:modal"))) return { stops: [], unsure: [] };
+  const scope = modal ?? document.body;
   const unsure = new Set<string>();
 
   // Each shadow root and each slot has an order of its own, and takes one place in the order around it.
@@ -53,10 +68,10 @@ export function tabOrder(openers: Openers = new WeakMap()): TabOrder {
   function stopsIn(els: Iterable<Element>, menuHere?: Element): Element[] {
     const places: Array<{ tabindex: number; stops: Element[] }> = [];
     const visit = (el: Element): void => {
-      if (el.localName === OVERLAY_TAG || el.hasAttribute("inert") || (el !== menuHere && openerOf(el))) return;
+      if (el.localName === OVERLAY_TAG || el.hasAttribute("inert") || (el !== menuHere && atButton.has(el))) return;
+      if (setsOwnOrder(el)) unsure.add(OWN_ORDER);
       const stop = isStop(el);
-      const opened = stop ? menuOf(el) : null;
-      const menu = opened && openerOf(opened) === el ? stopsIn([opened], opened) : [];
+      const menu = (menusOf.get(el) ?? []).flatMap((opened) => stopsIn([opened], opened));
       // A button that the Tab key skips still has its menu after it.
       const skipped = tabindexOf(el) < 0 && menu.length > 0;
       const tabindex = skipped ? 0 : tabindexOf(el);
@@ -69,7 +84,6 @@ export function tabOrder(openers: Openers = new WeakMap()): TabOrder {
       if (slotted.length) places.push({ tabindex, stops: stopsIn(slotted) });
       else {
         if (own.length) places.push({ tabindex, stops: own });
-        if (setsOwnOrder(el)) unsure.add(OWN_ORDER);
         childrenOf(el).forEach(visit);
       }
     };
@@ -78,18 +92,16 @@ export function tabOrder(openers: Openers = new WeakMap()): TabOrder {
     return [...first, ...places.filter((p) => p.tabindex === 0)].flatMap((p) => p.stops);
   }
 
-  // The button that opened this menu. Null when it is no open menu, or when a script opened it, which
-  // leaves it at its own place in the order.
-  function openerOf(menu: Element): Element | null {
-    if (!menu.matches(":popover-open")) return null;
-    const known = openers.get(menu);
-    if (known !== undefined) return known && isStop(known) && !isInside(known, menu) ? known : null;
+  // The button that opened this menu. Null when a script did without naming one, which leaves the menu at its
+  // own place in the order. Undefined when it opened before loupe was here, or out of its sight: a script can
+  // name any button.
+  function openerOf(menu: Element): Element | null | undefined {
+    if (openers.has(menu)) return openers.get(menu);
     const opens = (button: HTMLButtonElement): boolean =>
       (button.popoverTargetElement === menu && button.popoverTargetAction !== "hide") || (button.commandForElement === menu && /^(show|toggle)-popover$/.test(button.command));
-    const buttons = Array.from((menu.getRootNode() as Document | ShadowRoot).querySelectorAll<HTMLButtonElement>("[popovertarget], [commandfor]")).filter((b) => opens(b) && isStop(b) && !isInside(b, menu));
-    // It was open before loupe was here. This is the likely one.
-    if (buttons.length) unsure.add(OPENER_UNKNOWN);
-    return buttons.find((b) => b === activeElement()) ?? (buttons.length === 1 ? buttons[0]! : null);
+    const buttons = Array.from((menu.getRootNode() as Document | ShadowRoot).querySelectorAll<HTMLButtonElement>("[popovertarget], [commandfor]")).filter((b) => opens(b) && isUsable(b) && !isInside(b, menu));
+    guessed.push(menu);
+    return buttons.find((b) => b === activeElement()) ?? (buttons.length === 1 ? buttons[0] : undefined);
   }
 
   function isStop(el: Element): boolean {
@@ -97,11 +109,15 @@ export function tabOrder(openers: Openers = new WeakMap()): TabOrder {
     if (isRadio(el)) return isRadioStop(el);
     // A dialog that scrolls is a stop itself, with or without anything to stop at inside.
     if (el.localName === "dialog" && isScrollArea(el)) return true;
-    if (el.matches(NATIVE) || /^\s*[+-]?\d/.test(el.getAttribute("tabindex") ?? "")) return true;
-    const { isContentEditable, parentElement } = el as HTMLElement;
+    const page = holdsPage(el);
+    if (page === "maybe" && tabindexOf(el) >= 0) unsure.add(PAGE_UNKNOWN);
+    // A tabindex does not make one of these a stop when it holds no page.
+    if (page || el.matches("object, embed")) return page === true;
+    if (el.matches(`${FIELDS}, audio[controls], video[controls]`) || /^\s*[+-]?\d/.test(el.getAttribute("tabindex") ?? "")) return true;
+    const { parentElement } = el;
     // Text that can be edited is one stop. The links in it are part of the text.
-    if (isContentEditable && !parentElement?.isContentEditable) return true;
-    if (el.matches("a[href]")) return !isContentEditable;
+    if (isEdited(el) && !(parentElement && isEdited(parentElement))) return true;
+    if (el.matches(LINK)) return !isEdited(el);
     if (el.localName === "summary") return parentElement?.querySelector(":scope > summary") === el && parentElement.localName === "details";
     // Without a summary of its own, the browser makes one.
     if (el.localName === "details") return !el.querySelector(":scope > summary");
@@ -120,7 +136,22 @@ export function tabOrder(openers: Openers = new WeakMap()): TabOrder {
   // A group is one stop: the chosen one. Without one that can be reached, it is the first on the way.
   const isRadio = (el: Element): el is HTMLInputElement => el.matches('input[type="radio"]') && (el as HTMLInputElement).name !== "";
   const isRadioStop = (radio: HTMLInputElement): boolean => radio.checked || !radioGroup(radio).some((r) => r.checked);
+
+  // Worked out once, so that a menu is left out in one place only when it is put in at the other.
+  const guessed: Element[] = [];
+  const menusOf = new Map<Element, Element[]>();
+  const atButton = new Set<Element>();
+  for (const menu of elementsIn(document.documentElement)) {
+    if (!menu.matches(":popover-open") || !isUsable(menu) || !isInside(menu, scope)) continue;
+    const button = openerOf(menu);
+    // A button that is switched off by now still has its menu after it.
+    if (!button || !isUsable(button) || !isInside(button, scope) || isInside(button, menu)) continue;
+    menusOf.set(button, [...(menusOf.get(button) ?? []), menu]);
+    atButton.add(menu);
+  }
+
   const stops = stopsIn([scope]);
+  if (guessed.some((menu) => stops.some((el) => isInside(el, menu)))) unsure.add(OPENER_UNKNOWN);
   const counted = new Set<Element>();
   const once = stops.filter((el) => {
     if (counted.has(el)) return false;
@@ -139,7 +170,13 @@ function tabindexOf(el: Element): number {
 // With reading-flow the Tab key goes by the layout. It only does something in these.
 function setsOwnOrder(el: Element): boolean {
   const style = getComputedStyle(el) as CSSStyleDeclaration & { readingFlow?: string };
-  return (style.readingFlow ?? "normal") !== "normal" && /flex|grid|block|flow-root/.test(style.display) && el.childElementCount > 1 && el.checkVisibility();
+  return (style.readingFlow ?? "normal") !== "normal" && /flex|grid|block|flow-root/.test(style.display) && el.checkVisibility();
+}
+
+// Drawings do not know it themselves.
+function isEdited(el: Element): boolean {
+  for (let n: Element | null = el; n; n = n.parentElement) if (n instanceof HTMLElement) return n.isContentEditable;
+  return false;
 }
 
 // Chrome also stops at an area that scrolls when nothing inside it can be reached.

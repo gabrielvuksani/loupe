@@ -6,13 +6,12 @@ import type { AnimationProbe } from "../motion";
 import type { A11yNode, Audit, ElementPacket, ElementSnapshot, Finding, Severity } from "../types";
 import { captureElement, capturePage, nameWithoutTyped } from "./capture";
 import { activeElement, describe, elementsIn, find, findAll, isClear, isShown, letterColor, openModal, OVERLAY_TAG, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Place, type Seen } from "./selector";
-import { tabOrder } from "./tab-order";
+import { CONTROLS, holdsPage, tabOrder } from "./tab-order";
 import { typedOnPage } from "./typed";
 
 // WCAG 2.0, 2.1 and 2.2, levels A and AA.
 const WCAG_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 const SEVERITY: Record<string, Severity> = { critical: "high", serious: "high", moderate: "medium", minor: "low" };
-const CONTROLS = "a[href], button, input:not([type=hidden]), select, textarea, summary";
 
 const TEXT_INPUTS = new Set(["text", "search", "url", "tel", "password", "email", "number"]);
 
@@ -58,6 +57,8 @@ export function createInPage(axe: Axe) {
   // The controls that keyboard focus has been on since these checks were loaded.
   const visited = new WeakSet<Element>();
   let top: HTMLElement | null = null;
+  // The control that focus was on when it was last asked for.
+  let current: Element | null = null;
   // axe can only do one thing at a time.
   let last: Promise<unknown> = Promise.resolve();
   const inTurn = <T>(job: () => Promise<T>): Promise<T> => {
@@ -130,13 +131,20 @@ export function createInPage(axe: Axe) {
     // The control with keyboard focus, or null when nothing has it.
     focused: () => {
       top?.remove();
-      const el = activeElement();
-      if (el) visited.add(el);
-      return focusOn(el);
+      current = activeElement();
+      if (current) visited.add(current);
+      return focusOn(current);
     },
     // How many stops of the Tab key have not had focus yet. A frame cannot be looked into from here.
-    notVisited: (): number => tabOrder().stops.filter(({ el }) => el.localName !== "iframe" && !visited.has(el)).length,
+    notVisited: (): number => tabOrder().stops.filter(({ el }) => !holdsPage(el) && !visited.has(el)).length,
     blur: () => (activeElement() as HTMLElement | null)?.blur(),
+    // Gives focus back to that control. After a key press, Chrome shows it the same way as for the key.
+    focusAgain: () => (current as HTMLElement | null)?.focus({ preventScroll: true }),
+    // Where focus is now, compared with that control. Asking does not count as a visit.
+    focusIsOn: (): "it" | "something else" | "nothing" => {
+      const el = activeElement();
+      return isNothing(el) ? "nothing" : el === current ? "it" : "something else";
+    },
     // `seen` is filled with the elements that were found.
     audit: (system?: DesignSystem, seen?: Seen): Promise<Audit> =>
       inTurn(async () => {
@@ -163,7 +171,7 @@ function lookThrough(axe: Axe, scope: Element, typed: readonly string[], locate:
     for (const el of elementsIn(scope)) {
       if (!isShown(el)) continue;
       checked++;
-      if (el.matches("iframe, frame")) frames++;
+      if (holdsPage(el)) frames++;
       const facts = factsFor(axe, el);
       const problems = facts ? elementNotes(facts) : [];
       if (problems.length) {
@@ -480,10 +488,12 @@ function runningAnimations(): AnimationProbe[] {
   });
 }
 
-function focusOn(el: Element | null): (Place & { box: { x: number; y: number; width: number; height: number }; typing: boolean }) | null {
-  if (!el || el === document.body || el === document.documentElement) return null;
+const isNothing = (el: Element | null): el is null => !el || el === document.body || el === document.documentElement;
+
+function focusOn(el: Element | null): (Place & { box: { x: number; y: number; width: number; height: number }; typing: boolean; frame: boolean }) | null {
+  if (isNothing(el)) return null;
   const { x, y, width, height } = el.getBoundingClientRect();
-  return { ...describe(el), box: { x, y, width, height }, typing: showsCursor(el) };
+  return { ...describe(el), box: { x, y, width, height }, typing: showsCursor(el), frame: Boolean(holdsPage(el)) };
 }
 
 // A blinking cursor says where focus is. A field that cannot be changed has none, and a page can make

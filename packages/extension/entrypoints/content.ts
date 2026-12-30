@@ -1,4 +1,4 @@
-import { addressOf, childrenOf, elementPrompt, isFailure, isInside, isShown, nothingSeen, rememberOpeners, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
+import { addressOf, childrenOf, elementPrompt, holdsPage, isFailure, isInside, isShown, nothingSeen, rememberOpeners, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
 import type { AppliedChange, InPage } from "@loupe/engine/in-page";
 import { simulate } from "./lib/color-vision";
 import { replyWith, type CheckId, type PageState, type Picture, type Preview, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
@@ -413,7 +413,7 @@ export default defineContentScript({
       const { stops, unsure } = numbered ? { stops: [], unsure: [] } : (await checks()).tabOrder(openers);
       overlay.numbers(stops);
       numbered = !numbered;
-      return { ...state(), frames: stops.some(({ el }) => el.localName === "iframe"), unsure };
+      return { ...state(), frames: stops.some(({ el }) => holdsPage(el)), unsure };
     }
 
     async function answer(message: ToPage): Promise<unknown> {

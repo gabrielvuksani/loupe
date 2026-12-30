@@ -120,20 +120,23 @@ export function activeElement(): Element | null {
   return el;
 }
 
-const isModal = (el: Element): boolean => el.matches("dialog:modal");
+// A dialog or a menu counts as open when a person can see it and use it. A page can hide one or switch it
+// off, and leave it where it is.
+export const isUsable = (el: Element): boolean => el.checkVisibility({ checkVisibilityCSS: true }) && !closestAround(el, (n) => n.hasAttribute("inert"));
+const isModal = (el: Element): boolean => el.matches("dialog:modal") && isUsable(el);
 
-// What a press at this point would reach, also inside open shadow roots.
+// What a press at this point would reach, also inside web components.
 function reachedAt(x: number, y: number): Element | null {
   let el = document.elementFromPoint(x, y);
   for (let inner = el; inner; ) {
     el = inner;
-    inner = el.shadowRoot?.elementFromPoint(x, y) ?? null;
+    inner = anyShadowRoot(el)?.elementFromPoint(x, y) ?? null;
     if (inner === el) break;
   }
   return el;
 }
 
-// The modal dialog that is on top, or null. While it is open, everything outside it is out of reach.
+// The modal dialog that is on top, or null when there is none that a person can use. While it is open, everything outside it is out of reach.
 // With several open, nothing in the HTML says which one that is. What a press in the middle of the
 // window reaches does: it is in that dialog, or on the space around it, or there is no open dialog.
 export function openModal(): Element | null {
@@ -142,7 +145,7 @@ export function openModal(): Element | null {
   const top = reached && closestAround(reached, isModal);
   if (top || (reached && reached !== document.documentElement)) return top;
   // An empty page, or a dialog that lets a press beside it through.
-  const open = Array.from(elementsIn(document.documentElement)).filter(isModal).reverse();
+  const open = Array.from(elementsIn(document.documentElement, anyShadowRoot)).filter(isModal).reverse();
   const isOnTop = (dialog: Element): boolean => {
     const { left, top, width, height } = dialog.getBoundingClientRect();
     const el = reachedAt(left + width / 2, top + height / 2);

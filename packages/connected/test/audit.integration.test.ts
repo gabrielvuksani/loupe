@@ -461,6 +461,17 @@ describe("the exact element", () => {
   });
 });
 
+describe("a drawing whose boxes are links", () => {
+  // The way Mermaid 11 writes them.
+  const DRAWING = `<svg width="300" height="60"><a id="old" xlink:href="/x"><rect width="100" height="30"/><text y="20">Start</text></a><a id="new" href="/y"><rect x="150" width="100" height="30"/></a><a id="none"><rect y="40" width="9" height="9"/></a></svg>`;
+  it("gets the same notes about its links, whichever way their address is written", async () => {
+    const a = await audit(DRAWING);
+    expect(a.score).not.toBeNull();
+    const noted = a.findings.filter((f) => f.ruleId === "target-size" && f.category === "note").map((f) => f.selector);
+    expect(noted).toEqual(["#old", "#new"]);
+  });
+});
+
 describe("a whole page", () => {
   it("reports every failing element and every note, and counts what it looked at", async () => {
     const a = await audit(
@@ -745,6 +756,7 @@ describe("the order of the Tab key", () => {
       `const root = document.querySelector("x-dialog").attachShadow({ mode: "open" }); root.innerHTML = '${DIALOG}'; root.getElementById("dlg").showModal()`, ["ok", "no"]],
     ["two dialogs, the first in the HTML opened last", `<dialog id="late"><button id="yes">x</button></dialog>${DIALOG}`, `${SHOW}; late.showModal()`, ["yes"]],
     ["two dialogs and focus on neither", `<dialog id="late"><button id="yes">x</button></dialog>${DIALOG}`, `${SHOW}; late.showModal(); document.activeElement.blur()`, ["yes"]],
+    ["a dialog that is open and that nobody can see", `<button id="behind">x</button>${DIALOG}`, `${SHOW}; dlg.style.display = "none"`, []],
     ["a dialog opened from a dialog around it", `<dialog id="dlg"><button id="ok">ok</button><dialog id="sure"><button id="yes">x</button></dialog></dialog>`, `${SHOW}; sure.showModal()`, ["yes"]],
   ])("stays inside %s, as the real key does", async (_name, body, script, expected) => {
     await page.goto("about:blank");
@@ -785,8 +797,23 @@ describe("the order of the Tab key", () => {
     const menu = [expect.stringMatching(/^loupe does not know which button opened the menu/)];
     expect(await unsure(`<button popovertarget="pop">x</button><button popovertarget="pop">y</button>${MENU}`, "pop.showPopover()")).toEqual(menu);
     expect(await unsure(`<button popovertarget="pop">x</button>${MENU}`)).toEqual([]);
-    // No button could have.
-    expect(await unsure(`<button>x</button><div popover id="pop"><button>y</button></div>`, "pop.showPopover()")).toEqual([]);
+    // A script can name any button as the one that did, and says so only at that moment.
+    expect(await unsure(`<button>x</button><div popover id="pop"><button>y</button></div>`, "pop.showPopover()")).toEqual(menu);
+    // It does not matter for one with nothing to stop at, like a short message.
+    expect(await unsure(`<button>x</button><div popover id="pop">Saved</div>`, "pop.showPopover()")).toEqual([]);
+    // The order is set by what is around a slot, by the element that holds a web component, or by a slot.
+    const root = (inner: string): string => `document.querySelector("x-r").attachShadow({ mode: "open" }).innerHTML = '${inner}'`;
+    const FLOW = "display:flex;flex-direction:row-reverse;reading-flow:flex-visual";
+    const two = `<button>a</button><button>b</button>`;
+    expect(await unsure(`<x-r>${two}</x-r>`, root(`<div style="${FLOW}"><slot></slot></div>`))).toEqual(flow);
+    expect(await unsure(`<x-r>${two}</x-r>`, root(`<slot style="${FLOW}"></slot>`))).toEqual(flow);
+    expect(await unsure(`<x-r style="${FLOW}"></x-r>`, root(two))).toEqual(flow);
+    expect(await unsure(`<x-r style="${FLOW}">${two}</x-r>`, root(`<slot></slot>`))).toEqual(flow);
+    // What is embedded from another address does not say what it is.
+    const embedded = [expect.stringMatching(/^loupe cannot tell if the Tab key stops at the embedded content on this page/)];
+    expect(await unsure(`<embed src="about:blank#x">`)).toEqual(embedded);
+    expect(await unsure(`<object data="data:text/html,x"></object>`)).toEqual(embedded);
+    expect(await unsure(`<object data="data:none/none,x"><button>instead</button></object><embed>`)).toEqual([]);
   });
 
   it("matches real presses through open shadow roots, slots and their own orders", async () => {
