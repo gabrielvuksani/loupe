@@ -37,16 +37,21 @@ afterEach(async () => {
 const cdp = async (page: Page, method: string, params = {}): Promise<unknown> => (await context.newCDPSession(page)).send(method as never, params as never);
 const tabIs = (panel: Page, path: string): Promise<{ id: number } | undefined> => panel.evaluate(`chrome.tabs.query({}).then((all) => all.find((t) => t.url === ${JSON.stringify(site.url + path)}))`);
 let pages = 0;
-// A page with a pick and an added picture that an agent has, and the panel beside it. Inspect is on.
-async function picked(): Promise<{ page: Page; path: string; panel: Page; pick(on: Page): Promise<void> }> {
+// A page with a pick and an added picture that an agent has, and the panel beside it. Inspect is on, but not in a
+// panel that was opened after the pick.
+async function picked({ openedLater = false } = {}): Promise<{ page: Page; path: string; panel: Page; pick(on: Page): Promise<void> }> {
   isServed = true;
   store.set(null);
   const path = `/app${++pages}`;
   const page = await context.newPage();
   await page.goto(site.url + path);
-  const panel = await openPanel(context);
-  await connectPanel(panel, project);
-  await page.bringToFront();
+  const openHere = async (): Promise<Page> => {
+    const panel = await openPanel(context);
+    await connectPanel(panel, project);
+    await page.bringToFront();
+    return panel;
+  };
+  let panel = await openHere();
   const pick = async (on: Page): Promise<void> => {
     const popover = await Popover.of(on);
     await panel.getByRole("button", { name: "Inspect element" }).click();
@@ -55,6 +60,13 @@ async function picked(): Promise<{ page: Page; path: string; panel: Page; pick(o
     await expect.poll(() => store.get()?.label, { timeout: 5000 }).toBe("p#one");
   };
   await pick(page);
+  if (openedLater) {
+    await panel.close();
+    await expect.poll(() => store.get(), { timeout: 5000 }).toBe(null);
+    panel = await openHere();
+    await expect.poll(() => store.get()?.label, { timeout: 5000 }).toBe("p#one");
+    await panel.getByRole("button", { name: "Inspect element" }).waitFor();
+  }
   await page.waitForTimeout(1100); // Chrome allows two pictures a second
   await panel.getByRole("button", { name: "Add a picture" }).click();
   await expect.poll(() => Boolean(store.get()?.screenshot), { timeout: 10_000 }).toBe(true);
@@ -70,8 +82,7 @@ const WAYS: Record<string, (page: Page, panel: Page, path: string) => Promise<un
   "one of Chrome's own pages": (page) => page.goto("chrome://version"),
 };
 it.each(Object.keys(WAYS).flatMap((way) => [["in front", way], ["behind another tab", way]] as const))("%s, %s takes the pick and its picture from an agent and from the panel", async (where, way) => {
-  const { page, path, panel } = await picked();
-  await panel.getByRole("button", { name: "Stop inspecting" }).click();
+  const { page, path, panel } = await picked({ openedLater: true });
   const other = await context.newPage();
   await other.goto(`${site.url}/other`);
   if (where === "in front") await page.bringToFront();
