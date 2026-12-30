@@ -333,10 +333,10 @@ describe("a pick does not depend on its picture", () => {
   };
 
   it.each([
-    ["/silent", /^(?!.*No picture)/],
-    ["/half", /^(?!.*No picture)/],
+    ["/silent", /^(?!.*(took no picture|could not take))/],
+    ["/half", /^(?!.*(took no picture|could not take))/],
     // One that is stuck cannot say that nothing is typed in it.
-    ["/hangs", /No picture yet\. Something is typed on this page/],
+    ["/hangs", /Something is typed on this page, so loupe took no picture by itself/],
   ])("on a page with a frame that gives no answer (%s)", async (path, says) => {
     await quota();
     const page = await visit(path);
@@ -361,9 +361,9 @@ describe("a pick does not depend on its picture", () => {
       await page.mouse.click(10, 10);
       return popover.waitFor(/Copy for your agent/);
     };
-    expect(await pickAt(2)).toMatch(/No picture yet\. Chrome could not take one/);
+    expect(await pickAt(2)).toMatch(/Chrome could not take a picture when this was picked/);
     await page.keyboard.press("Escape");
-    expect(await pickAt(1)).not.toMatch(/No picture/);
+    expect(await pickAt(1)).not.toMatch(/took no picture|could not take/);
   });
 
   it("a picture that Chrome refused, because two came just before, is taken a moment later", async () => {
