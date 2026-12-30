@@ -410,6 +410,16 @@ describe("the text of an element", () => {
     ["buttons next to each other", `<button>Save</button><button>Cancel</button>`, "Save Cancel"],
     ["a word whose letters move one by one", [..."Hello"].map((c) => `<span style="display:inline-block">${c}</span>`).join(""), "Hello"],
     ["what lies over a corner", `Cart<span style="position:absolute;top:0">2</span>`, "Cart 2"],
+    ["room before a piece of a line", `Order 12<span style="margin-left:24px">34 items</span>`, "Order 12 34 items"],
+    ["room after a piece of a line, and none before it", `Dis<b style="margin-right:4px">count</b>10<i>%</i>`, "Discount 10%"],
+    ["a number with room before it", `Inbox<span style="margin-left:8px">3</span>`, "Inbox 3"],
+    ["room before a badge, and none after it", `Inbox<span style="display:inline-block;margin-left:6px">3</span>/9`, "Inbox 3/9"],
+    ["room in a line that reads from the right", `<p dir="rtl">\u05d0\u05d1<span style="margin-right:24px">\u05d2\u05d3</span>\u05d4</p>`, "\u05d0\u05d1 \u05d2\u05d3\u05d4"],
+    ["a sign that is moved a little", `10<small style="margin-left:2px">%</small>`, "10%"],
+    ["a highlighted part of a word", `Dis<mark style="padding:0 4px;border:1px solid">cou</mark>nt`, "Discount"],
+    ["a highlighted part whose padding is taken back", `Dis<mark style="display:inline-block;padding:0 4px;margin:0 -4px">cou</mark>nt`, "Discount"],
+    ["an empty piece that is not shown", `Dis<span style="display:none"></span>count`, "Discount"],
+    ["words that are not shown", `Save<span hidden>Saving</span><i>d</i>`, "Saved"],
   ])("has a space where the page shows another line or box, and only there: %s", async (_name, body, text) => {
     await load(`<section id="t">${body}</section>`);
     expect((await inspect("#t")).text).toBe(text);

@@ -180,7 +180,7 @@ function nodesIn<T extends CharacterData>(root: Element, what: number): T[] {
 }
 
 // The text of an element or of such a copy, up to about this many letters, with a space wherever the page shows
-// another line or another box.
+// another line, another box or room between two pieces. A piece that is not shown is left out.
 export function textOf(el: Element, most = Infinity): string {
   const pieces: string[] = [];
   let letters = 0;
@@ -191,10 +191,13 @@ export function textOf(el: Element, most = Infinity): string {
         pieces.push(node.data);
         letters += node.data.trim().length;
       } else if (node instanceof Element) {
-        const apart = standsApart(originals.get(node) ?? node) ? " " : "";
-        pieces.push(apart);
+        const live = originals.get(node) ?? node;
+        const style = getComputedStyle(live);
+        if (style.display === "none") continue;
+        const [before, after] = own(live).localName === "br" ? [true, true] : roomAround(style);
+        if (before) pieces.push(" ");
         read(node);
-        pieces.push(apart);
+        if (after) pieces.push(" ");
       }
     }
   };
@@ -202,13 +205,23 @@ export function textOf(el: Element, most = Infinity): string {
   return pieces.join("");
 }
 
-// A tag does not say so: a style can put blocks on one line, and the items of a row next to each other. Each
-// letter of a word can have a box too, and without any room at its sides that is still one word.
-function standsApart(el: Element): boolean {
-  if (own(el).localName === "br") return true;
-  const { display, marginLeft, marginRight, borderLeftWidth, borderRightWidth, paddingLeft, paddingRight } = getComputedStyle(el);
-  if (display.startsWith("inline-")) return [marginLeft, marginRight, borderLeftWidth, borderRightWidth, paddingLeft, paddingRight].some((width) => Number.parseFloat(width) > 0);
-  return !/^(inline|contents|ruby|math)$/.test(display);
+// Nearly as wide as a space. Less than that only moves a sign or a letter a little.
+const LEAST_ROOM_EM = 0.2;
+
+// Whether something shown like this stands apart from what is before it, and from what is after it. A tag does not
+// say so: a style can put blocks on one line, and the items of a row next to each other. On a line, only a margin
+// makes room around a piece: padding is inside it, as in a word with a highlighted part. Each letter of a word can
+// have a box too, and without any room at its sides that is still one word.
+function roomAround(style: CSSStyleDeclaration): [boolean, boolean] {
+  const { display, fontSize, marginInlineStart, marginInlineEnd, borderInlineStartWidth, borderInlineEndWidth, paddingInlineStart, paddingInlineEnd } = style;
+  const sum = (...widths: string[]): number => widths.reduce((all, width) => all + (Number.parseFloat(width) || 0), 0);
+  if (display === "inline") {
+    const least = Number.parseFloat(fontSize) * LEAST_ROOM_EM;
+    return [sum(marginInlineStart) >= least, sum(marginInlineEnd) >= least];
+  }
+  if (display.startsWith("inline-")) return [sum(marginInlineStart, borderInlineStartWidth, paddingInlineStart) > 0, sum(marginInlineEnd, borderInlineEndWidth, paddingInlineEnd) > 0];
+  const isBlock = !/^(contents|ruby|math)$/.test(display);
+  return [isBlock, isBlock];
 }
 
 // Takes them out of every text and attribute in such a copy.
