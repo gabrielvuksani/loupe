@@ -61,9 +61,25 @@ export function createInPage(axe: Axe) {
   // The controls that keyboard focus has been on since these checks were loaded.
   const visited = new WeakSet<Element>();
   let top: HTMLElement | null = null;
-  // The control that focus was on when it was last asked for.
+  // The control that focus was on when it was last asked for, or that is looked at again.
   let current: Element | null = null;
-  let scrolled = false;
+  // Controls to look at again, each with where it was and how far everything on the page was scrolled then.
+  const kept: Array<{ el: Element; at: DOMRect; scrolled: Map<Element, ScrollToOptions> }> = [];
+  // An element of loupe's own takes focus. The number makes it the very first stop of the Tab key.
+  const takeFocus = (): void => {
+    top = document.createElement(OVERLAY_TAG);
+    top.tabIndex = 1;
+    top.style.cssText = "all: initial; position: fixed;";
+    (openModal() ?? document.body).prepend(top);
+    top.focus({ preventScroll: true });
+  };
+  const blur = (): void => {
+    const el = activeElement();
+    if (el) (own(el) as HTMLElement).blur();
+  };
+  const focusAgain = (): void => {
+    if (current) (own(current) as HTMLElement).focus({ preventScroll: true });
+  };
   // axe can only do one thing at a time.
   let last: Promise<unknown> = Promise.resolve();
   const inTurn = <T>(job: () => Promise<T>): Promise<T> => {
@@ -131,23 +147,8 @@ export function createInPage(axe: Axe) {
     runningAnimations,
     // The next press of the Tab key starts at the top of the page, or of the open dialog. Chrome goes on
     // from where focus was last, or from the part an address points to, also when nothing has focus now.
-    // An element of loupe's own takes that place. The number makes it the very first, and it has to
-    // stay until the key is pressed.
-    focusTheTop: (): void => {
-      top = document.createElement(OVERLAY_TAG);
-      top.tabIndex = 1;
-      top.style.cssText = "all: initial; position: fixed;";
-      (openModal() ?? document.body).prepend(top);
-      top.focus({ preventScroll: true });
-      // Also of a part of the page that scrolls by itself.
-      document.addEventListener("scroll", () => void (scrolled = true), { capture: true, passive: true });
-    },
-    // Whether anything has scrolled since this was last asked.
-    hasScrolled: (): boolean => {
-      const has = scrolled;
-      scrolled = false;
-      return has;
-    },
+    // So an element of loupe's own takes that place, and it has to stay until the key is pressed.
+    focusTheTop: takeFocus,
     // The control with keyboard focus, or null when nothing has it.
     focused: () => {
       top?.remove();
@@ -157,13 +158,35 @@ export function createInPage(axe: Axe) {
     },
     // How many stops of the Tab key have not had focus yet. A frame cannot be looked into from here.
     notVisited: (): number => tabOrder().stops.filter(({ el }) => !holdsPage(el) && !visited.has(el)).length,
-    blur: (): void => {
-      const el = activeElement();
-      if (el) (own(el) as HTMLElement).blur();
+    blur,
+    // Remembers where that control is, to look at it again later. The number asks for it.
+    keep: (): number => kept.push({ el: current!, at: own(current!).getBoundingClientRect(), scrolled: scrolledParts() }) - 1,
+    // Scrolls the page and everything in it to where it was for that control.
+    scrollBack: (n: number): void => {
+      const { scrolled } = kept[n]!;
+      for (const part of scrolledParts().keys()) if (!scrolled.has(part)) scrollAtOnce(part, { left: 0, top: 0 });
+      for (const [part, place] of scrolled) scrollAtOnce(part, place);
+    },
+    // Whether that control is in its place again, and nothing has focus. A list that only keeps the rows on screen
+    // has made a new one by now, and the selector finds that.
+    isBack: ({ n, selector }: { n: number; selector: string }): boolean => {
+      const { el, at } = kept[n]!;
+      const isThere = (one: Element | null): boolean => {
+        const now = one && own(one).getBoundingClientRect();
+        return now !== null && Math.abs(now.x - at.x) < 1 && Math.abs(now.y - at.y) < 1;
+      };
+      const there = [el, find(selector)].find(isThere) ?? null;
+      if (there) current = there;
+      return there !== null && isNothing(activeElement());
     },
     // Gives focus back to that control. After a key press, Chrome shows it the same way as for the key.
-    focusAgain: (): void => {
-      if (current) (own(current) as HTMLElement).focus({ preventScroll: true });
+    focusAgain,
+    // Focus goes from that control to another one, as it does for a person. That one is loupe's own, and goes.
+    moveOn: (): void => {
+      focusAgain();
+      takeFocus();
+      top?.remove();
+      blur();
     },
     // Where focus is now, compared with that control. Asking does not count as a visit.
     focusIsOn: (): "it" | "something else" | "nothing" => {
@@ -510,6 +533,18 @@ function runningAnimations(): AnimationProbe[] {
     return [{ ...describe(el, typed), name: (animation as CSSAnimation).animationName ?? animation.id ?? "scripted" }];
   });
 }
+
+// Everything that is scrolled now, the page itself too, and how far.
+function scrolledParts(): Map<Element, ScrollToOptions> {
+  const parts = new Map<Element, ScrollToOptions>();
+  for (const el of elementsIn(document.documentElement)) {
+    const { scrollLeft: left, scrollTop: top } = own(el);
+    if (left || top) parts.set(el, { left, top });
+  }
+  return parts;
+}
+// Also where the page's styles would make a slow movement of it.
+const scrollAtOnce = (part: Element, place: ScrollToOptions): void => own(part).scrollTo({ ...place, behavior: "instant" });
 
 const isNothing = (el: Element | null): el is null => !el || el === document.body || el === document.documentElement;
 

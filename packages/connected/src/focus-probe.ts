@@ -11,6 +11,8 @@ const MAX_PRESSES = MAX_CONTROLS * 3;
 const MAX_STOPS = 15;
 const MARGIN = 40; // Room for a ring on a wrapper, or a hidden input's visible label.
 const MIN_PIXELS = 10;
+// How long after focus has gone a page may take a ring away.
+const LATE_RING_MS = 1000;
 
 // Why nobody can say what focus did to a control.
 type Unclear = "changes" | "moves focus" | "cannot focus";
@@ -26,20 +28,13 @@ const controls = (n: number): string => `${n} control${n === 1 ? "" : "s"}`;
 // is. `notChecked` says what was not reached or could not be told.
 export async function probeFocus(page: Page, beside: Beside): Promise<{ probes: FocusProbe[]; notChecked: string[] }> {
   const probes: FocusProbe[] = [];
+  const suspects: Suspect[] = [];
   const seen = new Set<string>();
   const unclear: Record<Unclear, number> = { changes: 0, "moves focus": 0, "cannot focus": 0 };
-  const notChecked = (more: string[]): string[] => [
-    ...(Object.keys(WHY) as Unclear[]).filter((why) => unclear[why]).map((why) => `Keyboard focus on ${controls(unclear[why])}, because ${WHY[why](unclear[why])}.`),
-    ...more,
-  ];
+  let rest = "";
   let last = "";
   let stops = 0;
   await beside(() => __loupe.focusTheTop());
-  // The last picture in which nothing had focus, unless the page has scrolled since.
-  let before: Buffer | null = await picture(page);
-  await beside(() => __loupe.hasScrolled());
-  // A control without a ring that could not be compared with a picture from before.
-  let doubt: { probe: FocusProbe; look: Look } | null = null;
   for (let presses = 0; presses < MAX_PRESSES; ) {
     await page.keyboard.press("Tab");
     const at = await beside(() => __loupe.focused());
@@ -49,31 +44,72 @@ export async function probeFocus(page: Page, beside: Beside): Promise<{ probes: 
     presses++;
     if (at.frame) continue;
     if (seen.has(at.selector)) break;
-    if (seen.size === MAX_CONTROLS) return { probes, notChecked: notChecked([`Keyboard focus after the first ${MAX_CONTROLS} controls.`]) };
+    if (seen.size === MAX_CONTROLS) {
+      rest = `Keyboard focus after the first ${MAX_CONTROLS} controls.`;
+      break;
+    }
     seen.add(at.selector);
     [last, stops] = [at.selector, 1];
+    const probe = { selector: at.selector, label: at.label, changed: true };
     // A text field shows a blinking cursor, which WCAG accepts.
     if (at.typing) {
-      probes.push({ selector: at.selector, label: at.label, changed: true });
+      probes.push(probe);
       continue;
     }
-    const look = await lookAt(page, beside, at.box);
-    if (look.scrolled) before = doubt = null;
-    // A script can take a ring away some time after focus has gone, and then both pictures of its control have it.
-    // One from before it had focus does not, and neither does one from when the next control had it.
-    if (doubt && look.without && differ(doubt.look.withFocus, look.without, doubt.look.near)) {
-      probes.splice(probes.indexOf(doubt.probe), 1);
-      unclear.changes++;
+    const { changed, withFocus, near } = await lookAt(page, beside, at.box);
+    if (typeof changed === "string") {
+      unclear[changed]++;
+      continue;
     }
-    const changed = look.changed === false && before && differ(look.withFocus, before, look.near) ? "changes" : look.changed;
-    const probe = { selector: at.selector, label: at.label, changed: changed === true };
-    if (typeof changed === "string") unclear[changed]++;
-    else probes.push(probe);
-    doubt = changed === false && !before ? { probe, look } : null;
-    before = look.without;
+    probes.push(probe);
+    if (!changed) suspects.push({ probe, withFocus, near, place: await beside(() => __loupe.keep()) });
   }
-  const missed = await beside(() => __loupe.notVisited());
-  return { probes, notChecked: notChecked(missed ? [`Keyboard focus on ${controls(missed)} that the Tab key did not reach.`] : []) };
+  if (!rest) {
+    const missed = await beside(() => __loupe.notVisited());
+    if (missed) rest = `Keyboard focus on ${controls(missed)} that the Tab key did not reach.`;
+  }
+  const doubtful = await lookAgain(page, beside, suspects);
+  unclear.changes += doubtful.size;
+  const reasons = (Object.keys(WHY) as Unclear[]).filter((why) => unclear[why]).map((why) => `Keyboard focus on ${controls(unclear[why])}, because ${WHY[why](unclear[why])}.`);
+  return { probes: probes.filter((p) => !doubtful.has(p)), notChecked: [...reasons, ...(rest ? [rest] : [])] };
+}
+
+// A control that looks the same with and without focus.
+interface Suspect {
+  probe: FocusProbe;
+  withFocus: Buffer;
+  near: Area;
+  // What the page knows it by.
+  place: number;
+}
+
+// A script can take a ring away some time after focus has gone, and then both pictures of its control have it. So
+// every suspect is looked at again at the end, where it was, before anything has focus once more: that would bring
+// such a ring back. When its place still looks as it did with focus, the ring is missing. Returns those of which
+// nobody can say it, because the place looks different by now, or the control is somewhere else.
+async function lookAgain(page: Page, beside: Beside, suspects: readonly Suspect[]): Promise<Set<FocusProbe>> {
+  const doubtful = new Set<FocusProbe>();
+  if (!suspects.length) return doubtful;
+  await beside(() => __loupe.blur());
+  // The only wait, and there is one for all of them. The last controls had focus a moment ago, and no picture can
+  // say whether a ring is still going to go.
+  await new Promise((done) => setTimeout(done, LATE_RING_MS));
+  const isAsWithFocus = async ({ probe: { selector }, withFocus, near, place }: Suspect): Promise<boolean> => {
+    const now = await picture(page);
+    return (await beside((control) => __loupe.isBack(control), { n: place, selector })) && !differ(withFocus, now, near);
+  };
+  for (const suspect of suspects) {
+    await beside((n) => __loupe.scrollBack(n), suspect.place);
+    let isMissing = await isAsWithFocus(suspect);
+    // So far focus went nowhere from here. Some pages only take a ring away when it goes on to something else.
+    if (isMissing) {
+      await beside(() => __loupe.moveOn());
+      isMissing = await isAsWithFocus(suspect);
+    }
+    if (isMissing) suspect.probe.changed = false;
+    else doubtful.add(suspect.probe);
+  }
+  return doubtful;
 }
 
 const picture = (page: Page): Promise<Buffer> => page.screenshot({ animations: "disabled" });
@@ -82,11 +118,7 @@ const differ = (a: Buffer, b: Buffer, area?: Area): boolean => !a.equals(b) && v
 interface Look {
   changed: boolean | Unclear;
   withFocus: Buffer;
-  // The last one with focus nowhere. Null when the page did not leave it there.
-  without: Buffer | null;
   near: Area;
-  // The page moved under it to show this control.
-  scrolled: boolean;
 }
 
 // Compares pictures: with focus, without, without again, and with focus again. The two without it have to be
@@ -97,27 +129,22 @@ async function lookAt(page: Page, beside: Beside, box: { x: number; y: number; w
   const focusIsOn = () => beside(() => __loupe.focusIsOn());
   const near: Area = { left: box.x - MARGIN, top: box.y - MARGIN, right: box.x + box.width + MARGIN, bottom: box.y + box.height + MARGIN };
   const withFocus = await picture(page);
-  const scrolled = await beside(() => __loupe.hasScrolled());
-  let without: Buffer | null = null;
-  const look = (changed: Look["changed"]): Look => ({ changed, withFocus, without, near, scrolled });
+  const look = (changed: Look["changed"]): Look => ({ changed, withFocus, near });
   if ((await focusIsOn()) !== "it") return look("moves focus");
   await beside(() => __loupe.blur());
-  const first = await picture(page);
+  const without = await picture(page);
   // Some dialogs take focus back as soon as it leaves.
   if ((await focusIsOn()) !== "nothing") return look("moves focus");
-  without = first;
-  const area = differ(withFocus, first, near) ? near : undefined;
-  const changed = area !== undefined || differ(withFocus, first);
-  // Far from the control it has to come and go twice. Something that blinks can match once. Without any
-  // change, one more look without focus: a ring can stay for a moment.
-  for (const focused of !changed ? [false] : area ? [false, true] : [false, true, false, true]) {
+  const area = differ(withFocus, without, near) ? near : undefined;
+  if (!area && !differ(withFocus, without)) return look(false);
+  // Far from the control it has to come and go twice. Something that blinks can match once.
+  for (const focused of area ? [false, true] : [false, true, false, true]) {
     await (focused ? beside(() => __loupe.focusAgain()) : beside(() => __loupe.blur()));
     const now = await picture(page);
     const on = await focusIsOn();
     if (focused && on === "nothing") return look("cannot focus");
     if (on !== (focused ? "it" : "nothing")) return look("moves focus");
-    if (!focused) without = now;
-    if (differ(focused ? withFocus : first, now, area)) return look("changes");
+    if (differ(focused ? withFocus : without, now, area)) return look("changes");
   }
-  return look(changed);
+  return look(true);
 }

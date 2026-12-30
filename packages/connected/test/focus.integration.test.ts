@@ -159,7 +159,7 @@ async function probeWithClock(body: string, at: (picture: number) => string, cha
   await page.setContent(html(body, CSS));
   const beside = await loadChecks(page);
   const take = page.screenshot.bind(page);
-  let taken = -1; // The very first one is from before anything has focus.
+  let taken = 0;
   page.screenshot = async (options) => {
     await page.$eval("#clock", change, at(taken++));
     return take(options);
@@ -207,12 +207,15 @@ it("does not call a ring missing when it is still there for a moment after focus
 
 // Each of these gives its button a ring by a script, and takes it off some time after focus has gone.
 const RING = `const on = (el) => (el.style.outline = "5px solid #2563eb"), off = (el) => (el.style.outline = "");`;
+const [NONE, OTHERS] = [`<button id="none">None</button>`, `<input id="mail" aria-label="Email"><button id="other">Other</button>`];
 it.each([
-  ["five seconds later", `${RING} a.onfocus = () => on(a); a.onblur = () => setTimeout(off, 5000, a)`],
-  ["once something else has focus", `${RING} a.onfocus = () => on(a); document.addEventListener("focusin", (e) => e.target !== a && off(a))`],
-])("does not call a ring missing that the page takes away %s, and still finds the one that is", async (_name, script) => {
+  // At the end, or a slow computer takes a picture of another one just as the ring goes.
+  ["600 ms later", `${RING} a.onfocus = () => on(a); a.onblur = () => setTimeout(off, 600, a)`, `${NONE}${OTHERS}<button id="a">a</button>`],
+  ["once something else has focus", `${RING} a.onfocus = () => on(a); document.addEventListener("focusin", (e) => e.target !== a && off(a))`, `<button id="a">a</button>${NONE}${OTHERS}`],
+  ["only when focus goes on to something else", `${RING} a.onfocus = () => on(a); a.onblur = (e) => e.relatedTarget && off(a)`, `<button id="a">a</button>${NONE}${OTHERS}`],
+])("does not call a ring missing that the page takes away %s, and still finds the one that is", async (_name, script, among) => {
   expect(await probe(`<button id="a">a</button>`, script)).toEqual({ order: [], unchanged: [], notChecked: [MOVES] });
-  expect(await probe(`<button id="a">a</button><button id="none">None</button><input id="mail" aria-label="Email"><button id="last">Last</button>`, script)).toEqual({ order: ["#none", "#mail", "#last"], unchanged: ["#none", "#last"], notChecked: [MOVES] });
+  expect(await probe(among, script)).toEqual({ order: ["#none", "#mail", "#other"], unchanged: ["#none", "#other"], notChecked: [MOVES] });
 });
 
 it("nor one further down, where the page had to scroll first", async () => {
@@ -222,6 +225,58 @@ it("nor one further down, where the page had to scroll first", async () => {
   // Also when it is a part of the page that scrolls.
   const pane = `<button id="top">Top</button><div style="height:500px;overflow:auto"><h2 style="margin-top:900px">Part</h2><button id="a">a</button><button id="ring">Ring</button><button id="none">None</button></div><style>#ring:focus-visible{outline:3px solid #2563eb}</style>`;
   expect(await probe(pane, script)).toEqual({ order: ["#top", "#ring", "#none"], unchanged: ["#top", "#none"], notChecked: [MOVES] });
+});
+
+// All of these go by one rule: once nothing has focus, does the place look as it did with focus?
+const LATE = `${RING} a.onfocus = () => on(a); a.onblur = () => setTimeout(off, 600, a)`;
+const far = (inner: string): string => `<h2 style="margin-top:1500px">Part</h2>${inner}`;
+const top = `<button id="top">Top</button>`;
+it.each([
+  ["a text field", `${top}${far(`<button id="a">a</button><input id="mail" aria-label="Email">`)}`, ["#top", "#mail"], ["#top"]],
+  ["another scroll", `${top}${far(`<button id="a">a</button>`)}${far(`<button id="b">b</button>`)}`, ["#top", "#b"], ["#top", "#b"]],
+  ["nothing", `${top}${far(`<button id="a">a</button>`)}`, ["#top"], ["#top"]],
+  ["another scroll, in a part of the page that scrolls", `${top}<div style="height:500px;overflow:auto">${far(`<button id="a">a</button>`)}${far(`<button id="b">b</button>`)}</div>`, ["#top", "#b"], ["#top", "#b"]],
+])("does not call a ring missing that goes a moment later, when the page had to scroll and %s comes after it", async (_name, body, order, unchanged) => {
+  expect(await probe(body, LATE)).toEqual({ order, unchanged, notChecked: [MOVES] });
+});
+
+it("finds a missing ring after a field that says what is wrong with it", async () => {
+  const form = `<form><label for="m">Email</label><input id="m" required><p id="say"></p><button type="button" id="go">Sign up</button></form>`;
+  expect(await probe(form, `m.onblur = () => { if (!m.value) say.textContent = "Please fill this in"; }`)).toEqual({ order: ["#m", "#go"], unchanged: ["#go"], notChecked: [] });
+});
+
+it("finds each missing ring again where it was, in a page and in parts of it that are scrolled by now", async () => {
+  const list = (id: string): string => `<div style="height:200px;overflow:auto">${[1, 2, 3].map((n) => `<button id="${id}${n}" style="margin:150px 10px">${id}${n}</button>`).join("")}</div>`;
+  const all = ["a1", "a2", "a3", "b1", "b2", "b3", "end"].map((id) => `#${id}`);
+  expect(await probe(`${list("a")}${far(list("b"))}${far(`<button id="end">end</button>`)}`)).toEqual({ order: all, unchanged: all, notChecked: [] });
+});
+
+it("finds them also in a list that only keeps the rows on screen", async () => {
+  const list = `<div id="list" style="height:300px;overflow:auto"><div id="rows" style="height:720px;position:relative"></div></div>`;
+  const draw = `const draw = () => {
+    const first = Math.floor(list.scrollTop / 60), on = (i) => i >= first - 1 && i <= first + 7;
+    for (const row of [...rows.children]) if (!on(+row.id.slice(1)) && row !== document.activeElement) row.remove();
+    for (let i = 0; i < 12; i++) if (on(i) && !document.getElementById("r" + i)) {
+      const row = Object.assign(document.createElement("button"), { id: "r" + i, textContent: "Row " + i });
+      row.style.cssText = "position:absolute;margin:0;height:40px;top:" + i * 60 + "px";
+      rows.insertBefore(row, [...rows.children].find((other) => +other.id.slice(1) > i) ?? null);
+    }
+  }; draw(); list.onscroll = draw`;
+  const all = Array.from({ length: 12 }, (_, i) => `#r${i}`);
+  expect(await probe(list, draw)).toEqual({ order: all, unchanged: all, notChecked: [] });
+});
+
+it("says that it could not check a control that is somewhere else by the end, also when its place looks the same", async () => {
+  const body = `<p id="say"></p><button id="a">a</button><button id="b">b</button><button id="c">c</button>`;
+  expect(await probe(body, `b.onblur = () => (say.style.height = "300px")`)).toEqual({ order: ["#c"], unchanged: ["#c"], notChecked: ["Keyboard focus on 2 controls, because the page changes by itself."] });
+  const same = `<button id="a">Same</button><input id="mail" aria-label="Email">`;
+  expect(await probe(same, `mail.onblur = () => { const other = a.cloneNode(true); other.id = "other"; other.tabIndex = -1; a.before(other); a.style.marginTop = "200px"; }`)).toEqual({ order: ["#mail"], unchanged: [], notChecked: [MOVES] });
+});
+
+it("does not call a ring missing when the page puts focus back before the last look", async () => {
+  // The first two pictures are with focus and without. The ring is still there, and in the third it is there again.
+  const found = await probeWithClock(`<button id="a" style="outline:5px solid #2563eb">a</button><p id="clock"></p>`, (n) => String(n), (_el, n) => void (n === "2" && document.getElementById("a")!.focus()));
+  expect(found).toEqual({ order: [], unchanged: [], notChecked: [MOVES] });
 });
 
 it("says so when loupe itself cannot give a control focus again", async () => {
