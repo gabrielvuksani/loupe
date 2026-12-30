@@ -246,7 +246,8 @@ async function quick<M extends ToPage>(message: M, then: (reply: Replies[M["type
 // ---------- the page says what it is doing ----------
 function onPageState(id: number, state: PageState): void {
   const tab = tabFor(id);
-  if (tab.page !== undefined && tab.page !== state.page) startOver(id, tab);
+  // A page that could not be checked had no loupe in it. This is another one, or that one at last.
+  if ((tab.page !== undefined && tab.page !== state.page) || (tab.page === undefined && tab.result.kind === "problem")) startOver(id, tab);
   else if (tab.page === undefined) pageGone(id);
   movedTo(id, state.url);
   Object.assign(tab, { page: state.page, inspecting: state.inspecting, numbered: state.numbered, vision: state.vision });

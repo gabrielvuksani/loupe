@@ -1728,6 +1728,18 @@ describe("no stuck or silent states", () => {
     expect(await panel.locator(".spinner").count()).toBe(0);
   });
 
+  it("starts over when that tab goes on to a page that can be checked", async () => {
+    const { page, panel } = await open("/other");
+    await page.goto("chrome://version");
+    await page.bringToFront();
+    await panel.getByRole("button", { name: "Scan page" }).click();
+    await panel.getByRole("heading", { name: "loupe can't check this page" }).waitFor();
+    await page.goto(`${site.url}/other`);
+    await panel.getByText("Scan the page, or inspect one element, to see what loupe finds.").waitFor({ timeout: 5000 });
+    expect(await panel.locator("#status").textContent()).toBe("");
+    await scan(panel);
+  });
+
   it("a form with a field called like something loupe asks for stops nothing", async () => {
     const { page, panel, popover } = await open("/filter");
     await panel.getByRole("button", { name: "Focus order" }).click();
