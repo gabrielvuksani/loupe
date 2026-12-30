@@ -1,5 +1,5 @@
 import { own } from "./selector";
-import { EDGE, hasLettersOf, TYPED, TYPED_FIELD, withoutCopies, withoutCopiesAcross } from "./typed";
+import { EDGE, hasLettersOf, isInField, TYPED_FIELD, withoutCopies, withoutCopiesAcross } from "./typed";
 
 // One node of the tree axe keeps of a page. It takes the words of a name from these two.
 export interface AxeNode {
@@ -18,10 +18,9 @@ const OF_AXE = /^\s*(Submit|Reset)?\s*$/;
 // `tree` is any node of its tree.
 export function nameWithoutTyped(accessibleText: () => string, tree: AxeNode, typed: readonly string[]): string {
   // The texts axe has read, in that order, as far as they are cleaned.
-  const texts = new Map<Node, string>();
-  const readText = (node: Node, text: string): string => {
-    const { parentElement } = node;
-    if (!texts.has(node)) texts.set(node, parentElement && own(parentElement).closest(TYPED) ? "" : text);
+  const texts = new Map<Text, string>();
+  const readText = (node: Text, text: string): string => {
+    if (!texts.has(node)) texts.set(node, isInField(node) ? "" : text);
     return withEdges(texts.get(node)!);
   };
   const readWords = (words: string): string => withEdges(withoutCopies(words, typed));
@@ -40,12 +39,13 @@ export function nameWithoutTyped(accessibleText: () => string, tree: AxeNode, ty
 
 // Inside the spaces around it, because axe goes by those. Without any words there is nothing to mark.
 function withEdges(text: string): string {
-  const words = text.replaceAll(EDGE, "").trim();
-  return words ? text.replaceAll(EDGE, "").replace(words, () => EDGE + words + EDGE) : text;
+  const clean = text.replaceAll(EDGE, "");
+  const words = clean.trim();
+  return words ? clean.replace(words, () => EDGE + words + EDGE) : clean;
 }
 
 // Changes what axe reads from its own nodes, until `work` is done. The page is not touched.
-function whileReading<T>(tree: AxeNode, readText: (node: Node, text: string) => string, readWords: (words: string) => string, work: () => T): T {
+function whileReading<T>(tree: AxeNode, readText: (node: Text, text: string) => string, readWords: (words: string) => string, work: () => T): T {
   const kind = Object.getPrototypeOf(tree) as AxeNode;
   const attr = Object.getOwnPropertyDescriptor(kind, "attr") as TypedPropertyDescriptor<AxeNode["attr"]> | undefined;
   const props = Object.getOwnPropertyDescriptor(kind, "props") as TypedPropertyDescriptor<AxeNode["props"]> | undefined;

@@ -419,6 +419,8 @@ describe("the text of an element", () => {
     ["a highlighted part of a word", `Dis<mark style="padding:0 4px;border:1px solid">cou</mark>nt`, "Discount"],
     ["a highlighted part whose padding is taken back", `Dis<mark style="display:inline-block;padding:0 4px;margin:0 -4px">cou</mark>nt`, "Discount"],
     ["an empty piece that is not shown", `Dis<span style="display:none"></span>count`, "Discount"],
+    ["an empty piece without a letter size", `Dis<span style="font-size:0"></span>count`, "Discount"],
+    ["a piece in one without a letter size", `Dis<span style="font-size:0"><span style="font-size:16px">cou</span></span>nt`, "Discount"],
     ["words that are not shown", `Save<span hidden>Saving</span><i>d</i>`, "Saved"],
   ])("has a space where the page shows another line or box, and only there: %s", async (_name, body, text) => {
     await load(`<section id="t">${body}</section>`);
@@ -599,6 +601,7 @@ describe("everything that leaves the page goes through one door", () => {
   const namesOf = async (all: Named[]): Promise<string[]> => {
     await visit(`<div id="fields"></div><div id="at"></div>`);
     return page.evaluate(async (all) => {
+      customElements.define("x-editor", class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: "open" }).innerHTML = `<div contenteditable="true"><slot></slot></div>`; } });
       customElements.define("x-said", class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: "open" }).innerHTML = `<i>${this.dataset["v"]}</i>`; } });
       const [fields, at] = [document.getElementById("fields")!, document.getElementById("at")!];
       const names: string[] = [];
@@ -661,8 +664,26 @@ describe("everything that leaves the page goes through one door", () => {
       `<div id="of">Hi <span contenteditable="true">Jo</span> now</div><button id="t" aria-labelledby="of">x</button>`,
       `<div id="of">Hi <span contenteditable="true" role="textbox">Jo</span> now</div><button id="t" aria-labelledby="of">x</button>`,
       `${editor}<button id="t" aria-labelledby="part">Send</button>`,
+      // The word is in a component in the editor, and the editor is in a component around the word.
+      `<div id="of">Hi <span contenteditable="true"><x-said data-v="Jo"></x-said></span> now</div><button id="t" aria-labelledby="of">x</button>`,
+      `<div id="of">Hi <x-editor>Jo</x-editor> now</div><button id="t" aria-labelledby="of">x</button>`,
+      `<div id="of">Hi <x-editor><b>Jo</b></x-editor> now</div><button id="t" aria-labelledby="of">x</button>`,
     ];
-    expect(await namesOf(all.map((body) => ({ typed: [], body })))).toEqual(["Seatnow", "Hinow", "Hinow", "Send"]);
+    expect(await namesOf(all.map((body) => ({ typed: [], body })))).toEqual(["Seatnow", "Hinow", "Hinow", "Send", "Hinow", "Hinow", "Hinow"]);
+    // The same goes for the HTML and the text of something in there.
+    expect(await page.evaluate(async () => {
+      const { outerHTML, text } = await __loupe.inspect(document.querySelector("x-editor > b")!);
+      return [outerHTML, text];
+    })).toEqual(["<b></b>", undefined]);
+  });
+
+  // loupe marks the edges of what it has cleaned with a character that a page can have too, though only a script puts it there.
+  it("the character loupe marks words with does not let anything past when it is on the page", async () => {
+    await visit(`<input aria-label="Seat" value="447"><button id="t"><span></span><span role="slider" aria-valuenow="4471"></span></button>`);
+    for (const text of ["\0", " \0 ", "\0\0"]) {
+      await page.evaluate((text) => void (document.querySelector("#t span")!.textContent = text), text);
+      expect([text, (await inspect("#t")).a11y!.name]).toEqual([text, ""]);
+    }
   });
 
   it("a copy that is spread over several pieces is in no name, and what else could name the element does", async () => {

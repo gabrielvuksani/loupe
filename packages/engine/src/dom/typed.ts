@@ -1,4 +1,4 @@
-import { anyShadowRoot, elementsIn, OVERLAY_TAG, own } from "./selector";
+import { anyShadowRoot, closestAround, elementsIn, OVERLAY_TAG, own, parentOf } from "./selector";
 
 // What people typed stays on the page. This is the one place that knows which fields hold it, and how to find
 // the copies a page makes of it. The text, the HTML and the names go by that. A picture only asks if there is any.
@@ -24,6 +24,12 @@ export function typedIn(el: Element): string[] {
   if (!own(el).matches(TYPED_FIELD)) return [own(el).textContent ?? ""];
   const { files, value } = el as HTMLInputElement;
   return files ? Array.from(files, (f) => f.name) : [value ?? ""];
+}
+
+// Whether this is part of what somebody types in, also through the edge of a web component.
+export function isInField(node: Element | Text): boolean {
+  const el = node instanceof Text ? parentOf(node) : node;
+  return el !== null && closestAround(el, (n) => own(n).matches(TYPED)) !== null;
 }
 
 // Some libraries keep a choice in a text field of its own, for the form. What is in it is the site's.
@@ -194,7 +200,7 @@ export function copyWithoutFields(el: Element): Element {
   const [these, those] = [el, copy].map((root) => document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT)) as [TreeWalker, TreeWalker];
   while (these.nextNode() && those.nextNode()) originals.set(those.currentNode as Element, these.currentNode as Element);
   const fields = [...(own(copy).matches(TYPED) ? [copy] : []), ...own(copy).querySelectorAll(TYPED)];
-  if (own(el).closest(TYPED)) fields.push(copy);
+  if (isInField(el)) fields.push(copy);
   for (const field of fields) {
     own(field).removeAttribute("value");
     own(field).replaceChildren();
@@ -248,8 +254,9 @@ function roomAround(style: CSSStyleDeclaration): [boolean, boolean] {
   const { display, fontSize, marginInlineStart, marginInlineEnd, borderInlineStartWidth, borderInlineEndWidth, paddingInlineStart, paddingInlineEnd } = style;
   const sum = (...widths: string[]): number => widths.reduce((all, width) => all + (Number.parseFloat(width) || 0), 0);
   if (display === "inline") {
-    const least = Number.parseFloat(fontSize) * LEAST_ROOM_EM;
-    return [sum(marginInlineStart) >= least, sum(marginInlineEnd) >= least];
+    // Letters can be without a size, and then no margin at all would be enough.
+    const isRoom = (margin: number): boolean => margin > 0 && margin >= Number.parseFloat(fontSize) * LEAST_ROOM_EM;
+    return [isRoom(sum(marginInlineStart)), isRoom(sum(marginInlineEnd))];
   }
   if (display.startsWith("inline-")) return [sum(marginInlineStart, borderInlineStartWidth, paddingInlineStart) > 0, sum(marginInlineEnd, borderInlineEndWidth, paddingInlineEnd) > 0];
   const isBlock = !/^(contents|ruby|math)$/.test(display);

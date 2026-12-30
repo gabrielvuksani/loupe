@@ -38,12 +38,12 @@ export function seenElement(seen: Seen, selector: string): Element | null {
   return el && own(el).isConnected ? el : null;
 }
 
-// The element around this one as it is shown: also out of a slot, and from the top of a shadow root to
-// the element that holds it.
-export function parentOf(el: Element): Element | null {
-  const { assignedSlot, parentElement } = own(el);
+// The element around this one, or around a text, as it is shown: also out of a slot, and from the top of a shadow
+// root to the element that holds it.
+export function parentOf(node: Element | Text): Element | null {
+  const { assignedSlot, parentElement } = own(node);
   if (assignedSlot || parentElement) return assignedSlot ?? parentElement;
-  const root = own(el).getRootNode();
+  const root = own(node).getRootNode();
   return root instanceof ShadowRoot ? root.host : null;
 }
 
