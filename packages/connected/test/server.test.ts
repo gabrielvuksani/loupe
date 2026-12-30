@@ -67,6 +67,19 @@ describe("the MCP server", () => {
     expect(parts[1]).toEqual({ type: "image", data: "QUJD", mimeType: "image/png" });
   });
 
+  it("says why there is no picture, and gives the one that the user adds", async () => {
+    store.set({ ...packet, noPicture: "typed" });
+    const without = await call("loupe_get_selection");
+    expect(without).toHaveLength(1);
+    expect(without[0]!.text).toContain("There is no picture of it, because something is typed on the page and the user has not added one.");
+    store.setPicture({ screenshot: "data:image/png;base64,QUJD" });
+    const added = await call("loupe_get_selection");
+    expect(added[0]!.text).not.toContain("There is no picture");
+    expect(added[1]).toEqual({ type: "image", data: "QUJD", mimeType: "image/png" });
+    store.setPicture({ noPicture: "typed" });
+    expect(await call("loupe_get_selection")).toHaveLength(1);
+  });
+
   it("does not give a request without the element it is about, and says why", async () => {
     store.set(packet);
     store.setRequest("a".repeat(50_000));
