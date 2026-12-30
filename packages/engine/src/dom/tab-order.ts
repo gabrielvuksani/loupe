@@ -61,6 +61,8 @@ export function tabOrder(openers: Openers = new WeakMap()): TabOrder {
   // A dialog that is open and hidden still switches off everything outside it.
   if (!modal && Array.from(elementsIn(document.documentElement, anyShadowRoot)).some((el) => own(el).matches("dialog:modal"))) return { stops: [], unsure: [] };
   const scope = modal ?? document.body;
+  // The page can also have switched off its root, or its body.
+  if (isInert(scope)) return { stops: [], unsure: [] };
   const unsure = new Set<string>();
 
   // Each shadow root and each slot has an order of its own, and takes one place in the order around it.

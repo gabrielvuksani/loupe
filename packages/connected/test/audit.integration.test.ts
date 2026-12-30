@@ -1004,6 +1004,8 @@ describe("the order of the Tab key", () => {
     ["a dialog that is open and that nobody can see", `<button id="behind">x</button>${DIALOG}`, `${SHOW}; dlg.style.display = "none"`, []],
     ["a dialog inside something that is switched off", `<button id="behind">x</button><div inert><button id="off">x</button>${DIALOG}</div>`, SHOW, ["ok", "no"]],
     ["one inside something that a style switches off, with a part of it switched off too", `<div style="interactivity:inert"><dialog id="dlg"><button id="ok">x</button><p style="interactivity:inert"><button id="off">x</button></p><p inert><button id="off2">x</button></p><button id="no">x</button></dialog></div>`, SHOW, ["ok", "no"]],
+    ["nothing, when the page has switched off its root", `<style>body{all:initial;display:block}</style><button id="a">x</button><input id="b">`, `document.documentElement.inert = true`, []],
+    ["a dialog on such a page", `<style>body{all:initial;display:block}</style><button id="a">x</button>${DIALOG}`, `document.documentElement.inert = true; ${SHOW}`, ["ok", "no"]],
     ["a dialog that is switched off itself", `<button id="behind">x</button><dialog id="dlg" inert><button id="ok">x</button></dialog>`, SHOW, []],
     ["a dialog opened from a dialog around it", `<dialog id="dlg"><button id="ok">ok</button><dialog id="sure"><button id="yes">x</button></dialog></dialog>`, `${SHOW}; sure.showModal()`, ["yes"]],
   ])("stays inside %s, as the real key does", async (_name, body, script, expected) => {
