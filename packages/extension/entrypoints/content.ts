@@ -1,4 +1,4 @@
-import { addressOf, childrenOf, elementPrompt, holdsPage, isFailure, isInside, isShown, nothingSeen, own, rememberOpeners, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
+import { addressOf, childrenOf, elementPrompt, holdsPage, isFailure, isInside, isShown, nothingSeen, own, rememberOpeners, seenElement, textOf, type ElementPacket, type Seen } from "@loupe/engine";
 import type { AppliedChange, InPage } from "@loupe/engine/in-page";
 import { simulate } from "./lib/color-vision";
 import { replyWith, type CheckId, type PageState, type Picture, type Preview, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
@@ -204,7 +204,7 @@ export default defineContentScript({
       return undefined;
     }
     const visible = (els: Iterable<Element>): Element[] => [...els].filter((el) => own(el).checkVisibility() && own(el).getBoundingClientRect().width > 0);
-    const nameOf = (el: Element): string => `${own(el).localName} ${(own(el).getAttribute("aria-label") ?? own(el).textContent ?? "").trim().slice(0, 60)}`;
+    const nameOf = (el: Element): string => `${own(el).localName} ${(own(el).getAttribute("aria-label") ?? textOf(el, 60)).replace(/\s+/g, " ").trim().slice(0, 60)}`;
 
     function nextTurn(): number {
       if (picturesAsked) void background({ type: "no-picture" }).catch(() => {});
