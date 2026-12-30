@@ -45,19 +45,24 @@ function withEdges(text: string): string {
 // Changes what axe reads from its own nodes, until `work` is done. The page is not touched.
 function whileReading<T>(tree: AxeNode, readText: (node: Node, text: string) => string, readWords: (words: string) => string, work: () => T): T {
   const kind = Object.getPrototypeOf(tree) as AxeNode;
-  const [attr, props] = [Object.getOwnPropertyDescriptor(kind, "attr")!, Object.getOwnPropertyDescriptor(kind, "props")!];
+  const attr = Object.getOwnPropertyDescriptor(kind, "attr") as TypedPropertyDescriptor<AxeNode["attr"]> | undefined;
+  const props = Object.getOwnPropertyDescriptor(kind, "props") as TypedPropertyDescriptor<AxeNode["props"]> | undefined;
+  const [readAttr, readProps] = [attr?.value, props?.get];
+  // Another version of axe could read its words some other way. Then there is no answer, and never one that was
+  // not cleaned.
+  if (!attr || !props || !readAttr || !readProps) throw new Error("loupe does not know how this axe reads a page");
   Object.defineProperties(kind, {
     attr: {
       ...attr,
       value(this: AxeNode, name: string): string | null {
-        const value = (attr.value as AxeNode["attr"]).call(this, name);
+        const value = readAttr.call(this, name);
         return value !== null && WORDS.has(name) ? readWords(value) : value;
       },
     },
     props: {
       ...props,
       get(this: AxeNode): AxeNode["props"] {
-        const all = props.get!.call(this) as AxeNode["props"];
+        const all = readProps.call(this);
         const { actualNode } = this;
         return Object.create(all, {
           nodeValue: { get: () => (actualNode instanceof Text ? readText(actualNode, actualNode.data) : all.nodeValue) },

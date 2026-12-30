@@ -20,10 +20,10 @@ beforeAll(async () => {
 });
 afterAll(() => browser?.close());
 
-// The same checks, with an axe that fails when it is run.
-function brokenAxeScript(): string {
+// The same checks, with an axe of which something is broken. By default it fails when it is run.
+function brokenAxeScript(broken = `run: () => Promise.reject(new Error("axe broke"))`): string {
   const contents = `import axe from "axe-core"; import { createInPage } from "@loupe/engine/in-page";
-    globalThis.__loupe = createInPage({ setup: axe.setup, teardown: axe.teardown, commons: axe.commons, run: () => Promise.reject(new Error("axe broke")) });`;
+    globalThis.__loupe = createInPage({ setup: axe.setup, teardown: axe.teardown, commons: axe.commons, run: axe.run, ${broken} });`;
   const resolveDir = fileURLToPath(new URL("../../extension", import.meta.url));
   return buildSync({ stdin: { contents, resolveDir, loader: "ts" }, bundle: true, format: "iife", write: false }).outputFiles[0]!.text;
 }
@@ -663,6 +663,16 @@ describe("everything that leaves the page goes through one door", () => {
       `<button id="t"><b>Jane</b><i>Smith</i></button>`,
     ];
     expect(await namesOf(all.map((body) => ({ typed: ["Jane Doe"], body })))).toEqual(["Account", "Account", "Account", "Hinow", "Hinow", "JaneSmith"]);
+  });
+
+  it("there is no name, and loupe says that the check did not run, when axe's nodes are not what it expects", async () => {
+    await visit(`${TYPED}<button id="t">Send${MARK}</button>`);
+    await page.evaluate(brokenAxeScript(`setup: (el) => { axe.setup(el); return {}; }`));
+    const { a11y, notChecked, score } = await inspect("#t");
+    expect([a11y, score, notChecked]).toEqual([undefined, null, [expect.stringContaining("the check did not run")]]);
+    // Nothing is left behind, and the next check says the same.
+    expect((await inspect("#t")).notChecked).toEqual(notChecked);
+    expect(await page.evaluate(() => "attr" in {})).toBe(false);
   });
 
   // loupe marks what axe reads while it works out a name. Nobody may see that in the name.
