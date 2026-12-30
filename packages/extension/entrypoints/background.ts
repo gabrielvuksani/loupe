@@ -80,14 +80,18 @@ async function shoot(tabId: number, windowId: number, isOver: () => boolean): Pr
 
 async function crop(screen: string, { rect, view, dpr }: Asked): Promise<string | null> {
   const image = await createImageBitmap(await (await fetch(screen)).blob());
-  const { sx, sy, sw, sh } = cropRect(rect, dpr, image, PICTURE_MARGIN);
-  if (!isOfWindow(image, view, dpr) || sw < 1 || sh < 1) return null;
-  const canvas = new OffscreenCanvas(sw, sh);
-  canvas.getContext("2d")!.drawImage(image, sx, sy, sw, sh, 0, 0, sw, sh);
-  const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return `data:image/png;base64,${btoa(binary)}`;
+  try {
+    const { sx, sy, sw, sh } = cropRect(rect, dpr, image, PICTURE_MARGIN);
+    if (!isOfWindow(image, view, dpr) || sw < 1 || sh < 1) return null;
+    const canvas = new OffscreenCanvas(sw, sh);
+    canvas.getContext("2d")!.drawImage(image, sx, sy, sw, sh, 0, 0, sw, sh);
+    const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return `data:image/png;base64,${btoa(binary)}`;
+  } finally {
+    image.close(); // the whole window, and nothing else says when it can go
+  }
 }
 
 // The keyboard shortcut. It works without the panel, and on tabs that were open before loupe was.
