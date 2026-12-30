@@ -921,6 +921,21 @@ it("says how far something really sticks out, after what is cut off, and names t
   expect(overflow.map((o) => [o.selector, Math.round(o.overflowBy)])).toEqual([["#banner", 200], ["#one", 10], ["#two", 10]]);
 });
 
+// What a style says about a box is in the pixels of the box itself, and what sticks out is measured in the window's.
+it.each([
+  ["zoomed", "zoom:2", 485, 50],
+  ["scaled up", "transform:scale(2);transform-origin:0 0", 485, 50],
+  ["scaled down, so that nothing of it sticks out", "transform:scale(.5);transform-origin:0 0", 1950, 0],
+])("a box that is %s shows as far past its edge as it looks", async (_name, style, width, past) => {
+  const rail = `<div style="width:${width}px;overflow:clip;overflow-clip-margin:40px;${style}"><div id="rail" style="width:9000px;height:20px">x</div></div>`;
+  await load(rail, "body{margin:0} main{margin:0;padding:0} h1{margin:0}");
+  // What Chrome itself says the page scrolls to for it.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - 1000)).toBe(past);
+  await load(`${rail}<div id="banner" style="width:1030px;height:20px">x</div>`, "body{margin:0} main{margin:0;padding:0} h1{margin:0}");
+  const { overflow } = await page.evaluate(() => __loupe.overflow());
+  expect(overflow.map((o) => [o.selector, Math.round(o.overflowBy)])).toEqual(past ? [["#rail", past], ["#banner", 30]] : [["#banner", 30]]);
+});
+
 it("a drawer outside the window is no cause while the color blindness preview is on", async () => {
   await load(`<div id="drawer" style="position:fixed;top:0;left:100%;width:300px">x</div><div id="banner" style="width:1100px;height:20px"></div>`);
   await page.evaluate(() => (document.documentElement.style.filter = "url(#loupe-color-vision)"));

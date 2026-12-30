@@ -458,14 +458,20 @@ function reachOf(el: Element): number {
   for (let n = boxAround(el); n && n !== document.body && past > 1; n = boxAround(n)) {
     if (n === "window") return 0;
     if (!cutsOff(n)) continue;
-    past = Math.min(past, overflowOf(n) + clipMargin(n));
+    past = Math.min(past, overflowOf(n) + clipMargin(n) * scaleOf(n));
     if (past <= overflowOf(n)) return 0;
   }
   return past;
 }
 
-// How far past its edge a box still shows what is in it, on the side the page scrolls to. A box can leave
-// such a margin for shadows, when it cuts off on every side and does not scroll by itself.
+// How many pixels of the window one pixel of an element's own styles is. A page can zoom or scale a part of it.
+function scaleOf(el: Element): number {
+  const { offsetWidth } = own(el) as HTMLElement;
+  return offsetWidth ? own(el).getBoundingClientRect().width / offsetWidth : 1;
+}
+
+// How far past its edge a box still shows what is in it, on the side the page scrolls to, in its own pixels. A
+// box can leave such a margin for shadows, when it cuts off on every side and does not scroll by itself.
 function clipMargin(el: Element): number {
   const style = getComputedStyle(el) as CSSStyleDeclaration & { overflowClipMargin?: string };
   const margin = style.overflowClipMargin ?? "";
