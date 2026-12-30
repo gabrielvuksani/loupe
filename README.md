@@ -59,7 +59,7 @@ Pick an element in the browser and tell your agent "fix what I picked in loupe".
 
 | Tool | What it does |
 |---|---|
-| `loupe_get_selection` | Gets the element you picked, its problems, a picture and your request |
+| `loupe_get_selection` | Gets the element you picked, its problems, your request, and a picture if there is one |
 | `loupe_analyze_url` | Checks a page, including keyboard focus, browser support and Lighthouse scores |
 | `loupe_analyze_responsive` | Checks a page in six sizes and themes |
 | `loupe_reverify` | Checks a page, tries fixes on it, and checks again |
@@ -119,14 +119,15 @@ loupe has no server, no account and no analytics.
 - **Connected:** an element you pick is shared with `serve` on your own computer at once, so an agent there can ask for it. Closing the panel or leaving the page takes it back. What an agent gets:
   - **Send after a scan:** the page's address, score and problems, and your request.
   - **Send with an element:** its text, HTML, styles and problems, and your request.
-  - **An agent that asks for your pick:** the same as with an element, and a picture of it. This can be any agent you added loupe to, not only the one chosen in the panel.
+  - **An agent that asks for your pick:** the same as with an element, and a picture of it if there is one. This can be any agent you added loupe to, not only the one chosen in the panel.
 
   Agents send what they get to their own AI provider, like everything else you give them.
-- What people typed into form fields is left out of the text, the names, the HTML and the picture.
+- What people typed into form fields is left out of the text, the names and the HTML.
   - Copies the page keeps of it go too, wherever they are, also inside an address or JSON. A copy in any other form, such as base64 or a date written another way, is not found. Nor is one of only one or two characters.
-  - In the picture, every filled field is a gray box, and every text that shows a copy of it is an empty space. A label or an icon that lies inside a filled field is gray too. When something is typed in a frame, every frame in the picture is gray. When loupe is not sure that it hid everything, or nothing would be left to see, there is no picture.
   - The names a site gives its own elements, and the path of an address, lose a copy only when it has a digit or a sign in it. A plain word such as "save" stays in them, and class names always stay, because loupe and your agent find things by those.
-- Editors that keep what is typed in elements of their own, such as CodeMirror 5 and Ace, are not form fields, so their text is in the picture and in what is sent. The text of an editor that draws on a canvas, such as Google Docs, is in the picture.
+- A picture shows what is on your screen, also what is typed there. So when anything is typed on the page, loupe takes no picture by itself. **Add a picture** in the side panel takes one and shows it to you, and you can take it out again. It also goes when you pick something else, when the pick is checked again, and when you leave the page.
+  - Every filled field and editor counts, also one that you cannot see and one that the site filled in, and so do those in frames. When a frame does not answer in time, loupe takes it that something is typed there.
+- Editors that keep what is typed in elements of their own, such as CodeMirror 5 and Ace, are not form fields, so their text is in what is sent. loupe does not always notice text in those, or in an editor that draws on a canvas, such as Google Docs. Then it can be in a picture without a click.
 
 The extension asks for access to every site because you can use it on any page. It only reads a page when you scan it or pick something on it.
 
