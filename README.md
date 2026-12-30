@@ -122,7 +122,8 @@ loupe has no server, no account and no analytics.
   - **An agent that asks for your pick:** the same as with an element, and a picture of it. This can be any agent you added loupe to, not only the one chosen in the panel.
 
   Agents send what they get to their own AI provider, like everything else you give them.
-- What people typed into form fields is left out of the text, the names, the HTML and the picture. In the picture a filled field is an empty space.
+- What people typed into form fields is left out of the text, the names, the HTML and the picture. In the picture a filled field is an empty space, and when loupe is not sure that it hid everything, there is no picture. Copies the page keeps of it go too, also inside an address or JSON. A copy in any other form, such as base64 or a date written another way, is not found.
+- Editors that keep what is typed in elements of their own, such as CodeMirror 5 and Ace, are not form fields, so their text is in the picture and in what is sent.
 
 The extension asks for access to every site because you can use it on any page. It only reads a page when you scan it or pick something on it.
 
