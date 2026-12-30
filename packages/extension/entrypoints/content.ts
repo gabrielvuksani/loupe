@@ -52,8 +52,8 @@ export default defineContentScript({
     const openers = rememberOpeners();
     let inspecting = false;
     let hovered: Element | null = null;
-    // What the person used last.
-    let byKeyboard = false;
+    // The Tab key is down.
+    let tabbing = false;
     let picked: Picked | null = null;
     let scanned: Check | null = null;
     let checksMade = 0;
@@ -107,8 +107,9 @@ export default defineContentScript({
       wire.call(window, "mousemove", onMove as EventListener, true);
       wire.call(window, "click", onClick as EventListener, true);
       wire.call(window, "keydown", onKey as EventListener, true);
+      wire.call(window, "keyup", onRelease, true);
       wire.call(window, "focusin", onFocus as EventListener, true);
-      wire.call(window, "pointerdown", onPress, true);
+      wire.call(window, "pointerdown", onRelease, true);
       overlay.picking(on);
       if (on) void checks().catch(() => {}); // ready by the first click
       else {
@@ -147,18 +148,18 @@ export default defineContentScript({
     }
 
     // A press of the mouse puts focus on the nearest thing around it that can have it, and a script can
-    // put it anywhere. Only the keyboard says where a person wants to be.
+    // put it anywhere, at any time. Only the Tab key says where a person wants to be, for that one press.
     function onFocus(e: FocusEvent): void {
       const el = under(e);
-      if (el && e.isTrusted && byKeyboard) hover(el, nameOf(el));
+      if (el && e.isTrusted && tabbing) hover(el, nameOf(el));
     }
-    function onPress(): void {
-      byKeyboard = false;
+    function onRelease(): void {
+      tabbing = false;
     }
 
     function onKey(e: KeyboardEvent): void {
       if (!e.isTrusted) return;
-      byKeyboard = true;
+      tabbing = e.key === "Tab";
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();

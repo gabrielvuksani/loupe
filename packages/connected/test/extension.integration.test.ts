@@ -866,9 +866,20 @@ describe("the outline", () => {
     await page.evaluate(() => document.getElementById("field")!.focus());
     expect(await outlined(page)).toBe(await sizeOf(page, "#words"));
     await page.keyboard.press("Escape");
-    await page.focus("#field");
-    await page.keyboard.press("Tab");
-    expect(await outlined(page)).toBe(await sizeOf(page, "#next"));
+    // Other keys say nothing about where focus should be, like Shift, which measures. A search field often
+    // takes focus a moment later.
+    await page.click("#words");
+    await popover.waitFor(/p#words/);
+    for (const key of ["Shift", "a", "Tab"]) {
+      if (key === "Tab") await page.keyboard.press("Escape");
+      if (key === "Tab") await page.focus("#field");
+      await page.keyboard.press(key);
+      const at = key === "Tab" ? "#next" : "#words";
+      expect(await outlined(page), key).toBe(await sizeOf(page, at));
+      // Also when that key is up again.
+      await page.evaluate(() => { document.body.focus(); (document.activeElement as HTMLElement).blur(); document.getElementById("field")!.focus(); });
+      expect(await outlined(page), key).toBe(await sizeOf(page, at));
+    }
   });
 });
 
