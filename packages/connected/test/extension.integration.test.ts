@@ -130,9 +130,10 @@ let context: BrowserContext;
 let bridge: ReturnType<typeof startBridge>;
 let agents: FakeAgents;
 const store = createSelectionStore();
-const project = tempFolder("panel-project");
+let project: string;
 
 beforeAll(async () => {
+  project = tempFolder("panel-project");
   site = await serve((req, res) => {
     const path = (req.url ?? "/").split("?")[0] as keyof typeof PAGES;
     if (req.url === "/never") return;

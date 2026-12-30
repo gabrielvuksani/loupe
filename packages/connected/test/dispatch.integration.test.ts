@@ -14,9 +14,10 @@ const agent = process.env["LOUPE_AGENT"] ?? "Codex";
 
 describe.runIf(process.env["LOUPE_LIVE_DISPATCH"] === "1")("a real agent fixes the contrast failure", () => {
   // The agent works on a copy, so the fixture stays as it is.
-  const app = tempFolder("dispatch");
+  let app: string;
   let site: Site;
   beforeAll(async () => {
+    app = tempFolder("dispatch");
     cpSync(fileURLToPath(new URL("./fixtures/dispatch-app", import.meta.url)), app, { recursive: true });
     site = await serve((req, res) => {
       const css = req.url === "/styles.css";
