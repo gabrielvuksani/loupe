@@ -58,10 +58,12 @@ const PAINTED: Record<string, string> = {
   "words in colors with the numbers of the lines": `<div style="position:relative;width:300px;height:40px;overflow:hidden;font:26px Arial"><pre aria-hidden="true" style="margin:0;font:inherit;pointer-events:none"><i>1</i> <b style="color:#c00">{v}</b><br></pre><textarea style="position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;border:0;margin:0;font:inherit;background:none;-webkit-text-fill-color:transparent">{v}</textarea></div>`,
   "a code in boxes under a clear field": `<div style="position:relative;display:flex;width:300px;height:40px;font:26px Arial"><div style="display:flex">{boxes}</div><div style="position:absolute;inset:0;pointer-events:none"><input style="position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;border:0;color:transparent;background:transparent" value="{v}"></div></div>`,
   "a code in boxes under a field that is faded out": `<div style="position:relative;width:300px;height:40px;border:2px solid #888;font:26px Arial"><div style="display:flex">{boxes}</div><input style="position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;opacity:.01" value="{v}"></div>`,
+  "a code in boxes under a field in a box that is faded out": `<div style="position:relative;width:300px;height:40px;font:26px Arial"><div style="display:flex">{boxes}</div><div style="position:absolute;inset:0;opacity:0"><input style="width:100%;height:100%;box-sizing:border-box" value="{v}"></div></div>`,
   "an item of a list that can be edited": `<ul style="margin:0;padding:0;list-style:none"><li contenteditable="true" style="${BOX}color:#c00">{v}</li></ul>`,
 };
+const ROW = 46; // All of them have to fit in the window.
 const CSS = `
-  body{margin:0} .row{position:absolute;width:320px;height:46px;overflow:hidden}
+  body{margin:0} .row{position:absolute;width:320px;height:${ROW}px;overflow:hidden}
   .slow{transition:all .6s} @keyframes paint{from,to{color:#c00;-webkit-text-fill-color:#c00;text-shadow:0 0 0 #c00}}
   .strong::selection{background:#ff0 !important} #strong::selection{color:#c00 !important;background:#ff0 !important}
   .chosen::selection{color:#c00;-webkit-text-fill-color:#c00;background:#ff0;text-shadow:1px 1px #00c}
@@ -75,7 +77,7 @@ const VALUES = [
 function painted(which: number, other: string): string {
   const boxes = [...VALUES[which]!.v].map((c) => `<span style="width:30px;color:#c00">${c}</span>`).join("");
   const fill = (html: string): string => Object.entries({ ...VALUES[which]!, other, boxes }).reduce((s, [k, value]) => s.replaceAll(`{${k}}`, value), html);
-  const rows = Object.values(PAINTED).map((html, i) => `<div class="row" style="left:${(i % 3) * 330}px;top:${Math.floor(i / 3) * 50}px">${fill(html)}</div>`);
+  const rows = Object.values(PAINTED).map((html, i) => `<div class="row" style="left:${(i % 3) * 330}px;top:${Math.floor(i / 3) * ROW}px">${fill(html)}</div>`);
   return `<!doctype html><meta charset="utf-8"><style>${CSS}</style>${rows.join("")}<script>
     for (const mode of ["open", "closed"]) for (const host of document.querySelectorAll("x-" + mode)) {
       const hard = host.className === "hard" ? "color:#c00 !important;-webkit-text-fill-color:#c00 !important" : "color:#c00";
@@ -180,8 +182,8 @@ const read = (picture: string): PNG => PNG.sync.read(Buffer.from(picture.split("
 // The rows of the page above that differ between two pictures, by more than `step` in any color.
 function different(a: PNG, b: PNG, step = 0): string[] {
   return Object.keys(PAINTED).filter((_, i) => {
-    const [left, top] = [(i % 3) * 330, Math.floor(i / 3) * 50];
-    for (let y = top; y < top + 46; y++) {
+    const [left, top] = [(i % 3) * 330, Math.floor(i / 3) * ROW];
+    for (let y = top; y < top + ROW; y++) {
       const [from, to] = [(y * a.width + left) * 4, (y * a.width + left + 320) * 4];
       for (let i = from; i < to; i++) if (Math.abs(a.data[i]! - b.data[i]!) > step) return true;
     }

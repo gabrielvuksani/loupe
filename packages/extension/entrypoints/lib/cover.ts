@@ -65,7 +65,9 @@ export async function coverTyped({ typedField, visionFilter, hide, until, grace,
       const { webkitTextFillColor, textShadow, webkitTextStrokeWidth, backgroundClip } = getComputedStyle(el);
       return alphaOf(webkitTextFillColor) < FAINT && textShadow === "none" && webkitTextStrokeWidth === "0px" && !backgroundClip.includes("text");
     };
-    const showsNothing = (el: Element): boolean => Number(getComputedStyle(el).opacity) < FAINT || [el, ...el.querySelectorAll("*")].every(isClear);
+    // Faded out itself, or by the box it is in.
+    const isFaded = (el: Element | null): boolean => el !== null && Number(getComputedStyle(el).opacity) < FAINT;
+    const showsNothing = (el: Element): boolean => isFaded(el) || isFaded(el.parentElement) || [el, ...el.querySelectorAll("*")].every(isClear);
     // The texts in a box that are a piece of what was typed. A page can show it in several.
     const piecesIn = (box: Element, field: Element, text: string): Text[] => {
       const pieces: Text[] = [];

@@ -303,6 +303,7 @@ describe("typed values stay on the page", () => {
     ["data, with quotes", `<textarea aria-label="Draft">new "sample" 4471</textarea><div id="t" data-state='{"draft":"new \\"sample\\" 4471"}'>x</div>`, "#t"],
     ["data, with a backslash and letters written as numbers", `<textarea aria-label="Path">C:\\caf\u00e9\\4471</textarea><div id="t" data-state='{"path":"C:\\\\caf\\u00e9\\\\4471"}'>x</div>`, "#t"],
     ["an address made by a form", `<input aria-label="Search" value="rock'n'roll + 4471"><a id="t" href="/find?q=rock%27n%27roll+%2B+4471&amp;page=2">Next</a>`, "#t"],
+    ["an address in which a plus is a plus", `<input aria-label="Tag" value="C++ 4471"><a id="t" href="/tags/C++%204471/new">New</a>`, "#t"],
     ["an address inside an address", `<input aria-label="Search" value="rock'n'roll 4471"><a id="t" href="/login?next=%2Ffind%3Fq%3Drock%2527n%2527roll%2B4471">Sign in</a>`, "#t"],
     ["data inside an address", `<textarea aria-label="Draft">new "sample" 4471</textarea><a id="t" href="/edit?state=%7B%22draft%22%3A%22new%20%5C%22sample%5C%22%204471%22%7D">Edit</a>`, "#t"],
     ["an address with a percent sign of its own", `<input aria-label="Search" value="${PIN}"><a id="t" href="/find?off=100%&amp;q=my+PIN+is+4471&amp;to=%E9%">Next</a>`, "#t"],
