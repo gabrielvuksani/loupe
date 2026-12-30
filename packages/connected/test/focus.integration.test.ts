@@ -273,14 +273,25 @@ it("says that it could not check a control that is somewhere else by the end, al
   expect(await probe(same, `mail.onblur = () => { const other = a.cloneNode(true); other.id = "other"; other.tabIndex = -1; a.before(other); a.style.marginTop = "200px"; }`)).toEqual({ order: ["#mail"], unchanged: [], notChecked: [MOVES] });
 });
 
-// What is gone is in the corner of the window for a script, and this one was in that corner.
-it("says that it could not check a control that is gone by the end, also when nothing of it was to be seen", async () => {
+// What is gone or not displayed is in the corner of the window for a script, and this one was in that corner.
+it.each([
+  ["is gone", "e.target.remove()"],
+  ["is hidden", "e.target.hidden = true"],
+  ["is not displayed", `e.target.style.display = "none"`],
+  ["cannot be seen", `e.target.style.visibility = "hidden"`],
+  ["is smaller", `e.target.style.width = "8px"`],
+])("says that it could not check a control that %s by the end, also when nothing of it was to be seen", async (_name, then) => {
   const found = await probe(
-    `<button id="gone" aria-label="Skip" style="position:fixed;left:0;top:0;width:40px;height:40px;margin:0;padding:0;background:none"></button><button id="bad">Nothing</button><button id="outline">Outline</button>`,
-    `document.querySelector("#gone").addEventListener("blur", (e) => setTimeout(() => e.target.remove(), 50))`,
+    `<button id="gone" aria-label="Skip" style="position:fixed;left:0;top:0;width:40px;height:40px;margin:0;padding:0;background:none"></button><button id="bad">Nothing</button><button id="outline">Outline</button><style>[hidden]{display:none!important}</style>`,
+    `document.querySelector("#gone").addEventListener("blur", (e) => setTimeout(() => { ${then}; }, 50))`,
   );
   expect(found.unchanged).toEqual(["#bad"]);
   expect(found.notChecked).toHaveLength(1);
+});
+
+it("checks a real check box without a size behind a drawn one", async () => {
+  const box = (id: string): string => `<label style="display:block;margin:60px"><input type="checkbox" id="${id}" style="position:absolute;width:0;height:0;margin:0;opacity:0"><i style="display:inline-block;width:20px;height:20px;border:1px solid"></i> Terms</label>`;
+  expect(await probe(`${box("none")}${box("ring")}<style>#ring:focus-visible + i{outline:3px solid #2563eb}</style>`)).toEqual({ order: ["#none", "#ring"], unchanged: ["#none"], notChecked: [] });
 });
 
 it("does not call a ring missing when the page puts focus back before the last look", async () => {

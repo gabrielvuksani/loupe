@@ -172,10 +172,11 @@ export function createInPage(axe: Axe) {
     isBack: ({ n, selector }: { n: number; selector: string }): boolean => {
       const { el, at } = kept[n]!;
       const isThere = (one: Element | null): boolean => {
-        // One that is gone is in the corner of the window, with no size.
-        if (!one || !own(one).isConnected) return false;
+        // One that is gone or hidden still has a place, and that can be the same one. One without a size can be
+        // there: the real check box behind a drawn one has none.
+        if (!one || !own(one).checkVisibility({ checkVisibilityCSS: true })) return false;
         const now = own(one).getBoundingClientRect();
-        return Math.abs(now.x - at.x) < 1 && Math.abs(now.y - at.y) < 1;
+        return (["x", "y", "width", "height"] as const).every((side) => Math.abs(now[side] - at[side]) < 1);
       };
       const there = [el, find(selector)].find(isThere) ?? null;
       if (there) current = there;
