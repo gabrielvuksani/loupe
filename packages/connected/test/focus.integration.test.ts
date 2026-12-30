@@ -73,6 +73,14 @@ it("says what it did not reach when a field keeps the Tab key for itself", async
   expect(found).toEqual({ order: ["#a", "#code"], unchanged: ["#a"], notChecked: ["Keyboard focus on 2 controls that the Tab key did not reach."] });
 });
 
+// A date has a stop for the day, the month and the year, and a player one for each of its buttons.
+it("goes on after a control that the Tab key stops at several times", async () => {
+  const found = await probe(`<input type="date" id="f1" aria-label="From"><input type="datetime-local" id="f2" aria-label="To"><audio id="f3" controls></audio><button id="c">c</button><a href="/x" id="l">l</a><style>input[type]:focus-within,audio:focus{outline:3px solid #2563eb}</style>`);
+  expect(found.order).toEqual(["#f1", "#f2", "#f3", "#c", "#l"]);
+  expect(found.unchanged).toEqual(expect.arrayContaining(["#c", "#l"]));
+  expect(found.notChecked).toEqual([]);
+});
+
 it("compares a text field like any other control when it shows no cursor", async () => {
   const found = await probe(
     `<input id="clear" aria-label="a" style="caret-color:transparent"><input id="faint" aria-label="b" style="color:transparent"><input id="fixed" aria-label="c" readonly>
@@ -146,14 +154,14 @@ it.each([
 });
 
 // A page that changes its clock just before a picture is taken, whichever ones `at` says.
-async function probeWithClock(body: string, at: (picture: number) => string) {
+async function probeWithClock(body: string, at: (picture: number) => string, change = (el: Element, text: string): void => void (el.textContent = text)) {
   const page = await browser.newPage({ viewport: { width: 800, height: 900 } });
   await page.setContent(html(body, CSS));
   const beside = await loadChecks(page);
   const take = page.screenshot.bind(page);
   let taken = 0;
   page.screenshot = async (options) => {
-    await page.$eval("#clock", (el, text) => void (el.textContent = text), at(taken++));
+    await page.$eval("#clock", change, at(taken++));
     return take(options);
   };
   const { probes, notChecked } = await probeFocus(page, beside);
@@ -182,6 +190,27 @@ it("does not call a ring missing when the page takes focus back", async () => {
     expect(unchanged).toEqual([]);
     expect(notChecked[0]).toBe("Keyboard focus on 2 controls, because the page moves focus by itself.");
   }
+});
+
+it("does not call a ring missing when the page moves focus before the first picture", async () => {
+  // The first picture is taken just after focus has gone on to the next control.
+  const { order, notChecked } = await probeWithClock(`<button id="a" class="ring">a</button><p id="clock"></p><button id="b" class="ring">b</button><style>.ring:focus{outline:5px solid #2563eb}</style>`, (n) => String(n), (_el, n) => void (n === "0" && document.getElementById("b")!.focus()));
+  expect(order).not.toContain("#a");
+  expect(notChecked[0]).toBe("Keyboard focus on 1 control, because the page moves focus by itself.");
+});
+
+it("does not call a ring missing when it is still there for a moment after focus has left", async () => {
+  // The page takes the ring off by itself, a little later. The second picture still shows it.
+  const { order, unchanged, notChecked } = await probeWithClock(`<button id="a" style="outline:5px solid #2563eb">a</button><p id="clock"></p>`, (n) => String(n), (_el, n) => void (document.getElementById("a")!.style.outlineColor = Number(n) < 2 ? "#2563eb" : "transparent"));
+  expect({ order, unchanged, notChecked }).toEqual({ order: [], unchanged: [], notChecked: [MOVES] });
+});
+
+it("says so when loupe itself cannot give a control focus again", async () => {
+  // A script cannot reach into a closed web component, and the page does nothing here.
+  const root = `<button style="margin:9px">x</button><style>button:focus{outline:5px solid #2563eb}</style>`;
+  const { unchanged, notChecked } = await probe(`<x-a id="a"></x-a><x-a id="b"></x-a>`, `for (const el of document.querySelectorAll("x-a")) el.attachShadow({ mode: "closed" }).innerHTML = ${JSON.stringify(root)}`);
+  expect(unchanged).toEqual([]);
+  expect(notChecked[0]).toBe("Keyboard focus on 2 controls, because loupe could not give them focus again.");
 });
 
 it("passes over a page inside the page, and says nothing about its focus", async () => {
