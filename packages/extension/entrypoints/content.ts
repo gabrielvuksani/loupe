@@ -342,7 +342,10 @@ export default defineContentScript({
       if (last && !isHere(last.check)) letGo();
     });
     // Another page took the place of this one. Chrome can keep it as it is, for the Back button.
-    window.addEventListener("pagehide", letGo);
+    // A page can make up this event, and then nothing has gone.
+    window.addEventListener("pagehide", (e) => {
+      if (e.isTrusted) letGo();
+    });
 
     // ---------- the popover's buttons ----------
     function onPopoverAction(action: string, button: HTMLElement): void {

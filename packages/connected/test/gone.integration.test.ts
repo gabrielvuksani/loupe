@@ -151,6 +151,14 @@ it("a page that has gone takes nothing from the one after it", async () => {
   await expect.poll(() => store.get(), { timeout: 5000 }).toBe(null);
 }, 60_000);
 
+it("a page that only says it is going keeps its pick", async () => {
+  const { page } = await picked();
+  await page.evaluate(() => void window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+  await page.waitForTimeout(500);
+  expect(await (await Popover.of(page)).text()).toMatch(/p#one/);
+  expect(store.get()?.label).toBe("p#one");
+}, 60_000);
+
 it("a tab that Chrome only stops for a while keeps its pick and its picture", async () => {
   const { page, panel } = await picked();
   const other = await context.newPage();
