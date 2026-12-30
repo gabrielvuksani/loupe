@@ -21,8 +21,6 @@ export type Result =
 interface Found {
   check: CheckId;
   url: string;
-  // What the person wants done about this result. It never goes along with another one.
-  request: string;
   // The app has moved to another address since.
   earlier?: boolean;
 }

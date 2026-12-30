@@ -23,9 +23,11 @@ interface Tab {
   inspecting: boolean;
   numbered: boolean;
   vision: string;
-  // The last pick on this page, with its request. The panel may be showing something else.
+  // The last pick on this page. The panel may be showing something else.
   picked: Picked | null;
   result: Result;
+  // What the person wants done, by what it is for. Results come and go while a request stays.
+  requests: Map<string, string>;
   // Counts checks, so a slow answer to an earlier one is dropped.
   turn: number;
 }
@@ -41,11 +43,18 @@ let link: BridgeState = "off";
 // its page goes away.
 let shared: { tab: number; picked: Picked } | null = null;
 
-const freshTab = (): Tab => ({ inspecting: false, numbered: false, vision: "", picked: null, result: { kind: "empty" }, turn: 0 });
+const freshTab = (): Tab => ({ inspecting: false, numbered: false, vision: "", picked: null, result: { kind: "empty" }, requests: new Map(), turn: 0 });
 function tabFor(id: number): Tab {
   if (!tabs.has(id)) tabs.set(id, freshTab());
   return tabs.get(id)!;
 }
+
+type OfPage = Extract<Result, { kind: "page" }>;
+// What a request is for: one pick, or one load of a page at one address. A preview checks the same pick
+// again, so its request stays. A new pick starts without one, also of the same element.
+const subjectOf = (result: Picked | OfPage): string => (result.kind === "element" ? result.pick : `${pageOf(result.check)} ${addressOf(result.url)}`);
+const takesRequest = (result: Result): result is Picked | OfPage => result.kind === "element" || result.kind === "page";
+const requestFor = (id: number, result: Result | null): string => (result && takesRequest(result) && tabFor(id).requests.get(subjectOf(result))) || "";
 
 // ---------- drawing ----------
 function render(): void {
@@ -69,13 +78,11 @@ function render(): void {
   const parts = resultParts(tab.result, { connected, agent });
   renderInto($("summary"), parts.summary);
   $("request-box").hidden = !parts.action;
-  const wanted = requestOf(tab.result);
+  const wanted = requestFor(tabId, tab.result);
   if (request.value !== wanted) request.value = wanted;
   renderInto($("action"), parts.action, title);
   renderInto($("findings"), parts.findings, title);
 }
-
-const requestOf = (result: Result): string => ("request" in result ? result.request : "");
 
 // On a narrow panel the results can start below what is on screen. Bring them up when they change.
 function showResults(): void {
@@ -91,9 +98,33 @@ function renderJobs(): void {
   }
 }
 
-// One line at the bottom that screen readers read out. It stays until something else happens.
+// One line at the bottom that screen readers read out. It is about the tab on screen, or about an agent at
+// work, and stays until something else happens there.
+let isAboutTab = true;
+// Counts what happened in the tab on screen. An answer that comes after something newer is not said.
+let happened = 0;
 function say(text: string): void {
+  happened++;
+  isAboutTab = true;
   $("status").textContent = text;
+}
+function sayOfAgent(text: string): void {
+  isAboutTab = false;
+  $("status").textContent = text;
+}
+function clearLine(): void {
+  if (isAboutTab) $("status").textContent = "";
+}
+// What was said about a page goes with it. A check that is under way is for the next one.
+function pageGone(id: number): void {
+  if (id === tabId && tabFor(id).result.kind !== "loading") clearLine();
+}
+// For something that takes a moment to answer.
+function sayUnlessNews(): (text: string) => void {
+  const mine = ++happened;
+  return (text) => {
+    if (mine === happened) say(text);
+  };
 }
 
 function fieldError(id: "folder" | "request", text: string): void {
@@ -159,11 +190,9 @@ async function check(loading: string, failed: string, work: (id: number, tab: Ta
   say(result.kind === "problem" ? result.title : words);
 }
 
-type OfPage = Extract<Result, { kind: "page" }>;
-// The same load of a page at the same address. Only then does anything about the one belong to the other:
-// the request, the score before a preview, and what came of that preview.
-const isSamePage = (last: Result, next: Result): last is OfPage =>
-  last.kind === "page" && next.kind === "page" && pageOf(last.check) === pageOf(next.check) && addressOf(last.url) === addressOf(next.url);
+// The same load of a page at the same address. Only then does the score before a preview belong to this
+// check, and what came of that preview.
+const isSamePage = (last: Result, next: OfPage): last is OfPage => last.kind === "page" && subjectOf(last) === subjectOf(next);
 
 // `outcome` is what came of a preview, when this is the check after one.
 function scan(outcome?: PreviewOutcome): Promise<void> {
@@ -171,14 +200,12 @@ function scan(outcome?: PreviewOutcome): Promise<void> {
     "Checking the page",
     "The page could not be checked",
     async (id) => {
-      return { kind: "page", ...(await ask(id, { type: "scan" })), request: "" };
+      return { kind: "page", ...(await ask(id, { type: "scan" })) };
     },
     (now, last) => {
       if (now.kind !== "page") return "";
       const checked = `Checked ${count(now.audit.checked, "element")}. ${count(now.audit.findings.filter(isFailure).length, "problem")}.`;
-      if (!isSamePage(last, now)) return checked;
-      now.request = last.request;
-      if (!outcome) return checked;
+      if (!outcome || !isSamePage(last, now)) return checked;
       // A higher score means nothing when the check could not decide.
       if (outcome !== "not checked" && last.audit.score !== null) now.before = last.audit.score;
       return PREVIEW_SAYS[outcome];
@@ -201,12 +228,18 @@ function checkResponsive(): Promise<void> {
 
 // Something small a page does at once. Problems go to the status line.
 async function quick<M extends ToPage>(message: M, then: (reply: Replies[M["type"]]) => string | null): Promise<void> {
+  const id = tabId;
+  const tell = sayUnlessNews();
   try {
-    const words = then(await ask(tabId, message));
-    if (words !== null) say(words);
+    const words = then(await ask(id, message));
+    if (words !== null) tell(words);
   } catch (e) {
+    // When the app has moved on, Chrome can say so later than the page did.
+    const { url } = await browser.tabs.get(id).catch(() => ({ url: undefined }));
+    if (url !== undefined) movedTo(id, url);
+    if (id === tabId) render();
     const p = problem("That did not work", e);
-    if (p.kind === "problem") say(e instanceof Unreachable ? `${p.title}. ${p.detail}` : p.detail);
+    if (p.kind === "problem") tell(e instanceof Unreachable ? `${p.title}. ${p.detail}` : p.detail);
   }
 }
 
@@ -214,6 +247,7 @@ async function quick<M extends ToPage>(message: M, then: (reply: Replies[M["type
 function onPageState(id: number, state: PageState): void {
   const tab = tabFor(id);
   if (tab.page !== undefined && tab.page !== state.page) startOver(id, tab);
+  else if (tab.page === undefined) pageGone(id);
   movedTo(id, state.url);
   Object.assign(tab, { page: state.page, inspecting: state.inspecting, numbered: state.numbered, vision: state.vision });
   if (state.inspecting) holdLine(id);
@@ -222,10 +256,7 @@ function onPageState(id: number, state: PageState): void {
   // A preview in the page's list checks the pick again too. The list stays then.
   const takesOver = news && (state.justPicked || pick.outcome !== undefined || tab.result.kind === "empty" || tab.result.kind === "element");
   if (news) {
-    // A preview checks the same pick again, so its request stays. A new pick starts without one, also
-    // when it is the same element.
-    const request = tab.picked?.pick === pick.pick ? tab.picked.request : "";
-    const picked: Picked = { kind: "element", request, url: state.url, ...pick };
+    const picked: Picked = { kind: "element", url: state.url, ...pick };
     tab.picked = picked;
     if (takesOver) {
       tab.turn++;
@@ -251,6 +282,8 @@ function onPageState(id: number, state: PageState): void {
 function startOver(id: number, tab: Tab): void {
   Object.assign(tab, freshTab(), { page: undefined, address: undefined, turn: tab.turn, ...(tab.result.kind === "loading" ? { result: tab.result } : {}) });
   forget(id);
+  pageGone(id);
+  if (id === tabId) happened++;
 }
 
 // An app can move to another address without loading a page. What was found before stays readable,
@@ -263,6 +296,7 @@ function movedTo(id: number, url: string): void {
     if ("url" in tab.result) tab.result.earlier = true;
     tab.picked = null;
     forget(id);
+    pageGone(id);
   }
   tab.address = address;
 }
@@ -281,13 +315,14 @@ async function sync(): Promise<void> {
   if (active?.id === undefined) return;
   const id = active.id;
   if (id !== tabId) {
+    clearLine();
     tabId = id;
-    say("");
+    happened++;
     clearErrors();
     render();
   }
   try {
-    const wanted = tabFor(id).picked?.request ?? "";
+    const wanted = requestFor(id, tabFor(id).picked);
     const reply = (await browser.tabs.sendMessage(id, { type: "sync", connected, request: wanted } satisfies ToPage)) as Reply<PageState>;
     if ("ok" in reply) onPageState(id, reply.ok);
   } catch {
@@ -333,7 +368,7 @@ const bridge = createBridgeClient({
     jobs.set(where, job);
     $("send-error").textContent = "";
     renderJobs();
-    say(event.phase === "started" ? `${who} is working.` : `${who} ${end === "finished" ? "finished" : end === "stopped" ? "was stopped" : "did not finish"}.`);
+    sayOfAgent(event.phase === "started" ? `${who} is working.` : `${who} ${end === "finished" ? "finished" : end === "stopped" ? "was stopped" : "did not finish"}.`);
   },
 });
 
@@ -346,7 +381,7 @@ function forget(id: number): void {
 // `again` is for a pick that was there before: loupe keeps what another panel may have shared since.
 function publish({ again = false } = {}): void {
   if (link !== "connected" || (again && !shared)) return;
-  void bridge.ask({ type: "select", packet: shared?.picked.packet ?? null, request: shared?.picked.request, again }).catch(() => {}); // sent again on reconnect
+  void bridge.ask({ type: "select", packet: shared?.picked.packet ?? null, request: shared ? requestFor(shared.tab, shared.picked) : undefined, again }).catch(() => {}); // sent again on reconnect
 }
 
 function clearErrors(): void {
@@ -357,12 +392,13 @@ function clearErrors(): void {
 
 async function sendToAgent(result: Result): Promise<void> {
   clearErrors();
+  const wanted = requestFor(tabId, result);
   const nothingToFix = result.kind === "element" && !result.packet.findings.some(isFailure);
-  if (nothingToFix && !requestOf(result).trim()) return fieldError("request", "loupe found no problems here, so say what you want changed.");
+  if (nothingToFix && !wanted.trim()) return fieldError("request", "loupe found no problems here, so say what you want changed.");
   if (!folder.value.trim()) return fieldError("folder", "Enter the project folder first.");
   const what = result.kind === "element" ? { packet: result.packet } : result.kind === "page" ? { page: aboutPage(result) } : {};
   try {
-    await bridge.ask({ type: "send", agent, folder: folder.value, request: requestOf(result), ...what });
+    await bridge.ask({ type: "send", agent, folder: folder.value, request: wanted, ...what });
   } catch (e) {
     const text = e instanceof Error ? e.message : String(e);
     if (e instanceof AnswerError && (e.field === "folder" || e.field === "request")) fieldError(e.field, text);
@@ -374,31 +410,29 @@ const aboutPage = ({ url, audit }: Extract<Result, { kind: "page" }>) => ({ url,
 
 async function copy(result: Result): Promise<void> {
   clearErrors();
+  const tell = sayUnlessNews();
+  const wanted = requestFor(tabId, result);
   let text = "";
   try {
-    if (result.kind === "element") text = elementPrompt(result.packet, result.request);
-    if (result.kind === "page") text = pagePrompt(result.audit.findings.filter(isFailure), result.request, aboutPage(result));
+    if (result.kind === "element") text = elementPrompt(result.packet, wanted);
+    if (result.kind === "page") text = pagePrompt(result.audit.findings.filter(isFailure), wanted, aboutPage(result));
   } catch (e) {
     if (e instanceof RequestTooLong) return fieldError("request", e.message);
     throw e;
   }
   await navigator.clipboard.writeText(text).then(
-    () => say("Copied. Paste it into your agent."),
-    () => say("Chrome did not allow copying. Click in this panel and try again."),
+    () => tell("Copied. Paste it into your agent."),
+    () => tell("Chrome did not allow copying. Click in this panel and try again."),
   );
 }
 
 async function preview(result: Extract<Result, { check: CheckId }>, { selector, ruleId, fix }: Finding): Promise<void> {
   const [id, tab] = [tabId, tabFor(tabId)];
-  // The panel still shows what this was tried on. A pick is checked again before the answer comes.
-  const isStillHere = (): boolean => {
-    const now = tab.result;
-    return id === tabId && !result.earlier && (now === result || (now.kind === "element" && result.kind === "element" && now.pick === result.pick));
-  };
+  const { address } = tab;
   let outcome: PreviewOutcome | undefined;
-  await quick({ type: "preview", check: result.check, selector, ruleId, changes: fix!.changes }, (r) => (isStillHere() ? PREVIEW_SAYS[(outcome = r.outcome)] : null));
+  await quick({ type: "preview", check: result.check, selector, ruleId, changes: fix!.changes }, (r) => (tab.address === address ? PREVIEW_SAYS[(outcome = r.outcome)] : null));
   // The same check of the whole page, so nothing else that is wrong drops off the list.
-  if (result.kind === "page" && outcome && outcome !== "not found") await scan(outcome);
+  if (result.kind === "page" && outcome && outcome !== "not found" && id === tabId && tab.result === result) await scan(outcome);
 }
 
 // ---------- buttons and fields ----------
@@ -412,7 +446,7 @@ document.addEventListener("click", (e) => {
   const finding = all.find((f) => f.selector === selector && f.ruleId === rule);
   if (action === "send") void sendToAgent(result);
   if (action === "copy") void copy(result);
-  if (action === "stop") void bridge.ask({ type: "stop", folder: button.dataset["folder"] }).catch((e: unknown) => say(String(e)));
+  if (action === "stop") void bridge.ask({ type: "stop", folder: button.dataset["folder"] }).catch((e: unknown) => sayOfAgent(String(e)));
   if (action === "locate") {
     const check = "check" in result ? result.check : undefined;
     const done = check ? "Outlined on the page." : "Outlined what is in that place on this page. loupe found the problem in its own browser.";
@@ -458,14 +492,14 @@ token.addEventListener("input", afterTyping(() => {
   if (connected) bridge.connect(token.value.trim());
 }));
 const passOnRequest = afterTyping(() => {
-  if (shared && link === "connected") void bridge.ask({ type: "request", request: shared.picked.request }).catch(() => {});
+  if (shared && link === "connected") void bridge.ask({ type: "request", request: requestFor(shared.tab, shared.picked) }).catch(() => {});
   void sync();
 });
 request.addEventListener("input", () => {
   fieldError("request", "");
-  const { result } = tabFor(tabId);
-  if (!("request" in result)) return;
-  result.request = request.value;
+  const { result, requests } = tabFor(tabId);
+  if (!takesRequest(result)) return;
+  requests.set(subjectOf(result), request.value);
   passOnRequest();
 });
 

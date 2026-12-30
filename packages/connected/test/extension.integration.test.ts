@@ -596,6 +596,35 @@ describe("a pick, its request and its page stay together", () => {
     expect([store.getRequest(), await wish(panel).inputValue()]).toEqual(["Make it bold", "Make it bold"]);
   });
 
+  // The answer of a check comes after another one was asked for, or it is no answer at all.
+  it.each([
+    ["Scan page is pressed twice", async (panel: Page) => panel.getByRole("button", { name: "Scan page" }).dblclick()],
+    ["Scan page is pressed while a preview is still checked", async (panel: Page, loupe: (code: string) => Promise<unknown>) => {
+      await loupe(`{ const { audit } = __loupe; void (globalThis.__loupe = { ...__loupe, audit: async (...a) => { globalThis.__loupe.audit = audit; await new Promise((r) => setTimeout(r, 1500)); return audit(...a); } }); }`);
+      await panel.locator('#findings [data-do=preview][data-selector*="button"]').first().click();
+      await panel.locator("#status", { hasText: "Checking the page" }).waitFor();
+      await panel.getByRole("button", { name: "Scan page" }).click();
+    }],
+    ["a check fails and is tried again", async (panel: Page, loupe: (code: string) => Promise<unknown>) => {
+      await loupe(`{ const { audit } = __loupe; void (globalThis.__loupe = { ...__loupe, audit: () => { globalThis.__loupe.audit = audit; return Promise.reject(new Error("Not now")); } }); }`);
+      await panel.getByRole("button", { name: "Scan page" }).click();
+      await panel.getByText("Not now").waitFor();
+      await panel.getByRole("button", { name: "Scan page" }).click();
+    }],
+  ])("a request for the page is still there after %s", async (_name, again) => {
+    const { page, panel } = await open();
+    await scan(panel);
+    await wish(panel).fill("Use the brand green from the header");
+    await again(panel, await scriptOf(page));
+    await panel.locator("#status", { hasText: /^Checked \d+ elements/ }).waitFor();
+    await panel.waitForTimeout(500);
+    expect(await panel.locator("#summary h3").textContent()).toBe("This page");
+    expect(await wish(panel).inputValue()).toBe("Use the brand green from the header");
+    await panel.getByRole("button", { name: /^Copy .* for your agent/ }).click();
+    await panel.locator("#status", { hasText: "Copied" }).waitFor();
+    expect(await copied(panel)).toContain("Use the brand green from the header");
+  });
+
   it("a request that is too long is refused where it is used, with a reason", async () => {
     const { page, panel, popover } = await open();
     await pick(page, panel, ".ghost", "button.ghost");
@@ -736,6 +765,85 @@ describe("results belong to one address", () => {
     await panel.locator("#status", { hasText: /^Checked \d+ elements/ }).waitFor({ timeout: 15_000 });
     expect(await panel.locator("#summary h3").textContent()).toBe("This page");
     expect(await panel.locator("#findings").textContent()).toMatch(/Low text contrast/);
+  });
+});
+
+describe("the line at the bottom", () => {
+  const status = (panel: Page): Promise<string> => panel.locator("#status").innerText();
+  const FIXED = "Fixed on the page. It is only a preview, so reloading undoes it.";
+
+  it("goes away with the page it was about", async () => {
+    const { page, panel } = await open("/app");
+    await pick(page, panel, "#text", "p#text");
+    await expect.poll(() => status(panel)).toBe("Picked p#text.");
+    await page.reload();
+    await panel.getByText("Scan the page, or inspect one element").waitFor();
+    expect(await status(panel)).toBe("");
+    await scan(panel);
+    await panel.locator("#findings [data-do=preview]").click();
+    await expect.poll(() => status(panel)).toBe(FIXED);
+    // An app that moves on without a load.
+    await page.evaluate(() => history.pushState({}, "", "/app-b"));
+    await panel.getByText("This is from an earlier page (/app).").waitFor();
+    expect(await status(panel)).toBe("");
+    // An error as well.
+    await page.goto(`${site.url}/other`);
+    await panel.getByText("Scan the page, or inspect one element").waitFor();
+    await panel.getByRole("button", { name: "Sideways scroll" }).click();
+    await expect.poll(() => status(panel)).toBe("This page does not scroll sideways.");
+    await page.goto("about:blank");
+    await page.goto(`${site.url}/app`);
+    await expect.poll(() => status(panel)).toBe("");
+  });
+
+  // Holds back an answer of the page until the test lets it go.
+  const holdNextCheck = async (page: Page): Promise<{ held: () => Promise<void>; letGo: () => Promise<unknown> }> => {
+    const loupe = await scriptOf(page);
+    await loupe(`{ const { inspect } = __loupe; const wait = new Promise((go) => (globalThis.letGo = go)); void (globalThis.__loupe = { ...__loupe, inspect: async (...a) => { globalThis.__loupe.inspect = inspect; const found = await inspect(...a); globalThis.isHeld = true; await wait; return found; } }); }`);
+    return { held: () => expect.poll(() => loupe("globalThis.isHeld === true")).toBe(true), letGo: () => loupe("letGo()") };
+  };
+
+  it("is about the new pick when a preview of the one before ends later", async () => {
+    const { page, panel } = await open("/crowded");
+    await pick(page, panel, "p", "p");
+    const { held, letGo } = await holdNextCheck(page);
+    await panel.locator("#findings [data-do=preview]").click();
+    await held();
+    await pick(page, panel, "h1", "h1");
+    await expect.poll(() => status(panel)).toBe("Picked h1.");
+    await letGo();
+    await panel.waitForTimeout(500);
+    expect(await status(panel)).toBe("Picked h1.");
+  });
+
+  it("says nothing about another tab, good news or bad", async () => {
+    const { page, panel } = await open("/app");
+    await scan(panel);
+    const { held, letGo } = await holdNextCheck(page);
+    await panel.locator("#findings [data-do=preview]").click();
+    await held();
+    const other = await context.newPage();
+    await other.goto(`${site.url}/other`);
+    await panel.getByText("Scan the page, or inspect one element").waitFor();
+    // The check it was tried on is gone by then, so the answer is an error.
+    await page.evaluate(() => history.pushState({}, "", "/app-b"));
+    await letGo();
+    await panel.waitForTimeout(500);
+    expect(await status(panel)).toBe("");
+  });
+
+  it("keeps what an agent does while you look at another tab", async () => {
+    agents.restore();
+    agents = useFakeAgents("echo working; sleep 30");
+    const { panel } = await open();
+    await connectPanel(panel, project);
+    await scan(panel);
+    await panel.getByRole("button", { name: /^Send .* to Claude Code/ }).click();
+    await expect.poll(() => status(panel)).toBe("Claude Code is working.");
+    const other = await context.newPage();
+    await other.goto(`${site.url}/other`);
+    await panel.getByText("Scan the page, or inspect one element").waitFor();
+    expect(await status(panel)).toBe("Claude Code is working.");
   });
 });
 
