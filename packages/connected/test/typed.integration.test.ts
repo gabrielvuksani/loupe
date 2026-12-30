@@ -52,6 +52,11 @@ it.each<[string, (v: string) => string, string, string]>([
   expect([await isTyped(body(full)), await isTyped(body(empty))]).toEqual([true, false]);
 });
 
+it("words that a component shows in an editor count, though they are not in the text of the editor", async () => {
+  const component = `document.querySelector("span").attachShadow({ mode: "open" }).append("@Jane")`;
+  expect([await isTyped(`<div contenteditable="true"><p><span></span></p></div>`), await isTyped(`<div contenteditable="true"><p><span></span></p></div>`, component)]).toEqual([false, true]);
+});
+
 it("a page that is an editor as a whole counts when there is a word in it", async () => {
   expect(await isTyped("Dear")).toBe(false);
   await page.evaluate(`document.designMode = "on"`);
