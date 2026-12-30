@@ -1663,7 +1663,7 @@ describe("Preview and Locate act on what was checked", () => {
     expect(await plans(page)).toEqual(["Basic rgb(0, 0, 0)", "Pro rgb(187, 187, 187)"]);
   });
 
-  it("pressing Preview fix twice, or Locate while it is tried, does not say that the page has changed", async () => {
+  it("pressing Preview fix twice, or Locate while it is tried, says that it is fixed and not that the page has changed", async () => {
     const { page, panel } = await open("/crowded");
     const said = await listen(panel);
     for (const presses of [["preview", "preview"], ["preview", "locate"], ["locate", "preview"]]) {
@@ -1674,7 +1674,10 @@ describe("Preview and Locate act on what was checked", () => {
       await panel.evaluate((presses) => presses.map((what) => document.querySelector<HTMLElement>(`#findings [data-do=${what}]`)!).forEach((button) => button.click()), presses);
       await panel.locator("#summary .score", { hasText: "100/100" }).waitFor();
       await panel.waitForTimeout(700);
-      expect(said.filter((text) => /has changed/.test(text))).toEqual([]);
+      const words = said.slice(said.lastIndexOf("Picked p.") + 1);
+      expect(words.filter((text) => !/^(Fixed on the page|Outlined on the page)/.test(text))).toEqual([]);
+      // What was pressed last has the last word.
+      expect(words.at(-1)).toMatch(presses.at(-1) === "preview" ? /^Fixed/ : /^Outlined/);
     }
     // For a moment the panel shows the check before, and its buttons are about that one.
     await page.evaluate(() => (document.querySelector("p")!.style.color = "#bbb"));

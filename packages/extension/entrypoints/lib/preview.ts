@@ -28,10 +28,11 @@ export interface Verdict {
 // the text can have moved into another element, or be out of sight. A note that is left is not a failure.
 export function previewOutcome(applied: ReadonlyArray<AppliedChange["result"]>, after: { score: Audit["score"]; findings: readonly Finding[] }, tried: Verdict): PreviewOutcome {
   if (applied.every((r) => r === "not found")) return "not found";
+  const fails = after.findings.some((f) => isFailure(f) && tried.fails(f));
+  // Also when no style has changed, because the same fix can be there already from a moment ago.
+  if (after.score !== null && tried.passes && !fails) return "fixed";
   if (applied.every((r) => r === "no effect" || r === "not found")) return "no effect";
-  if (after.score === null) return "not checked";
-  if (after.findings.some((f) => isFailure(f) && tried.fails(f))) return "still failing";
-  return tried.passes ? "fixed" : "not checked";
+  return after.score !== null && fails ? "still failing" : "not checked";
 }
 
 // The same element can get another selector when the page changes, so compare the elements.
