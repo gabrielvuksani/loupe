@@ -273,6 +273,16 @@ it("says that it could not check a control that is somewhere else by the end, al
   expect(await probe(same, `mail.onblur = () => { const other = a.cloneNode(true); other.id = "other"; other.tabIndex = -1; a.before(other); a.style.marginTop = "200px"; }`)).toEqual({ order: ["#mail"], unchanged: [], notChecked: [MOVES] });
 });
 
+// What is gone is in the corner of the window for a script, and this one was in that corner.
+it("says that it could not check a control that is gone by the end, also when nothing of it was to be seen", async () => {
+  const found = await probe(
+    `<button id="gone" aria-label="Skip" style="position:fixed;left:0;top:0;width:40px;height:40px;margin:0;padding:0;background:none"></button><button id="bad">Nothing</button><button id="outline">Outline</button>`,
+    `document.querySelector("#gone").addEventListener("blur", (e) => setTimeout(() => e.target.remove(), 50))`,
+  );
+  expect(found.unchanged).toEqual(["#bad"]);
+  expect(found.notChecked).toHaveLength(1);
+});
+
 it("does not call a ring missing when the page puts focus back before the last look", async () => {
   // The first two pictures are with focus and without. The ring is still there, and in the third it is there again.
   const found = await probeWithClock(`<button id="a" style="outline:5px solid #2563eb">a</button><p id="clock"></p>`, (n) => String(n), (_el, n) => void (n === "2" && document.getElementById("a")!.focus()));

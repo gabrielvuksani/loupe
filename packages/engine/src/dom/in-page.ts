@@ -172,8 +172,10 @@ export function createInPage(axe: Axe) {
     isBack: ({ n, selector }: { n: number; selector: string }): boolean => {
       const { el, at } = kept[n]!;
       const isThere = (one: Element | null): boolean => {
-        const now = one && own(one).getBoundingClientRect();
-        return now !== null && Math.abs(now.x - at.x) < 1 && Math.abs(now.y - at.y) < 1;
+        // One that is gone is in the corner of the window, with no size.
+        if (!one || !own(one).isConnected) return false;
+        const now = own(one).getBoundingClientRect();
+        return Math.abs(now.x - at.x) < 1 && Math.abs(now.y - at.y) < 1;
       };
       const there = [el, find(selector)].find(isThere) ?? null;
       if (there) current = there;
