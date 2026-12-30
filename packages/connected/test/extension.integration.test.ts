@@ -1181,6 +1181,8 @@ describe("while a dialog is open", () => {
     await inspect(panel);
     await page.click("#ok");
     await popover.waitFor(/Copy for your agent/);
+    const height = Math.ceil((await popover.rect()).bottom) + 10;
+    await page.setViewportSize({ width: 1000, height });
     let shows = 0;
     await page.exposeFunction("shown", () => shows++);
     await page.evaluate(() => {
@@ -1190,6 +1192,8 @@ describe("while a dialog is open", () => {
     await popover.waitFor(/This page blocks the mouse and the keyboard here, so these buttons do not work\. Use the side panel\./);
     const r = await popover.rect();
     expect(r.right - r.left).toBeGreaterThan(250);
+    // It got longer, and its element is no longer there to go by.
+    expect(r.bottom).toBeLessThanOrEqual(height);
     // It does not go on trying.
     await page.waitForTimeout(500);
     const before = shows;

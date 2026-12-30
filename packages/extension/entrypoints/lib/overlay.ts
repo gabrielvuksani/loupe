@@ -64,6 +64,7 @@ const CSS = `
   .high { color: #ff8f8f; } .medium { color: #ffb454; } .low, .note { color: #aab2c0; }`;
 
 const LAYER = 'dialog:modal, :popover-open, [role="dialog"], [role="alertdialog"]';
+const MARGIN = 8;
 // How often loupe asks whether it is still where it belongs. It only asks while it shows something.
 const LOOK_MS = 250;
 const px = (n: number): string => `${n}px`;
@@ -222,10 +223,11 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
     return el;
   }
   function place(): void {
-    // When its element has gone, it stays where it was.
-    if (popover.hidden || !anchor?.checkVisibility()) return;
-    const { width, height } = popover.getBoundingClientRect();
-    const { top, left } = placePopover(anchor.getBoundingClientRect(), { width, height }, { width: window.innerWidth, height: window.innerHeight });
+    if (popover.hidden) return;
+    const now = popover.getBoundingClientRect();
+    // When its element has gone, it stays where it was. It can still get longer, and has to fit the window.
+    const at = anchor?.checkVisibility() ? anchor.getBoundingClientRect() : { top: 0, bottom: now.top - MARGIN, left: now.left };
+    const { top, left } = placePopover(at, now, { width: window.innerWidth, height: window.innerHeight }, MARGIN);
     Object.assign(popover.style, { top: px(top), left: px(left) });
   }
 
