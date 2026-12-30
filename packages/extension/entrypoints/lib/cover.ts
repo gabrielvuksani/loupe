@@ -30,6 +30,10 @@ export interface Cover {
 // says whether all of it is out of sight. An element with something typed is hidden as a whole, however
 // it paints its letters, by an animation that is over at once and stays. That puts no style or attribute
 // into the page. False when loupe is not sure, and then there is no picture.
+//
+// Some fields are clear, and the page shows what is typed in elements of its own: a code in boxes, or a
+// program in colors. Then what shows it is hidden too, when it is in the place of the field. When loupe cannot
+// tell what shows it, there is no picture with that field in it, or with a text that could be it.
 export async function coverTyped({ typedField, visionFilter, hide, until, grace, area }: CoverOptions): Promise<Cover | false> {
   try {
     const CUT = "inset(50%)";
@@ -48,17 +52,64 @@ export async function coverTyped({ typedField, visionFilter, hide, until, grace,
     // An editor can hold anything, so it always counts.
     const holdsTyped = (el: Element): boolean =>
       el.matches(typedField) ? (el as HTMLInputElement).value !== "" || (el as HTMLInputElement).validity.badInput || el.matches(":autofill") : el.matches(EDITOR) && !el.parentElement?.matches(EDITOR);
-    // Many code fields are clear, and an element right beside them shows the same text in colors.
-    const letters = (text: string): string => text.replace(/\s+/g, "");
-    const paintedBeside = (field: Element): Element[] => {
-      const text = letters((field as HTMLInputElement).value ?? "");
-      return [field.previousElementSibling, field.nextElementSibling].filter((el) => el !== null && text !== "" && letters(el.textContent) === text) as Element[];
+    const lettersOf = (text: string): string => text.replace(/\s+/g, "").toUpperCase();
+    const typedIn = (el: Element): string => {
+      if (!el.matches(typedField)) return lettersOf(el.textContent ?? "");
+      const { files, value } = el as HTMLInputElement;
+      return lettersOf(files ? Array.from(files, (f) => f.name).join("") : (value ?? ""));
     };
-    const typed = (): Element[] => {
+    const FAINT = 0.1;
+    const alphaOf = (color: string): number => Number(/^rgba\(.*, ([\d.e-]+)\)$/.exec(color)?.[1] ?? /\/ ([\d.e-]+)\)$/.exec(color)?.[1] ?? 1);
+    // Clear letters can still have a shadow or an outline, or be cut out of a background.
+    const isClear = (el: Element): boolean => {
+      const { webkitTextFillColor, textShadow, webkitTextStrokeWidth, backgroundClip } = getComputedStyle(el);
+      return alphaOf(webkitTextFillColor) < FAINT && textShadow === "none" && webkitTextStrokeWidth === "0px" && !backgroundClip.includes("text");
+    };
+    const showsNothing = (el: Element): boolean => Number(getComputedStyle(el).opacity) < FAINT || [el, ...el.querySelectorAll("*")].every(isClear);
+    // The texts in a box that are a piece of what was typed. A page can show it in several.
+    const piecesIn = (box: Element, field: Element, text: string): Text[] => {
+      const pieces: Text[] = [];
+      const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode as Text;
+        if (lettersOf(node.data) !== "" && text.includes(lettersOf(node.data)) && !field.contains(node)) pieces.push(node);
+      }
+      return pieces;
+    };
+    // True when some of them, in order, are all of it. What is in between, like the number of a line, does
+    // not matter.
+    const makeUp = (pieces: Text[], text: string): boolean => {
+      const ends = new Set([0]);
+      for (const { data } of pieces) for (const end of [...ends].slice(-100)) if (text.startsWith(lettersOf(data), end)) ends.add(end + lettersOf(data).length);
+      return ends.has(text.length);
+    };
+    const ROOM = 6; // for a border around it
+    // What shows the letters of a clear field: the largest box in the field's own place, or the texts
+    // that could be showing them somewhere else.
+    const shownBy = (field: Element): { box?: Element; elsewhere: Array<Element | Text> } => {
+      const text = typedIn(field);
+      const { width, height } = field.getBoundingClientRect();
+      const fits = (el: Element): boolean => {
+        const box = el.getBoundingClientRect();
+        return box.width <= width + ROOM && box.height <= height + ROOM;
+      };
+      let box: Element | undefined;
+      for (let el: Element | null | undefined = field; (el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host); ) {
+        if (box && !fits(el)) break;
+        const pieces = box ? [] : piecesIn(el, field, text);
+        if (box || makeUp(pieces, text)) box = el;
+        if (box && !fits(box)) return { elsewhere: [field, ...pieces] };
+      }
+      return box ? { box, elsewhere: [] } : { elsewhere: [field] };
+    };
+    const isDrawn = (el: Element): boolean => el.checkVisibility() || getComputedStyle(el).display === "contents";
+    // What to hide, and the places that loupe cannot vouch for.
+    const look = (): { typed: Element[]; unsure: Array<Element | Text> } => {
       all.length = 0;
       walk(document);
-      const held = all.filter(holdsTyped);
-      return [...held, ...held.flatMap(paintedBeside)].filter((el) => el.checkVisibility() || getComputedStyle(el).display === "contents");
+      const typed = all.filter((el) => holdsTyped(el) && isDrawn(el));
+      const clear = typed.filter((el) => typedIn(el) !== "" && showsNothing(el)).map(shownBy);
+      return { typed: [...typed, ...clear.flatMap(({ box }) => box ?? [])], unsure: clear.flatMap(({ elsewhere }) => elsewhere) };
     };
     // The page's own style can be stronger, an element can have no box to cut, and an open menu is
     // drawn apart from the editor it is in.
@@ -83,7 +134,7 @@ export async function coverTyped({ typedField, visionFilter, hide, until, grace,
         for (const cover of hidden) cover.cancel();
         delete page.__loupeUncover;
       };
-      for (const el of typed()) hold(el, { clipPath: [CUT, CUT] });
+      for (const el of look().typed) hold(el, { clipPath: [CUT, CUT] });
       // The picture shows the page's own colors.
       if (document.documentElement.style.filter.includes(visionFilter)) hold(document.documentElement, { filter: ["none", "none"] });
       // Two frames, so everything has been drawn without them. A frame that is out of view never draws.
@@ -93,14 +144,17 @@ export async function coverTyped({ typedField, visionFilter, hide, until, grace,
       });
     }
 
-    const now = typed();
-    if (!now.every(isHidden)) return false;
-    const isInArea = (el: Element): boolean => {
-      const { left, top, right, bottom, width, height } = el.getBoundingClientRect();
+    const { typed, unsure } = look();
+    const isInArea = (what: Element | Text): boolean => {
+      const range = document.createRange();
+      if (what instanceof Text) range.selectNodeContents(what);
+      const { left, top, right, bottom, width, height } = (what instanceof Text ? range : what).getBoundingClientRect();
       return width > 0 && height > 0 && left < area.right && right > area.left && top < area.bottom && bottom > area.top;
     };
     const isTop = window === window.top;
-    return { isTop, inArea: isTop ? now.some(isInArea) : now.length > 0, frameInArea: all.some((el) => el.matches("iframe, frame, object, embed") && isInArea(el)) };
+    // A frame inside the page does not know what the picture is of.
+    if (!typed.every(isHidden) || unsure.some((el) => !isTop || isInArea(el))) return false;
+    return { isTop, inArea: isTop ? typed.some(isInArea) : typed.length > 0, frameInArea: all.some((el) => el.matches("iframe, frame, object, embed") && isInArea(el)) };
   } catch {
     return false;
   }

@@ -54,7 +54,11 @@ const PAINTED: Record<string, string> = {
   "a number that is none": `<input type="number" class="part" data-type="{n}e" style="${BOX}">`,
   "a chosen file": `<input type="file" style="${BOX}">`,
   // The way many code fields are made: the letters are in an element behind or over a clear field.
-  "words in colors behind a clear field": `<div style="position:relative"><pre style="position:absolute;inset:0;margin:0;font:26px Arial;pointer-events:none"><b style="color:#c00">{v}</b><br></pre><textarea style="${BOX}position:relative;color:transparent;background:none">{v}</textarea></div>`,
+  "words in colors behind a clear field": `<div style="position:relative;width:300px"><pre style="position:absolute;inset:0;margin:0;font:26px Arial;pointer-events:none"><b style="color:#c00">{v}</b><br></pre><textarea style="${BOX}position:relative;color:transparent;background:none">{v}</textarea></div>`,
+  "words in colors with the numbers of the lines": `<div style="position:relative;width:300px;height:40px;overflow:hidden;font:26px Arial"><pre aria-hidden="true" style="margin:0;font:inherit;pointer-events:none"><i>1</i> <b style="color:#c00">{v}</b><br></pre><textarea style="position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;border:0;margin:0;font:inherit;background:none;-webkit-text-fill-color:transparent">{v}</textarea></div>`,
+  "a code in boxes under a clear field": `<div style="position:relative;display:flex;width:300px;height:40px;font:26px Arial"><div style="display:flex">{boxes}</div><div style="position:absolute;inset:0;pointer-events:none"><input style="position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;border:0;color:transparent;background:transparent" value="{v}"></div></div>`,
+  "a code in boxes under a field that is faded out": `<div style="position:relative;width:300px;height:40px;border:2px solid #888;font:26px Arial"><div style="display:flex">{boxes}</div><input style="position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;opacity:.01" value="{v}"></div>`,
+  "an item of a list that can be edited": `<ul style="margin:0;padding:0;list-style:none"><li contenteditable="true" style="${BOX}color:#c00">{v}</li></ul>`,
 };
 const CSS = `
   body{margin:0} .row{position:absolute;width:320px;height:46px;overflow:hidden}
@@ -69,7 +73,8 @@ const VALUES = [
   { v: "WQ", n: "7", d: "1987-03-05", t: "08:20", p: "7" },
 ];
 function painted(which: number, other: string): string {
-  const fill = (html: string): string => Object.entries({ ...VALUES[which]!, other }).reduce((s, [k, value]) => s.replaceAll(`{${k}}`, value), html);
+  const boxes = [...VALUES[which]!.v].map((c) => `<span style="width:30px;color:#c00">${c}</span>`).join("");
+  const fill = (html: string): string => Object.entries({ ...VALUES[which]!, other, boxes }).reduce((s, [k, value]) => s.replaceAll(`{${k}}`, value), html);
   const rows = Object.values(PAINTED).map((html, i) => `<div class="row" style="left:${(i % 3) * 330}px;top:${Math.floor(i / 3) * 50}px">${fill(html)}</div>`);
   return `<!doctype html><meta charset="utf-8"><style>${CSS}</style>${rows.join("")}<script>
     for (const mode of ["open", "closed"]) for (const host of document.querySelectorAll("x-" + mode)) {
@@ -104,6 +109,7 @@ let site: Site;
 let context: BrowserContext;
 const waiting = new Set<ServerResponse>();
 const typed = `<input id="card" style="font-size:26px;color:#c00" value="4111 1111">`;
+const CLEAR = "position:absolute;left:0;top:0;height:40px;box-sizing:border-box;border:0;color:transparent;background:none;";
 const button = `<button id="go" style="padding:20px">Go</button>`;
 
 beforeAll(async () => {
@@ -115,6 +121,7 @@ beforeAll(async () => {
       case "/painted": return html(painted(Number(url.searchParams.get("which")), other));
       case "/framed": return html(framed(url.searchParams.get("v")!));
       case "/designed": return html(`<!doctype html><body style="font:26px Arial;color:#c00;margin:0">${url.searchParams.get("v")}<script>document.designMode="on"</script>`);
+      case "/private": return html(`<!doctype html><body style="background:#c00"><input value="4111 1111">`);
       case "/plain": return html(`<!doctype html>${typed}${button}`);
       case "/silent": return html(`<!doctype html>${typed}${button}<iframe src="/never"></iframe>`);
       case "/half": return html(`<!doctype html>${typed}${button}<iframe src="/never-ends"></iframe>`);
@@ -129,6 +136,14 @@ beforeAll(async () => {
       case "/boxless": return html(`<!doctype html>${typed}${button}<div contenteditable="true" style="display:contents">4111 1111</div>`);
       case "/on-top": return html(`<!doctype html>${typed}${button}<div contenteditable="true">4111 1111<div popover id="note">4111 1111</div></div><script>document.getElementById("note").showPopover()</script>`);
       case "/framed-insists": return html(`<!doctype html>${typed}${button}<iframe src="${other}/insists"></iframe>`);
+      // A clear field whose letters the page shows in a place that is not only the field's: next to a
+      // suggestion, far from it, in one with room around it, or in a form that no script can read.
+      case "/suggests": return html(`<!doctype html>${button}<div style="position:relative;width:500px;font:20px Arial"><span>4111 1111<i style="color:#999"> Main Street</i></span><input style="${CLEAR}width:300px" value="4111 1111"></div>`);
+      case "/far-boxes": return html(`<!doctype html>${button}<div style="font:26px Arial;margin-top:60px"><b>4</b><b>8</b><b>3</b><b>9</b></div><input style="position:absolute;left:-9999px;opacity:0" value="4839">`);
+      case "/roomy": return html(`<!doctype html>${button}<div style="position:relative;width:360px;padding:30px;font:20px Arial"><pre style="margin:0">4111 1111</pre><textarea style="${CLEAR}left:30px;top:30px;width:300px">4111 1111</textarea></div>`);
+      case "/drawn": return html(`<!doctype html>${button}<div style="position:relative;width:300px;height:40px"><canvas width="300" height="40"></canvas><input style="${CLEAR}width:300px" value="4111 1111"></div><script>const c = document.querySelector("canvas").getContext("2d"); c.font = "26px Arial"; c.fillText("4111 1111", 4, 30)</script>`);
+      // How a well known list to choose from is made. The clear field holds what the choice is called in code.
+      case "/chooser": return html(`<!doctype html>${button}<p id="words">Some words</p><div id="chooser" style="position:absolute;top:300px;left:0;width:300px;height:56px;padding:16px;box-sizing:border-box"><span>Florida</span><input role="combobox" style="position:absolute;inset:16px;opacity:0;pointer-events:none" value="FL"></div><p id="part" style="position:absolute;top:500px">FL</p>`);
       // Filled in, and not to be seen. Many sites keep their sign-in form like this.
       case "/unseen": return html(`<!doctype html>${typed}${button}<form style="display:none"><input value="jane@site.test"></form><input type="hidden" value="tok"><div style="content-visibility:hidden"><input value="x"></div>`);
       case "/form": return html(`<!doctype html><style>input,textarea{display:block;margin:10px;width:300px;height:40px;box-sizing:border-box;border:4px solid #0a0;background:#fff}</style><div id="box" style="width:340px"><input id="full" value="Jane Doe"><input id="empty" placeholder="City"><input id="filled-in"><input type="checkbox" checked><input type="range"><button id="go">Go</button></div><nav id="next" style="position:absolute;left:500px;top:20px;width:200px;height:60px;background:#0a0">Jane Doe and others</nav>`);
@@ -152,7 +167,7 @@ const quota = (): Promise<void> => wait(1100);
 async function visit(path: string): Promise<Page> {
   const page = await context.newPage();
   await page.goto(site.url + path, { waitUntil: "commit" });
-  await page.locator("input").first().waitFor();
+  await page.locator("input, textarea").first().waitFor();
   // Its frame shares a process with the one of the test before, which can still be busy.
   if (path === "/hangs") await expect.poll(() => page.frames().some((f) => f.url().endsWith("/busy")), { timeout: 10_000 }).toBe(true);
   await wait(700);
@@ -275,10 +290,23 @@ describe("a pick does not depend on its picture", () => {
     await page.close();
   });
 
-  it.each(["/insists", "/boxless", "/on-top", "/framed-insists"])("there is no picture when something typed could still be seen in it (%s)", async (path) => {
+  it.each(["/insists", "/boxless", "/on-top", "/framed-insists", "/suggests", "/far-boxes", "/roomy", "/drawn"])("there is no picture when something typed could still be seen in it (%s)", async (path) => {
     const page = await visit(path);
     await quota();
     expect(await (await scriptOf(page))(ASK)).toBe("");
+    await page.close();
+  });
+
+  it("a clear field costs the picture only when it is in it", async () => {
+    const page = await visit("/chooser");
+    const loupe = await scriptOf(page);
+    const of = async (selector: string): Promise<boolean> => {
+      await quota();
+      const { x, y, width, height } = (await page.locator(selector).boundingBox())!;
+      return (await loupe(`chrome.runtime.sendMessage({ type: "picture", rect: { left: ${x}, top: ${y}, width: ${width}, height: ${height} }, dpr: 1 }).then((r) => r.ok.image !== null)`)) as boolean;
+    };
+    // The last one is a text far away that reads the same, and could be what shows it.
+    expect([await of("#go"), await of("#words"), await of("#chooser"), await of("#part")]).toEqual([true, true, false, false]);
     await page.close();
   });
 
@@ -369,19 +397,70 @@ describe("a pick does not depend on its picture", () => {
     await page.close();
   });
 
+  // What can happen to the window at the very moment Chrome takes its picture. It runs in loupe's own background.
+  it.each([
+    ["its tab is dragged out of the window", `await chrome.windows.create({ tabId: mine }); await wait(150); return take(...a);`],
+    ["its tab was dragged out just before", null],
+    ["another tab comes to the front", `await chrome.tabs.update(other, { active: true }); await wait(150); return take(...a);`],
+    ["another tab comes to the front for a moment", `await chrome.tabs.update(other, { active: true }); await wait(150); const image = await take(...a); await chrome.tabs.update(mine, { active: true }); await wait(200); return image;`],
+  ])("there is no picture when %s", async (_name, script) => {
+    const other = await visit("/private");
+    const page = await visit("/plain");
+    await page.bringToFront();
+    const loupe = await scriptOf(page);
+    await quota();
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+    await worker.evaluate(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const all = await chrome.tabs.query({});
+      const mine = all.find((t) => t.url.endsWith("/plain")).id, other = all.find((t) => t.url.endsWith("/private")).id;
+      const take = chrome.tabs.captureVisibleTab;
+      // It takes a while on a busy computer, and loupe's own time limit is not what this is about.
+      const { setTimeout, Date: { now } } = globalThis;
+      Date.now = () => now() + 9000;
+      globalThis.setTimeout = (work, ms) => setTimeout(work, ms === 1000 ? 10_000 : ms);
+      globalThis.asBefore = () => { Date.now = now; globalThis.setTimeout = setTimeout; };
+      globalThis.taken = 0;
+      chrome.tabs.captureVisibleTab = async (...a) => { taken++; chrome.tabs.captureVisibleTab = take; ${script ?? "return take(...a);"} };
+      ${script ? "" : `const { executeScript } = chrome.scripting;
+      chrome.scripting.executeScript = async (...a) => { chrome.scripting.executeScript = executeScript; const found = await executeScript(...a); await chrome.windows.create({ tabId: mine }); await wait(150); return found; };`}
+    })()`);
+    expect(await loupe(ASK)).toBe("");
+    expect(await worker.evaluate("asBefore(), taken")).toBe(script ? 1 : 0);
+    expect(await page.$eval("#card", (el) => getComputedStyle(el).clipPath)).toBe("none");
+    // The next one is a picture of the right tab again.
+    await page.bringToFront();
+    await quota();
+    const next = read((await loupe(ASK)) as string);
+    expect([...next.data.subarray(next.data.length - 4)]).toEqual([255, 255, 255, 255]);
+        await page.close();
+    await other.close();
+  });
+
+  it("there is no picture when the page itself gives no answer", async () => {
+    const page = await visit("/plain");
+    const loupe = await scriptOf(page);
+    await quota();
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+    // What Chrome says when the page goes away under the script.
+    await worker.evaluate(`{ const { executeScript } = chrome.scripting; let left = 2; chrome.scripting.executeScript = async (...a) => { const found = await executeScript(...a); if (!--left) chrome.scripting.executeScript = executeScript; return found.map((f) => (f.frameId === 0 ? { ...f, result: null } : f)); }; }`);
+    expect(await loupe(ASK)).toBe("");
+    await page.close();
+  });
+
   // Counts the pictures Chrome is asked for, in loupe's own background. `slow` makes it take that long
   // to say which tab is on screen, which loupe asks just before.
   async function countShots(slow = 0): Promise<() => Promise<number>> {
     const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
-    type Scope = { shots: number; before?: () => void; chrome: { tabs: Record<"captureVisibleTab" | "get", (...a: unknown[]) => Promise<unknown>> } };
+    type Scope = { shots: number; before?: () => void; chrome: { tabs: Record<"captureVisibleTab" | "query", (...a: unknown[]) => Promise<unknown>> } };
     await worker.evaluate((ms) => {
       const scope = globalThis as unknown as Scope;
       scope.before?.();
-      const { captureVisibleTab, get } = scope.chrome.tabs;
-      scope.before = () => Object.assign(scope.chrome.tabs, { captureVisibleTab, get });
+      const { captureVisibleTab, query } = scope.chrome.tabs;
+      scope.before = () => Object.assign(scope.chrome.tabs, { captureVisibleTab, query });
       scope.shots = 0;
       scope.chrome.tabs.captureVisibleTab = (...a) => (scope.shots++, captureVisibleTab(...a));
-      if (ms) scope.chrome.tabs.get = async (...a) => (await new Promise((r) => setTimeout(r, ms)), get(...a));
+      if (ms) scope.chrome.tabs.query = async (...a) => (await new Promise((r) => setTimeout(r, ms)), query(...a));
     }, slow);
     return () => worker.evaluate(() => { const scope = globalThis as unknown as Scope; scope.before?.(); return scope.shots; });
   }

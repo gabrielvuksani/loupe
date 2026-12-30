@@ -84,19 +84,35 @@ async function picture(tabId: number, windowId: number, asked: Asked): Promise<P
 
 async function take(tabId: number, windowId: number, { rect, dpr }: Asked, until: number, isOver: () => boolean): Promise<Picture | null> {
   const area = { left: rect.left - PICTURE_MARGIN, top: rect.top - PICTURE_MARGIN, right: rect.left + rect.width + PICTURE_MARGIN, bottom: rect.top + rect.height + PICTURE_MARGIN };
-  // Null when a frame said no. One without an answer has gone, or is loading another page, as
-  // advertising often does.
+  // The picture is of whatever is in front in the window. While it is taken, another tab can come to the
+  // front, also for a moment, and this one can be dragged out.
+  let moved = false;
+  const onActivated = (now: { tabId: number; windowId: number }): void => void (moved ||= now.windowId === windowId && now.tabId !== tabId);
+  const onDetached = (id: number): void => void (moved ||= id === tabId);
+  const isInFront = async (): Promise<boolean> => (await browser.tabs.query({ active: true, windowId }))[0]?.id === tabId && !moved;
+  // Null when a frame said no, or the page itself said nothing. Another frame without an answer has gone, or
+  // is loading another page, as advertising often does.
   const look = async (hide: boolean): Promise<Cover[] | null> => {
     const options: CoverOptions = { typedField: TYPED_FIELD, visionFilter: VISION_FILTER_ID, hide, until, grace: UNCOVER_LIMIT_MS, area };
     // Now, and not when a frame has loaded: some never do.
     const frames = await browser.scripting.executeScript({ target: everyFrame(tabId), injectImmediately: true, func: coverTyped, args: [options] });
-    return frames.some((f) => f.result === false) ? null : frames.flatMap((f) => (f.result as Cover | undefined) ?? []);
+    const covers = frames.flatMap((f) => (f.result as Cover | null | undefined) || []);
+    return frames.some((f) => f.result === false) || !covers.some((c) => c.isTop) ? null : covers;
   };
-  if (!(await look(true)) || !(await isOnScreen(tabId)) || isOver()) return null;
-  const screen = await browser.tabs.captureVisibleTab(windowId, { format: "png" });
-  // Again, because something can be typed or filled in at any moment.
-  const covers = isOver() ? null : await look(false);
-  if (!covers || !(await isOnScreen(tabId)) || isOver()) return null;
+  browser.tabs.onActivated.addListener(onActivated);
+  browser.tabs.onDetached.addListener(onDetached);
+  let screen: string;
+  let covers: Cover[] | null;
+  try {
+    if (!(await look(true)) || !(await isInFront()) || isOver()) return null;
+    screen = await browser.tabs.captureVisibleTab(windowId, { format: "png" });
+    // Again, because something can be typed or filled in at any moment.
+    covers = isOver() ? null : await look(false);
+    if (!covers || !(await isInFront()) || isOver()) return null;
+  } finally {
+    browser.tabs.onActivated.removeListener(onActivated);
+    browser.tabs.onDetached.removeListener(onDetached);
+  }
   const image = await crop(screen, rect, dpr);
   const frameInArea = covers.some((c) => c.isTop && c.frameInArea);
   return { image, fieldsLeftOut: covers.some((c) => c.inArea && (c.isTop || frameInArea)) };
@@ -104,7 +120,6 @@ async function take(tabId: number, windowId: number, { rect, dpr }: Asked, until
 
 // Fields for a card number are often in a frame of their own.
 const everyFrame = (tabId: number) => ({ tabId, allFrames: true });
-const isOnScreen = async (tabId: number): Promise<boolean> => (await browser.tabs.get(tabId)).active;
 
 // A frame that is late with everything else is late with this too, and is not waited for.
 async function uncover(tabId: number): Promise<void> {
