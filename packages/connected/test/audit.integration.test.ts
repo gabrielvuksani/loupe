@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import { chromium, type Browser, type Page } from "playwright";
-import type { Audit, ElementPacket } from "@loupe/engine";
+import { elementPrompt, isFailure, pagePrompt, selectionText, type Audit, type ElementPacket } from "@loupe/engine";
 import type { InPage } from "@loupe/engine/in-page";
 import { inPageScript } from "../src/in-page-script";
 import { page as html } from "./helpers/serve";
@@ -387,6 +387,133 @@ describe("typed values stay on the page", () => {
     const quoting = a.findings.filter((f) => f.ruleId.startsWith("axe:"));
     expect(quoting.map((f) => f.message)).toEqual(Array(count).fill(expect.stringMatching(message)));
     expect(JSON.stringify(quoting.map((f) => f.message))).not.toMatch(/4471/);
+  });
+});
+
+describe("everything that leaves the page goes through one door", () => {
+  const MARK = "Demo4471";
+  const TYPED = `<input id="typed" aria-label="Name" value="${MARK}">`;
+  // At an address of its own, which the page can also keep a copy in.
+  async function visit(body: string, path = "/"): Promise<void> {
+    await page.route("http://demo.test/**", (route) => route.fulfill({ contentType: "text/html", body: html(body) }));
+    await page.goto(`http://demo.test${path}`);
+    await page.unroute("http://demo.test/**");
+    await page.evaluate(inPageScript());
+  }
+
+  // All but class and type, which are always the site's.
+  const NAMES = `id name for role title alt placeholder value href src action formaction cite poster data srcset srcdoc style lang dir part slot is itemprop content label summary list form headers target rel
+    aria-label aria-labelledby aria-describedby aria-description aria-controls aria-owns aria-expanded aria-live aria-valuetext aria-errormessage aria-roledescription
+    data-testid data-test data-cy data-id data-state data-source data-inspector-relative-path onclick x-thing`.split(/\s+/);
+  const all = (extra = ""): string => NAMES.map((name) => `${name}="${["href", "src", "action"].includes(name) ? `/${MARK}/list?q=${MARK}&page=2#${MARK}` : `a ${MARK} b`}"`).join(" ") + extra;
+
+  it("a copy in every attribute, the text, a message, a name and the address is nowhere in what comes out", async () => {
+    await visit(
+      `${TYPED}<section ${all()}>
+         <button ${all(` data-t style="color:#bbb"`).replace(/style="a[^"]*"/, "")}>Send ${MARK} now<i ${all()}>${MARK}</i></button><a ${all()}>${MARK}</a><img ${all()}></section>
+       <div id="${MARK}" role="${MARK}" tabindex="3" style="color:#bbb">pale</div><div role="bad ${MARK}">x</div>`,
+      `/find/${MARK}?q=${MARK}&page=2#/${MARK}`,
+    );
+    const found = await page.evaluate(() => __loupe.audit());
+    expect(found.findings.filter(isFailure).length).toBeGreaterThan(3);
+    const outs = [JSON.stringify(found), pagePrompt(found.findings, "", { url: found.address, notChecked: found.notChecked })];
+    for (const selector of ["[data-t]", "section", "a", "img", `[role="${MARK}"]`, "main", "body", "html"]) {
+      const packet = await inspect(selector);
+      outs.push(JSON.stringify(packet), elementPrompt(packet), selectionText(packet, null));
+    }
+    for (const out of outs) expect(out.match(/.{0,80}demo4471.{0,40}/i)?.[0]).toBeUndefined();
+    expect(found.address).toBe("http://demo.test/find/?q=&page=2#/");
+    // What is left is still of use.
+    const { outerHTML, text } = await inspect("[data-t]");
+    expect(text).toBe("Send now");
+    expect(outerHTML).toContain(`href="//list?q=&amp;page=2#"`);
+  });
+
+  it("an element with a copy in its id keeps a selector that reaches it, and only it", async () => {
+    const box = (id: string): string => `<div id="${id}"><input type="checkbox" id="include-${id}" name="members[${id}]"><b style="color:#bbb">Pale</b></div>`;
+    await visit(`${TYPED}<form id="${MARK}-form">${box(MARK)}${box(`x-${MARK}`)}${box("other")}</form><x-card></x-card>`);
+    const seen = await page.evaluate((mark) => {
+      document.querySelector("x-card")!.attachShadow({ mode: "open" }).innerHTML = `<p id="${mark}">x</p><p id="in-${mark}">y</p>`;
+      const every = [...document.querySelectorAll("*"), ...document.querySelector("x-card")!.shadowRoot!.querySelectorAll("*")];
+      const selectors = every.map((el) => __loupe.describe(el).selector);
+      return { wrong: every.filter((el, i) => __loupe.find(selectors[i]!) !== el).length, twice: selectors.length - new Set(selectors).size, said: every.map((el) => JSON.stringify(__loupe.describe(el))).join() };
+    }, MARK);
+    expect([seen.wrong, seen.twice]).toEqual([0, 0]);
+    expect(seen.said).not.toMatch(/4471/);
+    // The site's other names are as they were.
+    expect(seen.said).toContain("#include-other");
+    // What an agent sends back changes the same three, and then they pass.
+    const { findings } = await page.evaluate(() => __loupe.audit());
+    const pale = findings.filter((f) => f.ruleId === "contrast");
+    expect(pale).toHaveLength(3);
+    const applied = await page.evaluate((c) => __loupe.apply(c).map((a) => a.result), pale.map((f) => ({ selector: f.selector, property: "color", to: "#111" })));
+    expect(applied).toEqual(["applied", "applied", "applied"]);
+    expect((await page.evaluate(() => __loupe.audit())).findings.filter((f) => f.ruleId === "contrast")).toEqual([]);
+  });
+
+  it("loupe's own values stay whole when somebody typed one of them", async () => {
+    const body = (values: string[]): string => `${values.map((v) => `<input aria-label="x" style="height:50px" value="${v}">`).join("")}<p id="t" style="color:rgb(180,180,255);font-weight:500;font-size:16px;width:255px">Pale words</p>${`<button style="width:16px;height:18px;padding:0;border:0;background:#111">a</button>`.repeat(3)}`;
+    const values = ["255", "500", "1.9", "180", "16px", "4.5", "rgb"];
+    await visit(body(values.map(() => "")));
+    const [plain, plainPacket] = [await page.evaluate(() => __loupe.audit()), await inspect("#t")];
+    await visit(body(values));
+    const [found, packet] = [await page.evaluate(() => __loupe.audit()), await inspect("#t")];
+    expect(found).toEqual(plain);
+    expect({ styles: packet.styles, findings: packet.findings, box: packet.box }).toEqual({ styles: plainPacket.styles, findings: plainPacket.findings, box: plainPacket.box });
+    expect(failures(found).length).toBeGreaterThan(3);
+    expect(failures(await fixAll(found))).toEqual([]);
+  });
+
+  it("the names a site gives its elements, and the path of an address, lose a code and keep a word", async () => {
+    await visit(`<input aria-label="a" value="pricing"><input aria-label="b" value="jane@site.test"><input aria-label="c" value="hero">
+      <a id="t" name="pricing" aria-describedby="pricing" data-testid="pricing" data-source="src/hero.tsx:42" title="pricing" href="/pricing/jane@site.test/x?q=pricing&amp;page=2#pricing">Next</a><p id="pricing">About pricing</p><a id="u" data-source="jane@site.test/x.tsx:4" href="#pricing">Down</a>`, "/pricing?tab=pricing");
+    const { attrs, source, outerHTML } = await inspect("#t");
+    expect(attrs).toEqual({ id: "t", "data-testid": "pricing", name: "pricing", href: "/pricing//x?q=&page=2#" });
+    expect(source).toEqual({ file: "src/hero.tsx", line: 42 });
+    expect(outerHTML).toContain(`aria-describedby="pricing"`);
+    expect(outerHTML).toContain(`title=""`);
+    // Half a path would lead to another file.
+    expect((await inspect("#u")).source).toBeUndefined();
+    expect((await page.evaluate(() => __loupe.audit())).address).toBe("http://demo.test/pricing?tab=");
+  });
+
+  it("the address of the page keeps the site it is on, whatever was typed", async () => {
+    await visit(`<input aria-label="Share" value="http://demo.test/doc/12?key=abc"><input aria-label="Site" value="demo.test">`, "/doc/12?key=abc");
+    expect((await page.evaluate(() => __loupe.audit())).address).toMatch(/^http:\/\/demo\.test(\/|$)/);
+  });
+
+  it("a role that does not exist is said without it", async () => {
+    await visit(`${TYPED}<div role="${MARK}">a</div><div role="bad ${MARK}">b</div><div role="widget">c</div>`);
+    const said = (await page.evaluate(() => __loupe.audit())).findings.filter((f) => f.ruleId === "axe:aria-roles").map((f) => f.message);
+    expect(said).toEqual(["Role must be one of the valid ARIA roles.", "Roles must be one of the valid ARIA roles.", "Abstract role cannot be directly used."]);
+  });
+
+  it("what nobody sees in the HTML goes as a whole", async () => {
+    await visit(`${TYPED}<div id="t"><!-- ${MARK} --><template><b>${MARK}</b><template>${MARK}</template></template><script type="text/x">${MARK}</script>Row</div>`);
+    expect((await inspect("#t")).outerHTML).toBe(`<div id="t">Row</div>`);
+  });
+
+  // The names come from axe, which joins the words of neighbors, and reads what is only in an attribute.
+  it.each([
+    ["words that touch each other", `<button id="t">Send<i>${MARK}</i></button>`, "Send"],
+    ["a picture in it", `<a id="t" href="/x">Photo<img alt="${MARK}" src="data:,"></a>`, "Photo"],
+    ["a drawing that names itself", `<a id="t" href="/x"><svg role="img" aria-label="Photo of ${MARK}"></svg></a>`, "Photo of"],
+    ["another element", `<span id="of">Order<b>${MARK}</b></span><button id="t" aria-labelledby="of">x</button>`, "Order"],
+  ])("a name made of %s has no copy in it", async (_name, body, name) => {
+    await visit(TYPED + body);
+    expect((await inspect("#t")).a11y!.name).toBe(name);
+  });
+
+  it("a message does not say it either when the page made the name of an attribute of it", async () => {
+    await visit(`${TYPED}<p aria-${MARK}="x">y</p>`);
+    expect((await page.evaluate(() => __loupe.audit())).findings.map((f) => f.message)).toContain("Invalid ARIA attribute name: aria-.");
+  });
+
+  // A library for lists to choose from keeps the choice in a field of its own, for the form.
+  it("a field that nobody can type in takes no words off the page", async () => {
+    await visit(`<div role="combobox" tabindex="0" aria-label="Status" aria-expanded="false">Active</div><input aria-hidden="true" tabindex="-1" style="opacity:0;pointer-events:none" value="active"><p id="t" title="active">3 active orders</p>`);
+    expect(await inspect("#t")).toMatchObject({ text: "3 active orders", attrs: { title: "active" } });
+    expect((await inspect("main")).outerHTML).not.toContain(`value="active"`);
   });
 });
 

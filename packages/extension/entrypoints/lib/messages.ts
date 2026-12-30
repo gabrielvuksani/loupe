@@ -55,7 +55,9 @@ export type ToPage =
 export interface Replies {
   sync: PageState;
   inspect: PageState;
-  scan: { audit: Audit; url: string; check: CheckId };
+  // `url` is where the page really is, and stays in the panel. `address` is the same without what somebody
+  // typed, to share.
+  scan: { audit: Audit; url: string; address: string; check: CheckId };
   // Hidden: it is on the page, and not to be seen at this window size.
   locate: { found: "shown" | "hidden" | "gone" };
   preview: { outcome: PreviewOutcome };

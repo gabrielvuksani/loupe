@@ -5,9 +5,11 @@ import { systemFindings, systemPageFindings, type DesignSystem } from "../system
 import type { AnimationProbe } from "../motion";
 import type { A11yNode, Audit, ElementPacket, ElementSnapshot, Finding, Severity } from "../types";
 import { captureElement, capturePage, nameWithoutTyped } from "./capture";
-import { activeElement, describe, elementsIn, find, findAll, isClear, isShown, letterColor, openModal, OVERLAY_TAG, own, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Place, type Seen } from "./selector";
+import { handOver, wordsOf } from "./hand-over";
+import { describe, find, findAll, type Place } from "./place";
+import { activeElement, elementsIn, isClear, isShown, letterColor, openModal, OVERLAY_TAG, own, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Seen } from "./selector";
 import { CONTROLS, holdsPage, tabOrder } from "./tab-order";
-import { typedOnPage } from "./typed";
+import { cleanAddress, typedOnPage } from "./typed";
 
 // WCAG 2.0, 2.1 and 2.2, levels A and AA.
 const WCAG_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
@@ -70,7 +72,7 @@ export function createInPage(axe: Axe) {
   // A page, or one element and everything in it.
   async function check(scope: Element, typed: readonly string[], system: DesignSystem | undefined, seen: Seen | undefined): Promise<Audit & { a11y?: A11yNode }> {
     const locate: Locator = (el) => {
-      const place = describe(el);
+      const place = describe(el, typed);
       seen?.elements.set(place.selector, new WeakRef(el));
       return place;
     };
@@ -102,23 +104,27 @@ export function createInPage(axe: Axe) {
     // One small control should not be both a failure and a note.
     const failed = new Set(failures.map((f) => `${f.ruleId} ${f.selector}`));
     const findings = [...failures, ...looked.notes.filter((n) => !failed.has(`${n.ruleId} ${n.selector}`)), ...notes];
-    return { findings, score: ran ? scoreFindings(findings) : null, checked: looked.checked, notChecked, ...(looked.a11y ? { a11y: looked.a11y } : {}) };
+    return handOver({ findings, score: ran ? scoreFindings(findings) : null, checked: looked.checked, notChecked, ...(looked.a11y ? { a11y: looked.a11y } : {}) }, typed);
   }
 
   return {
-    describe,
+    describe: (el: Element): Place => describe(el, typedOnPage()),
     find,
     apply,
     overflowing,
     pastTheEdge,
     tabOrder,
-    overflow: () => ({
-      documentWidth: document.documentElement.clientWidth + pastTheEdge(),
-      overflow: overflowing()
-        .map((el) => ({ ...describe(el), overflowBy: overflowOf(el) }))
-        .sort((a, b) => b.overflowBy - a.overflowBy)
-        .slice(0, 10),
-    }),
+    overflow: () => {
+      const typed = typedOnPage();
+      return {
+        documentWidth: document.documentElement.clientWidth + pastTheEdge(),
+        overflow: overflowing()
+          .map((el) => ({ el, overflowBy: overflowOf(el) }))
+          .sort((a, b) => b.overflowBy - a.overflowBy)
+          .slice(0, 10)
+          .map(({ el, overflowBy }) => ({ ...describe(el, typed), overflowBy })),
+      };
+    },
     runningAnimations,
     // The next press of the Tab key starts at the top of the page, or of the open dialog. Chrome goes on
     // from where focus was last, or from the part an address points to, also when nothing has focus now.
@@ -153,16 +159,18 @@ export function createInPage(axe: Axe) {
       const el = activeElement();
       return isNothing(el) ? "nothing" : el === current ? "it" : "something else";
     },
-    // `seen` is filled with the elements that were found.
-    audit: (system?: DesignSystem, seen?: Seen): Promise<Audit> =>
+    // `seen` is filled with the elements that were found. `address` is the one of this page, to share.
+    audit: (system?: DesignSystem, seen?: Seen): Promise<Audit & { address: string }> =>
       inTurn(async () => {
-        const { a11y: _ofThePage, ...audit } = await check(document.documentElement, typedOnPage(), system, seen);
-        return audit;
+        const typed = typedOnPage();
+        const address = cleanAddress(location.href, typed);
+        const { a11y: _ofThePage, ...audit } = await check(document.documentElement, typed, system, seen);
+        return { ...audit, address };
       }),
     inspect: (el: Element, seen?: Seen): Promise<ElementPacket> =>
       inTurn(async () => {
         const typed = typedOnPage();
-        const snapshot = captureElement(el, typed);
+        const snapshot = { ...captureElement(el, typed), ...wordsOf(el, typed) };
         return { ...snapshot, ...(await check(el, typed, undefined, seen)) };
       }),
   };
@@ -210,7 +218,7 @@ function lookThrough(axe: Axe, scope: Element, typed: readonly string[], locate:
       notes.push(places === 1 ? finding : { ...finding, message: `${finding.message} Used in ${places} places.` });
     }
     const role = axe.commons.aria.getRole(scope);
-    const name = role ? nameWithoutTyped(axe.commons.text.accessibleText(scope), scope, typed).slice(0, 120) : "";
+    const name = role ? nameWithoutTyped(axe.commons.text.accessibleText(scope), scope, typed) : "";
     return { notes, checked, frames, ...(role ? { a11y: { role, name } } : {}) };
   } finally {
     axe.teardown();
@@ -244,8 +252,9 @@ const OWN_RULES: Record<string, string> = { "color-contrast": "contrast", "targe
 const ruleIdOf = (axeId: string): string => OWN_RULES[axeId] ?? `axe:${axeId}`;
 
 // Some of axe's messages quote an attribute, and a page can keep what somebody typed in one. Its name is
-// enough to find it.
-function withoutValues(message: string, el: Element): string {
+// enough to find it. The ones about a role that is none end with it.
+function withoutValues({ id, message }: Pick<AxeCheck, "id" | "message">, el: Element): string {
+  if (id.endsWith("role")) return message.replace(/: .*$/s, "");
   return Array.from(own(el).attributes).reduce((text, { value }) => text.replaceAll(`="${value}"`, "").replaceAll(` \`${value.trim()}\``, ""), message);
 }
 
@@ -283,7 +292,7 @@ function toFindings(result: AxeResult, locate: Locator): Finding[] {
         title: result.help,
         category: "a11y",
         severity: SEVERITY[node.impact ?? result.impact ?? "minor"] ?? "low",
-        message: withoutValues(`${checks[0]?.message ?? result.help}.`.replace(/\.\.$/, "."), el),
+        message: `${checks[0] ? withoutValues(checks[0], el) : result.help}.`.replace(/\.\.$/, "."),
       }),
     ];
   });
@@ -501,12 +510,13 @@ function holdsFixed(el: Element): boolean {
 
 // Animations that are playing now and never end.
 function runningAnimations(): AnimationProbe[] {
+  const typed = typedOnPage();
   return document.getAnimations().flatMap((animation) => {
     const effect = animation.effect as KeyframeEffect | null;
     const timing = effect?.getComputedTiming();
     const el = effect?.target;
     if (animation.playState !== "running" || timing?.iterations !== Infinity || !(Number(timing.duration) > 0) || !el || !isShown(el)) return [];
-    return [{ ...describe(el), name: (animation as CSSAnimation).animationName ?? animation.id ?? "scripted" }];
+    return [{ ...describe(el, typed), name: (animation as CSSAnimation).animationName ?? animation.id ?? "scripted" }];
   });
 }
 
@@ -515,7 +525,7 @@ const isNothing = (el: Element | null): el is null => !el || el === document.bod
 function focusOn(el: Element | null): (Place & { box: { x: number; y: number; width: number; height: number }; typing: boolean; frame: boolean }) | null {
   if (isNothing(el)) return null;
   const { x, y, width, height } = own(el).getBoundingClientRect();
-  return { ...describe(el), box: { x, y, width, height }, typing: showsCursor(el), frame: Boolean(holdsPage(el)) };
+  return { ...describe(el, typedOnPage()), box: { x, y, width, height }, typing: showsCursor(el), frame: Boolean(holdsPage(el)) };
 }
 
 // A blinking cursor says where focus is. A field that cannot be changed has none, and a page can make

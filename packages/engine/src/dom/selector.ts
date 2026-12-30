@@ -1,13 +1,9 @@
 import { parseColor } from "../contrast";
 
-// A selector string can cross open shadow roots with this separator.
-const INTO_SHADOW = " >>> ";
 // The element that holds loupe's own drawing on the page. Never checked or picked.
 export const OVERLAY_TAG = "loupe-overlay";
 // The color filter behind the color blindness preview. The checks look past it.
 export const VISION_FILTER_ID = "loupe-color-vision";
-
-type Root = Document | ShadowRoot;
 
 const ofItself: ProxyHandler<HTMLFormElement> = {
   get(form, name) {
@@ -26,70 +22,6 @@ export function childrenOf(parent: ParentNode & Node): Element[] {
   return children;
 }
 export const idOf = (el: Element): string => own(el).getAttribute("id") ?? "";
-
-export interface Place {
-  selector: string;
-  label: string;
-}
-
-// `selector` matches exactly this element. `label` is the short form for people.
-export function describe(el: Element): Place {
-  return { selector: exactSelector(el), label: shortLabel(el) };
-}
-
-function exactSelector(el: Element): string {
-  const root = own(el).getRootNode() as Root;
-  const path: string[] = [];
-  for (let node: Element | null = el; node; node = own(node).parentElement) {
-    const id = idOf(node);
-    const byId = id ? `#${CSS.escape(id)}` : "";
-    path.unshift(byId && matchesOnly(root, byId, node) ? byId : step(node));
-    if (matchesOnly(root, path.join(" > "), el)) break;
-    // Pin the top of a shadow root, in case the same path also exists deeper down.
-    if (!own(node).parentElement && root instanceof ShadowRoot) path.unshift(":host");
-  }
-  const here = path.join(" > ");
-  return root instanceof ShadowRoot ? exactSelector(root.host) + INTO_SHADOW + here : here;
-}
-
-function step(el: Element): string {
-  const { localName, parentNode } = own(el);
-  const tag = CSS.escape(localName);
-  const siblings = (parentNode ? childrenOf(parentNode) : []).filter((c) => own(c).localName === localName);
-  return siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(el) + 1})` : tag;
-}
-
-function matchesOnly(root: Root, selector: string, el: Element): boolean {
-  const found = root.querySelectorAll(selector);
-  return found.length === 1 && found[0] === el;
-}
-
-function shortLabel(el: Element): string {
-  if (el === document.documentElement) return "Whole page";
-  const { localName, classList } = own(el);
-  if (idOf(el)) return `${localName}#${idOf(el)}`;
-  return classList[0] ? `${localName}.${classList[0]}` : step(el);
-}
-
-// The one element a selector matches, or null when there is none or more than one.
-export function find(selector: string): Element | null {
-  const found = findAll(selector);
-  return found.length === 1 ? found[0]! : null;
-}
-
-export function findAll(selector: string): Element[] {
-  let roots: Array<Root | null> = [document];
-  let found: Element[] = [];
-  for (const part of selector.split(INTO_SHADOW)) {
-    try {
-      found = roots.flatMap((root) => (root ? Array.from(root.querySelectorAll(part)) : []));
-    } catch {
-      return []; // not a selector this browser understands
-    }
-    roots = found.map((el) => own(el).shadowRoot);
-  }
-  return found;
-}
 
 // What one check saw. The page can change later, and then the same selector can match another
 // element. These are the ones the check really looked at.

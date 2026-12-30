@@ -406,7 +406,7 @@ async function sendToAgent(result: Result): Promise<void> {
   }
 }
 
-const aboutPage = ({ url, audit }: Extract<Result, { kind: "page" }>) => ({ url, score: audit.score, notChecked: audit.notChecked, findings: audit.findings.filter(isFailure) });
+const aboutPage = ({ address, audit }: Extract<Result, { kind: "page" }>) => ({ url: address, score: audit.score, notChecked: audit.notChecked, findings: audit.findings.filter(isFailure) });
 
 async function copy(result: Result): Promise<void> {
   clearErrors();

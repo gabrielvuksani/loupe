@@ -14,7 +14,7 @@ export type Result =
   | { kind: "empty" }
   | { kind: "loading"; text: string }
   | { kind: "problem"; title: string; detail: string }
-  | ({ kind: "page"; audit: Audit; before?: number } & Found)
+  | ({ kind: "page"; audit: Audit; address: string; before?: number } & Found)
   | ({ kind: "element" } & PagePick & Found)
   | { kind: "responsive"; report: ResponsiveReport; url: string; earlier?: boolean };
 

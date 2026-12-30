@@ -1561,6 +1561,36 @@ describe("nothing leaks", () => {
     }
   });
 
+  it("a search that is still in its field goes neither into a copy nor to an agent, and the page is still found", async () => {
+    const { page, panel, popover } = await open("/find?q=Sample+4471&page=2");
+    await scan(panel);
+    expect(await panel.locator("main").innerText()).not.toMatch(/4471/);
+    await panel.getByRole("button", { name: /^Copy .* for your agent/ }).click();
+    await panel.locator("#status", { hasText: "Copied" }).waitFor();
+    expect(await copied(panel)).toContain(`/find?q=&page=2`);
+    expect(await copied(panel)).not.toMatch(/4471/);
+    await connectPanel(panel, project);
+    await panel.getByRole("button", { name: /^Send .* to Claude Code/ }).click();
+    await panel.getByRole("heading", { name: "Claude Code finished" }).waitFor();
+    expect(agents.prompt()).toContain("/find?q=&page=2");
+    expect(agents.prompt()).not.toMatch(/4471/);
+    // The panel goes by the real address, so what it found still belongs to this page.
+    expect(await panel.locator("#summary h3").first().textContent()).toBe("This page");
+    // An element whose own name is a copy.
+    await panel.locator("#findings [data-do=locate]").last().click();
+    await panel.locator("#status", { hasText: "Outlined on the page." }).waitFor();
+    await panel.locator("#findings [data-do=preview]").last().click();
+    await panel.locator("#status", { hasText: "Fixed on the page" }).waitFor();
+    expect(await page.$eval("b", (el) => getComputedStyle(el).color)).not.toBe("rgb(187, 187, 187)");
+    await pick(page, panel, "b", "b");
+    await popover.waitFor(/Copy for your agent/);
+    await expect.poll(() => store.get()?.tag).toBe("b");
+    expect(JSON.stringify({ ...store.get(), screenshot: "" })).not.toMatch(/4471/);
+    await popover.press("copy");
+    await popover.waitFor(/Copied/);
+    expect(await copied(page)).not.toMatch(/4471/);
+  });
+
   it("two pictures at once both hide it, and both put it back", async () => {
     const { page } = await open("/fields");
     const before = reds(await page.locator("#box").screenshot());

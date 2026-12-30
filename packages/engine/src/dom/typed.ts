@@ -1,7 +1,7 @@
-import { anyShadowRoot, elementsIn, own } from "./selector";
+import { anyShadowRoot, elementsIn, OVERLAY_TAG, own } from "./selector";
 
-// What people typed stays on the page. This is the one place that knows which fields hold it, and that
-// takes out the copies a page makes of it.
+// What people typed stays on the page. This is the one place that knows which fields hold it, and how to find
+// the copies a page makes of it. The text, the HTML and the picture all go by it.
 
 // Fields for text, dates, numbers and files. What a checkbox, a slider or a color field holds is not
 // text, and a button's words are the page's.
@@ -11,12 +11,12 @@ export const TYPED = `${TYPED_FIELD}, [contenteditable=""], [contenteditable="tr
 
 // One or two letters are in nearly every word.
 const FEWEST_LETTERS = 3;
-// The site's own names for its elements. loupe and the agent find them by these.
-const SITE_NAMES = new Set(["id", "class", "name", "type", "role", "for", "data-testid", "data-test", "data-cy"]);
 // Between two pieces of text. Nothing a page writes holds this character.
-const EDGE = "\0";
+export const EDGE = "\0";
 // Editors put the last one in an empty line.
+const SPACES = /[\s\0\u200b]+/g;
 const SPACE = /[\s\0\u200b]/;
+const squeeze = (text: string): string => text.replace(SPACES, "").toUpperCase();
 
 // What a field or an editor holds. Only a field says it in its value: a list item has one too, and that
 // is its number.
@@ -26,42 +26,151 @@ export function typedIn(el: Element): string[] {
   return files ? Array.from(files, (f) => f.name) : [value ?? ""];
 }
 
+// Some libraries keep a choice in a text field of its own, for the form. What is in it is the site's.
+export const isOutOfReach = (field: Element): boolean =>
+  own(field).matches('[aria-hidden="true"]') && Number.parseInt(own(field).getAttribute("tabindex") ?? "", 10) < 0 && getComputedStyle(field).pointerEvents === "none";
+
 // Everything typed on this page that is long enough to look for, without its spaces.
 export function typedOnPage(): string[] {
   const found = new Set<string>();
   for (const el of elementsIn(document.documentElement, anyShadowRoot)) {
-    if (!own(el).matches(TYPED) || own(el).matches("[type=hidden]")) continue;
-    for (const text of typedIn(el)) found.add(squeeze(text).letters);
+    if (!own(el).matches(TYPED) || own(el).matches("[type=hidden]") || isOutOfReach(el)) continue;
+    for (const text of typedIn(el)) found.add(squeeze(text));
   }
   return [...found].filter((letters) => letters.length >= FEWEST_LETTERS);
 }
 
-export function withoutCopies(text: string, typed: readonly string[]): string {
-  let out = text;
-  for (const [start, end] of copiesIn(text, typed)) out = out.slice(0, start) + out.slice(end);
+// Where a text holds whole copies, the first one first. "art" is not in "Start".
+export function copiesIn(text: string, typed: readonly string[]): Array<[number, number]> {
+  const quick = squeeze(text);
+  const here = typed.filter((wanted) => quick.includes(wanted));
+  if (!here.length) return [];
+  // Where in the text each of those letters is. The capital of one letter can be two.
+  const at: number[] = [];
+  let letters = "";
+  let i = 0;
+  for (const letter of text) {
+    if (!SPACE.test(letter)) {
+      const capital = letter.toUpperCase();
+      letters += capital;
+      for (let n = 0; n < capital.length; n++) at.push(i + Math.min(n, letter.length - 1));
+    }
+    i += letter.length;
+  }
+  const cutsWord = (i: number): boolean => i > 0 && i < at.length && at[i]! - at[i - 1]! < 2 && isWord(text[at[i - 1]!]!) && isWord(text[at[i]!]!);
+  const found: Array<[number, number]> = [];
+  for (const wanted of here) {
+    for (let i = letters.indexOf(wanted); i >= 0; i = letters.indexOf(wanted, i + 1)) {
+      const end = i + wanted.length;
+      if (!cutsWord(i) && !cutsWord(end)) found.push([at[i]!, at[end - 1]! + 1]);
+    }
+  }
+  return apart(found);
+}
+
+const LETTER = /[\p{L}\p{N}]/u;
+// These are written without a space between two words.
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const isWord = (c: string): boolean => LETTER.test(c) && !UNSPACED.test(c);
+
+// In order, and two that overlap are one.
+function apart(ranges: Array<[number, number]>): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const [start, end] of ranges.sort((a, b) => a[0] - b[0])) {
+    const before = out.at(-1);
+    if (before && start <= before[1]) before[1] = Math.max(before[1], end);
+    else out.push([start, end]);
+  }
   return out;
 }
 
-// Takes them out of every text and attribute in a copy of some of the page. A copy can be spread over
-// several elements, so the text is searched as a whole.
+// ---------- taking copies out of what leaves the page ----------
+export const withoutCopies = (text: string, typed: readonly string[]): string => cut(text, 0, writtenCopiesIn(text, typed));
+
+// `start` is where this text begins in the one the ranges are about.
+function cut(text: string, start: number, ranges: ReadonlyArray<[number, number]>): string {
+  let out = "";
+  let at = 0;
+  for (const [from, to] of ranges) {
+    if (to <= start || from >= start + text.length) continue;
+    out += text.slice(at, Math.max(at, from - start));
+    at = Math.min(text.length, to - start);
+  }
+  return out + text.slice(at);
+}
+
+// A site's names for its elements are plain words, like "save", and so is much of what people type. Those
+// stay, because loupe and the agent find things by them. Codes, addresses, numbers and most passwords are
+// more than letters.
+const codes = new WeakMap<readonly string[], string[]>();
+function codesIn(typed: readonly string[]): string[] {
+  // Sorted out once for each look at the page, and asked for every name on it.
+  let found = codes.get(typed);
+  if (!found) codes.set(typed, (found = typed.filter((letters) => /[^\p{L}\p{M}]/u.test(letters))));
+  return found;
+}
+export const withoutCodes = (text: string, typed: readonly string[]): string => withoutCopies(text, codesIn(typed));
+export const holdsCode = (text: string, typed: readonly string[]): boolean => withoutCodes(text, typed) !== text;
+
+// The path of an address is a name the site gave, and what comes after it can be a search. Which site this is
+// stays, also when somebody typed it.
+export function cleanAddress(address: string, typed: readonly string[]): string {
+  const site = address.startsWith(location.origin) ? location.origin.length : 0;
+  const found = writtenCopiesIn(address, codesIn(typed)).map(([from, to]): [number, number] => [Math.max(from, site), Math.max(to, site)]);
+  const left = cut(address, 0, found);
+  const [path] = /^[^?#]*/.exec(left)!;
+  return path + withoutCopies(left.slice(path.length), typed);
+}
+
+const ALWAYS_THE_SITES = new Set(["class", "type"]);
+const NAMES = new Set(
+  `id name for role slot part list form popovertarget commandfor headers itemprop data-testid data-test data-cy data-source data-inspector-relative-path
+   aria-labelledby aria-describedby aria-controls aria-owns aria-details aria-flowto aria-activedescendant aria-errormessage`.split(/\s+/),
+);
+const ADDRESSES = new Set(["href", "xlink:href", "src", "action", "formaction", "poster", "cite", "data"]);
+
+export function cleanAttribute(name: string, value: string, typed: readonly string[]): string {
+  if (ALWAYS_THE_SITES.has(name)) return value;
+  if (NAMES.has(name)) return withoutCodes(value, typed);
+  return ADDRESSES.has(name) ? cleanAddress(value, typed) : withoutCopies(value, typed);
+}
+
+// A copy of an element, in a document with no window, so nothing in it runs or loads. The fields in it are
+// empty, and what nobody sees is left out.
+export function copyWithoutFields(el: Element): Element {
+  const copy = document.implementation.createHTMLDocument("").importNode(el, true);
+  const fields = [...(own(copy).matches(TYPED) ? [copy] : []), ...own(copy).querySelectorAll(TYPED)];
+  if (own(el).closest(TYPED)) fields.push(copy);
+  for (const field of fields) {
+    own(field).removeAttribute("value");
+    own(field).replaceChildren();
+  }
+  for (const other of own(copy).querySelectorAll(`script, style, template, ${OVERLAY_TAG}`)) other.remove();
+  for (const comment of nodesIn(copy, NodeFilter.SHOW_COMMENT)) comment.remove();
+  return copy;
+}
+
+function nodesIn<T extends CharacterData>(root: Element, what: number): T[] {
+  const nodes: T[] = [];
+  const walker = document.createTreeWalker(root, what);
+  while (walker.nextNode()) nodes.push(walker.currentNode as T);
+  return nodes;
+}
+
+// Takes them out of every text and attribute in such a copy. One can be spread over several elements, so the
+// text is searched as a whole.
 export function removeCopies(root: Element, typed: readonly string[]): void {
   if (!typed.length) return;
-  const nodes: Text[] = [];
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
-  const found = copiesIn(nodes.map((n) => n.data).join(EDGE), typed);
+  const nodes = nodesIn<Text>(root, NodeFilter.SHOW_TEXT);
+  const found = writtenCopiesIn(nodes.map((n) => n.data).join(EDGE), typed);
   let at = 0;
   for (const node of nodes) {
-    const [start, end] = [at, at + node.data.length];
-    at = end + EDGE.length;
-    for (const [from, to] of found) {
-      if (from < end && to > start) node.data = node.data.slice(0, Math.max(0, from - start)) + node.data.slice(Math.min(end, to) - start);
-    }
+    const { length } = node.data;
+    node.data = cut(node.data, at, found);
+    at += length + EDGE.length;
   }
   for (const el of [root, ...own(root).querySelectorAll("*")]) {
-    for (const attribute of own(el).attributes) {
-      if (!SITE_NAMES.has(attribute.name)) attribute.value = withoutCopies(attribute.value, typed);
-    }
+    for (const attribute of own(el).attributes) attribute.value = cleanAttribute(attribute.name, attribute.value, typed);
   }
 }
 
@@ -85,6 +194,14 @@ const WAYS: ReadonlyArray<[RegExp, (code: string) => string]> = [
 ];
 // Normal pages have fewer than ten. One that has more is hiding something.
 const MOST_READINGS = 50;
+
+// Copies in the text as it is written, and as it reads once it is decoded.
+function writtenCopiesIn(text: string, typed: readonly string[]): Array<[number, number]> {
+  if (!typed.length || text.length < FEWEST_LETTERS) return [];
+  const readings = readingsOf(text);
+  if (readings.length > MOST_READINGS) return [[0, text.length]];
+  return apart(readings.flatMap(({ text: read, from, to }) => copiesIn(read, typed).map(([start, end]): [number, number] => [from[start]!, to[end - 1]!])));
+}
 
 // The text as it is written, and as it reads once it is decoded, also when one way is inside another. A
 // code that is broken or cut off stays as it is written.
@@ -119,49 +236,4 @@ function decoded({ text, from, to }: Reading, codes: RegExp, meaning: (code: str
   }
   keep(text.length);
   return out;
-}
-
-const LETTER = /[\p{L}\p{N}]/u;
-// These are written without a space between two words.
-const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
-const isWord = (c: string): boolean => LETTER.test(c) && !UNSPACED.test(c);
-
-// Where a text holds whole copies, the last one first. "art" is not in "Start".
-function copiesIn(text: string, typed: readonly string[]): Array<[number, number]> {
-  if (!typed.length || text.length < FEWEST_LETTERS) return [];
-  const readings = readingsOf(text);
-  if (readings.length > MOST_READINGS) return [[0, text.length]];
-  const found: Array<[number, number]> = [];
-  for (const { text: read, from, to } of readings) {
-    const { letters, at } = squeeze(read);
-    const cutsWord = (i: number): boolean => i > 0 && i < at.length && at[i]! - at[i - 1]! < 2 && isWord(read[at[i - 1]!]!) && isWord(read[at[i]!]!);
-    for (const wanted of typed) {
-      for (let i = letters.indexOf(wanted); i >= 0; i = letters.indexOf(wanted, i + 1)) {
-        const end = i + wanted.length;
-        if (!cutsWord(i) && !cutsWord(end)) found.push([from[at[i]!]!, to[at[end - 1]!]!]);
-      }
-    }
-  }
-  // Two that overlap are one.
-  const apart: Array<[number, number]> = [];
-  for (const [start, end] of found.sort((a, b) => a[0] - b[0])) {
-    const before = apart[0];
-    if (before && start <= before[1]) before[1] = Math.max(before[1], end);
-    else apart.unshift([start, end]);
-  }
-  return apart;
-}
-
-// Without its spaces and all in capitals, and where each letter was.
-function squeeze(text: string): { letters: string; at: number[] } {
-  const at: number[] = [];
-  let letters = "";
-  for (let i = 0; i < text.length; i++) {
-    if (SPACE.test(text[i]!)) continue;
-    const capital = text[i]!.toUpperCase();
-    letters += capital;
-    // The capital of one letter can be two.
-    for (let n = 0; n < capital.length; n++) at.push(i);
-  }
-  return { letters, at };
 }
