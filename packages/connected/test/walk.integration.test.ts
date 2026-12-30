@@ -80,7 +80,8 @@ type State = { pick: { pick: string; packet: { label: string } } | null };
 const FIXED = /^Fixed on the page/;
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-async function walk(seed: number): Promise<void> {
+// Returns how often each step was taken.
+async function walk(seed: number): Promise<string> {
   const random = dice(seed);
   const oneOf = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)]!;
   store.set(null);
@@ -496,6 +497,7 @@ async function walk(seed: number): Promise<void> {
 
   const names = Object.keys(STEP).filter((name) => !WITHOUT.includes(name)).flatMap((name) => Array<string>(STEP[name]!.often ?? 1).fill(name));
   let before = "";
+  const taken: Record<string, number> = {};
   try {
     for (let i = 0; i < STEPS; ) {
       // Without a pick there is little that can go wrong, and without a connection an agent gets nothing.
@@ -508,6 +510,7 @@ async function walk(seed: number): Promise<void> {
       steps.push(hurry ? `${name}, and at once` : name);
       given = 0;
       await step.do();
+      taken[name] = (taken[name] ?? 0) + 1;
       before = name;
       i++;
       if (hurry) continue;
@@ -518,6 +521,7 @@ async function walk(seed: number): Promise<void> {
       if (name === "old news" && !wasHurried && given) wrong.push("old news gives an agent something");
       if (wrong.length) throw new Error(wrong.join("; "));
     }
+    return Object.entries(taken).map(([name, n]) => `${name} ${n}`).join(", ");
   } catch (e) {
     throw new Error(`Seed ${seed}, step ${steps.length}: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}\n${steps.join(" > ")}`);
   } finally {
@@ -530,9 +534,9 @@ async function walk(seed: number): Promise<void> {
 }
 
 it.each(SEEDS)("the page, the panel and an agent agree after every step of walk %i", async (seed) => {
-  if (!LOG) return walk(seed);
+  if (!LOG) return void (await walk(seed));
   const from = Date.now();
-  const end = await walk(seed).then(() => "holds", (e: unknown) => String(e));
+  const end = await walk(seed).then((steps) => `holds. ${steps}`, (e: unknown) => String(e));
   appendFileSync(LOG, `${seed}: ${end} (${Math.round((Date.now() - from) / 1000)} s)\n`);
   expect(end).toBeTruthy();
 }, 400_000);
