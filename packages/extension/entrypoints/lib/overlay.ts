@@ -223,8 +223,9 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
     return el;
   }
   function place(): void {
-    if (popover.hidden) return;
     const now = popover.getBoundingClientRect();
+    // For a moment it has no size, in a dialog that was just hidden.
+    if (popover.hidden || !now.width) return;
     // When its element has gone, it stays where it was. It can still get longer, and has to fit the window.
     const at = anchor?.checkVisibility() ? anchor.getBoundingClientRect() : { top: 0, bottom: now.top - MARGIN, left: now.left };
     const { top, left } = placePopover(at, now, { width: window.innerWidth, height: window.innerHeight }, MARGIN);

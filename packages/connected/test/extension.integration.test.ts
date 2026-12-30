@@ -1181,7 +1181,8 @@ describe("while a dialog is open", () => {
     await inspect(panel);
     await page.click("#ok");
     await popover.waitFor(/Copy for your agent/);
-    const height = Math.ceil((await popover.rect()).bottom) + 10;
+    const before = await popover.rect();
+    const height = Math.ceil(before.bottom) + 10;
     await page.setViewportSize({ width: 1000, height });
     let shows = 0;
     await page.exposeFunction("shown", () => shows++);
@@ -1192,13 +1193,13 @@ describe("while a dialog is open", () => {
     await popover.waitFor(/This page blocks the mouse and the keyboard here, so these buttons do not work\. Use the side panel\./);
     const r = await popover.rect();
     expect(r.right - r.left).toBeGreaterThan(250);
-    // It got longer, and its element is no longer there to go by.
-    expect(r.bottom).toBeLessThanOrEqual(height);
+    // It got longer, and its element is no longer there to go by. It moves up only as far as it has to.
+    expect([r.left, Math.round(height - r.bottom)]).toEqual([before.left, 8]);
     // It does not go on trying.
     await page.waitForTimeout(500);
-    const before = shows;
+    const tries = shows;
     await page.waitForTimeout(1500);
-    expect(shows).toBe(before);
+    expect(shows).toBe(tries);
     // What the panel offers goes on.
     await panel.getByRole("button", { name: "Copy for your agent" }).click();
     await panel.locator("#status", { hasText: "Copied" }).waitFor();
