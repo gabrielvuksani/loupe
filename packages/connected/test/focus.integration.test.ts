@@ -145,6 +145,28 @@ it.each([
   expect((await probe(card + css(""))).unchanged).toHaveLength(1);
 });
 
+it("does not take one change of the page for visible focus", async () => {
+  // A clock that moves on just when loupe takes focus away, and then stands still for a while.
+  const buttons = `<button id="a">a</button><button id="b">b</button><p id="clock" style="font-size:30px">1</p>`;
+  const tick = `document.addEventListener("focusout", () => (document.querySelector("#clock").textContent += "1"))`;
+  expect(await probe(buttons, tick)).toEqual({ order: [], unchanged: [], notChecked: ["Keyboard focus on 2 controls, because the page changes by itself."] });
+});
+
+it("does not call a ring missing when the page takes focus back", async () => {
+  const dialog = `<button id="a" class="ring">a</button><button id="b" class="ring">b</button><style>.ring:focus{outline:5px solid #2563eb}</style>`;
+  // The way many dialogs keep focus inside, at once or a moment later.
+  for (const back of ["e.target.focus()", "setTimeout(() => e.target.focus())"]) {
+    const { unchanged, notChecked } = await probe(dialog, `document.addEventListener("focusout", (e) => { if (!e.relatedTarget) ${back}; })`);
+    expect(unchanged).toEqual([]);
+    expect(notChecked[0]).toBe("Keyboard focus on 2 controls, because the page moves focus by itself.");
+  }
+});
+
+it("passes over a page inside the page, and says nothing about its focus", async () => {
+  const found = await probe(`<button id="a">a</button><object id="o" data="about:blank" type="text/html"></object><button id="b">b</button>`);
+  expect(found).toEqual({ order: ["#a", "#b"], unchanged: ["#a", "#b"], notChecked: [] });
+});
+
 it("does not take a page that moves by itself for visible focus, and says that it could not check", async () => {
   const clock = `let n = 0; setInterval(() => (document.querySelector("#clock").textContent = "x".repeat(++n % 40)), 20)`;
   const body = `<p id="clock" style="margin-top:300px;font-size:30px"></p>`;

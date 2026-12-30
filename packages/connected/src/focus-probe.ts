@@ -9,6 +9,8 @@ const MAX_PRESSES = MAX_CONTROLS * 3;
 const MARGIN = 40; // Room for a ring on a wrapper, or a hidden input's visible label.
 const MIN_PIXELS = 10;
 
+// Why nobody can say what focus did to a control.
+type Unclear = "changes" | "moves focus";
 const controls = (n: number): string => `${n} control${n === 1 ? "" : "s"}`;
 
 // Press Tab through the page like a keyboard user, from the top. At each stop, compare a picture with
@@ -17,37 +19,51 @@ const controls = (n: number): string => `${n} control${n === 1 ? "" : "s"}`;
 export async function probeFocus(page: Page, beside: Beside): Promise<{ probes: FocusProbe[]; notChecked: string[] }> {
   const probes: FocusProbe[] = [];
   const seen = new Set<string>();
-  let unclear = 0;
-  const notChecked = (more: string[]): string[] => [...(unclear ? [`Keyboard focus on ${controls(unclear)}, because the page changes by itself.`] : []), ...more];
+  const unclear = { changes: 0, "moves focus": 0 };
+  const notChecked = (more: string[]): string[] => [
+    ...(unclear.changes ? [`Keyboard focus on ${controls(unclear.changes)}, because the page changes by itself.`] : []),
+    ...(unclear["moves focus"] ? [`Keyboard focus on ${controls(unclear["moves focus"])}, because the page moves focus by itself.`] : []),
+    ...more,
+  ];
   await beside(() => __loupe.focusTheTop());
   for (let presses = 0; presses < MAX_PRESSES; presses++) {
     await page.keyboard.press("Tab");
     const at = await beside(() => __loupe.focused());
     if (!at) break;
-    if (at.label.startsWith("iframe")) continue;
+    if (at.frame) continue;
     if (seen.has(at.selector)) break;
     if (seen.size === MAX_CONTROLS) return { probes, notChecked: notChecked([`Keyboard focus after the first ${MAX_CONTROLS} controls.`]) };
     seen.add(at.selector);
     // A text field shows a blinking cursor, which WCAG accepts.
     const changed = at.typing || (await showsFocus(page, beside, at.box));
-    if (changed === null) unclear++;
+    if (typeof changed === "string") unclear[changed]++;
     else probes.push({ selector: at.selector, label: at.label, changed });
   }
   const missed = await beside(() => __loupe.notVisited());
   return { probes, notChecked: notChecked(missed ? [`Keyboard focus on ${controls(missed)} that the Tab key did not reach.`] : []) };
 }
 
-// Takes focus away to compare. First around the control, and then in the whole window, for a ring on
-// the card a link is in. Null when that part of the page changes by itself, because then nobody can say.
-async function showsFocus(page: Page, beside: Beside, box: { x: number; y: number; width: number; height: number }): Promise<boolean | null> {
+// Compares pictures: with focus, without, without again, and with focus again. The two without it have to be
+// the same, and so have the two with it. Otherwise the page changed something by itself, and nobody can say
+// what focus did. First around the control, and then in the whole window, for a ring on the card a link is in.
+async function showsFocus(page: Page, beside: Beside, box: { x: number; y: number; width: number; height: number }): Promise<boolean | Unclear> {
   const picture = (): Promise<Buffer> => page.screenshot({ animations: "disabled" });
+  const focusIsOn = (): Promise<string> => beside(() => __loupe.focusIsOn());
+  const differ = (a: Buffer, b: Buffer, area?: Area): boolean => !a.equals(b) && visualDelta(a, b, area).changedPixels >= MIN_PIXELS;
   const withFocus = await picture();
   await beside(() => __loupe.blur());
   const without = await picture();
+  // Some dialogs take focus back as soon as it leaves.
+  if ((await focusIsOn()) !== "nothing") return "moves focus";
   const near: Area = { left: box.x - MARGIN, top: box.y - MARGIN, right: box.x + box.width + MARGIN, bottom: box.y + box.height + MARGIN };
-  const differ = (a: Buffer, b: Buffer, area?: Area): boolean => !a.equals(b) && visualDelta(a, b, area).changedPixels >= MIN_PIXELS;
-  for (const area of [near, undefined]) {
-    if (differ(withFocus, without, area)) return differ(without, await picture(), area) ? null : true;
+  const area = differ(withFocus, without, near) ? near : undefined;
+  if (!area && !differ(withFocus, without)) return false;
+  // Far from the control it has to come and go twice. Something that blinks can match once.
+  for (const focused of area ? [false, true] : [false, true, false, true]) {
+    await (focused ? beside(() => __loupe.focusAgain()) : beside(() => __loupe.blur()));
+    const now = await picture();
+    if ((await focusIsOn()) !== (focused ? "it" : "nothing")) return "moves focus";
+    if (differ(focused ? withFocus : without, now, area)) return "changes";
   }
-  return false;
+  return true;
 }
