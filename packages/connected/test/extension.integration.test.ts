@@ -186,6 +186,13 @@ const askPage = (panel: Page, message: object): Promise<{ ok?: { pick: { pick: s
     const { tabs } = (globalThis as unknown as { chrome: { tabs: { query(q: object): Promise<Array<{ id: number }>>; sendMessage(id: number, m: unknown): Promise<never> } } }).chrome;
     return tabs.sendMessage((await tabs.query({ url: address }))[0]!.id, message);
   }, [`${site.url}/*`, message] as const);
+// Everything the line at the bottom of the panel says from now on.
+async function listen(panel: Page): Promise<string[]> {
+  const said: string[] = [];
+  await panel.exposeFunction("saying", (text: string) => void said.push(text));
+  await panel.evaluate(`new MutationObserver(() => saying(document.getElementById("status").textContent)).observe(document.getElementById("status"), { childList: true, characterData: true, subtree: true })`);
+  return said;
+}
 const copied = (page: Page): Promise<string> => page.evaluate(() => navigator.clipboard.readText());
 
 describe("a page can never start an agent", () => {
@@ -507,6 +514,38 @@ describe("a pick, its request and its page stay together", () => {
     expect(await copied(page)).toMatch(/do not edit anything until they do/);
   });
 
+  it("Copy in the page does not take what was typed for the pick before", async () => {
+    const { page, panel, popover } = await open();
+    await pick(page, panel, ".ghost", "button.ghost");
+    const { pick: before } = (await askPage(panel, { type: "vision", cvd: "" })).ok!.pick!;
+    await page.keyboard.press("Escape");
+    await pick(page, panel, "h1", "h1");
+    await popover.waitFor(/^h1 .*Copy for your agent/);
+    const { pick: now } = (await askPage(panel, { type: "vision", cvd: "" })).ok!.pick!;
+    // The panel says it for the last pick it has heard of, and it hears of a new one a moment later.
+    for (const [about, isTaken] of [[before, false], [now, true]] as const) {
+      await askPage(panel, { type: "sync", connected: false, pick: about, request: "Make it blue" });
+      await popover.press("copy");
+      await popover.waitFor(/Copied/);
+      expect((await copied(page)).includes("Make it blue")).toBe(isTaken);
+      await popover.waitFor(/Copy for your agent/);
+    }
+  });
+
+  it("Copy in the page still has the request right after a preview, before the panel has heard of that", async () => {
+    const { page, panel, popover } = await open();
+    await pick(page, panel, ".ghost", "button.ghost");
+    await wish(panel).fill("Make it blue");
+    await page.waitForTimeout(300);
+    // From here on the panel gets no word through to the page.
+    await panel.evaluate("chrome.tabs.sendMessage = () => new Promise(() => {})");
+    await popover.press("preview");
+    await popover.waitFor(/Fixed on the page/);
+    await popover.press("copy");
+    await popover.waitFor(/Copied/);
+    expect(await copied(page)).toContain("Make it blue");
+  });
+
   it("a preview from the page's list keeps the page's request and the pick's request", async () => {
     const { page, panel } = await open();
     await connectPanel(panel, project);
@@ -825,6 +864,21 @@ describe("results belong to one address", () => {
     await expect.poll(() => store.get()?.text).toBe("Page B");
     await panel.close();
     await page.close();
+  });
+
+  it("a picture that was on its way when the app moved on is not said to be there", async () => {
+    const { page, panel } = await open("/filled");
+    await page.fill("input", "4111 1111");
+    await pick(page, panel, "p", "p");
+    const said = await listen(panel);
+    await page.waitForTimeout(1100);
+    await holdAnswer(panel);
+    await panel.getByRole("button", { name: "Add a picture" }).click();
+    await panel.waitForFunction(() => "release" in globalThis);
+    await page.evaluate(() => history.pushState({}, "", "/filled?tab=2"));
+    await letGo(panel);
+    await panel.waitForTimeout(500);
+    expect([said.filter((text) => /icture/.test(text)), await panel.locator("#summary img").count()]).toEqual([[], 0]);
   });
 
   it.each(Object.keys(ASKS))("an answer to %s from a tab that is closed by now brings nothing back", async (asks) => {
@@ -1611,9 +1665,7 @@ describe("Preview and Locate act on what was checked", () => {
 
   it("pressing Preview fix twice, or Locate while it is tried, does not say that the page has changed", async () => {
     const { page, panel } = await open("/crowded");
-    const said: string[] = [];
-    await panel.exposeFunction("saying", (text: string) => void said.push(text));
-    await panel.evaluate(`new MutationObserver(() => saying(document.getElementById("status").textContent)).observe(document.getElementById("status"), { childList: true, characterData: true, subtree: true })`);
+    const said = await listen(panel);
     for (const presses of [["preview", "preview"], ["preview", "locate"], ["locate", "preview"]]) {
       await page.evaluate(() => (document.querySelector("p")!.style.color = "#bbb"));
       await pick(page, panel, "p", "p");
@@ -1869,9 +1921,9 @@ it.each(Object.keys(MOVES).flatMap((move) => ["the pick", "a scan"].map((shown) 
   await worker.evaluate(`chrome.tabs.query({ url: "*://*/form*" }).then(([tab]) => chrome.scripting.executeScript({ target: { tabId: tab.id }, func: (m) => chrome.runtime.sendMessage(JSON.parse(m)).catch(() => {}), args: [${JSON.stringify(old)}] }))`);
   await panel.waitForTimeout(800);
   expect([shared, store.get()]).toEqual([[], null]);
-  // The page is asked instead, and the next pick works as always.
+  // The page is asked instead, and the next pick works as always. Its picture can have to wait for Chrome.
   await page.click("h1");
-  await expect.poll(() => store.get()?.tag).toBe("h1");
+  await expect.poll(() => store.get()?.tag, { timeout: 10_000 }).toBe("h1");
   await expect.poll(() => panel.locator("#status").innerText()).toBe("Picked h1.");
 });
 
@@ -1881,14 +1933,12 @@ it("two picks right after each other are both a new pick, and take over from a s
   await page.bringToFront();
   await scan(panel);
   await inspect(panel);
-  const said: string[] = [];
-  await panel.exposeFunction("saying", (text: string) => void said.push(text));
-  await panel.evaluate(`new MutationObserver(() => saying(document.getElementById("status").textContent)).observe(document.getElementById("status"), { childList: true, characterData: true, subtree: true })`);
-  // The popover opens under what was picked, so the upper one comes second.
+  const said = await listen(panel);
+  // The popover opens under what was picked, so the upper one comes second. Chrome makes its picture wait.
   await page.click("p");
-  await expect.poll(() => said).toContain("Picked p.");
+  await expect.poll(() => said, { timeout: 10_000 }).toContain("Picked p.");
   await page.click("h1");
-  await expect.poll(() => said).toContain("Picked h1.");
+  await expect.poll(() => said, { timeout: 10_000 }).toContain("Picked h1.");
   expect([await panel.locator("#summary h3").innerText(), store.get()?.tag]).toEqual(["h1", "h1"]);
 });
 
@@ -1982,6 +2032,23 @@ describe("a pick that is not finished takes nothing away", () => {
     await panel.waitForTimeout(2500);
     expect([store.get()?.tag, Boolean(store.get()?.screenshot)]).toEqual(["p", isCalledOff]);
     expect(await panel.locator("#summary img").count()).toBe(isCalledOff ? 1 : 0);
+  });
+
+  it("a picture that is ready while its pick is checked again comes to nobody, and nobody is told that it failed", async () => {
+    const { page, panel, popover } = await begin();
+    await panel.getByRole("button", { name: "Take it out" }).click();
+    await expect.poll(() => store.get()?.screenshot).toBeUndefined();
+    const said = await listen(panel);
+    const given = vi.spyOn(store, "setPicture");
+    onTestFinished(() => given.mockRestore());
+    await page.waitForTimeout(1100);
+    await nextCheck(page, HELD);
+    await panel.getByRole("button", { name: "Add a picture" }).click();
+    await popover.press("preview");
+    await page.waitForTimeout(1200);
+    await goOn(page);
+    await expect.poll(() => said.at(-1), { timeout: 10_000 }).toMatch(/^Fixed on the page/);
+    expect([said.filter((text) => /icture/.test(text)), given.mock.calls]).toEqual([[], []]);
   });
 
   it("one that is under way when the app moves on is called off, also when there was none before", async () => {
