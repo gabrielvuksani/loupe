@@ -2,6 +2,7 @@ import { cpSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type BrowserContext, type CDPSession, type Page } from "playwright";
+import { onTestFinished } from "vitest";
 import { EXTENSION_ID } from "@loupe/engine";
 import { tempFolder } from "./temp";
 
@@ -147,7 +148,7 @@ export class Popover {
     return (await this.find((n) => /^size\b/.test(this.attr(n, "class") ?? "")))?.children?.[0]?.nodeValue ?? "";
   }
   marks = async (): Promise<number> => (await this.findAll((n) => this.attr(n, "class") === "mark")).length;
-  // Everything loupe writes into the page from now on, also what is gone again at once.
+  // Everything loupe writes into the page from now on, also what is gone again at once. It stops with the test.
   async record(): Promise<() => Promise<string[]>> {
     const cdp = await this.page.context().newCDPSession(this.page);
     const words: string[] = [];
@@ -155,6 +156,7 @@ export class Popover {
     cdp.on("DOM.setChildNodes", ({ nodes }) => words.push(JSON.stringify(nodes)));
     await cdp.send("DOM.enable");
     const keep = setInterval(() => void cdp.send("DOM.getDocument", { depth: -1, pierce: true }).catch(() => {}), 20);
+    onTestFinished(() => clearInterval(keep));
     await cdp.send("DOM.getDocument", { depth: -1, pierce: true });
     return async () => (clearInterval(keep), await cdp.detach(), words);
   }
