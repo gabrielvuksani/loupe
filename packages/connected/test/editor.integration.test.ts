@@ -32,7 +32,7 @@ const ON = `contenteditable="true"`;
 type Built = (edit: string, words: Words) => { body: string; roots: Record<string, string> };
 const BUILT: Record<string, Built> = {
   "the words directly in the component": (edit, w) => ({ body: `<x-note id="it">${w.join(" ")}</x-note>`, roots: { "x-note": `<div ${edit}><slot></slot></div>` } }),
-  "the words in an element in it": (edit, w) => ({ body: `<x-note id="it"><b id="piece" title="Bold">${w.join(" ")}</b></x-note>`, roots: { "x-note": `<div ${edit}><slot></slot></div>` } }),
+  "the words in an element in it": (edit, w) => ({ body: `<x-note id="it"><b id="piece"${w === LONG ? ` title="${w.join(" ")}"` : ""}>${w.join(" ")}</b></x-note>`, roots: { "x-note": `<div ${edit}><slot></slot></div>` } }),
   "a named slot": (edit, w) => ({ body: `<x-note id="it"><p slot="text" id="piece">${w.join(" ")}</p></x-note>`, roots: { "x-note": `<slot></slot><div ${edit}><slot name="text"></slot></div>` } }),
   "two components": (edit, w) => ({ body: `<x-card id="it"><b id="piece">${w.join(" ")}</b></x-card>`, roots: { "x-card": `<x-note><slot></slot></x-note>`, "x-note": `<div ${edit}><slot></slot></div>` } }),
   "the shadow root of something in the editor": (edit, w) => ({ body: `<div id="it" ${edit}><x-said></x-said></div>`, roots: { "x-said": `<style>i { color: red }</style><i>${w.join(" ")}</i>` } }),
