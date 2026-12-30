@@ -94,7 +94,7 @@ function pictureCard({ packet, added, isAdding }: Extract<Result, { kind: "eleme
   if (!added) return "";
   const goes = connected
     ? "An agent that asks gets this picture, as you see it."
-    : "Only you see this picture, and copying does not take it along. In Connected, an agent that asks gets it, as you see it.";
+    : "Only you see this picture, and copying leaves it out. In Connected, an agent that asks gets it.";
   return `<div class="card"><img class="shot" alt="Picture of ${escapeHtml(packet.label ?? packet.tag)}" src="${taken}"><p class="sub">${goes}</p>${button("drop-picture", `Take it out<span class="vh">, the picture</span>`)}</div>`;
 }
 

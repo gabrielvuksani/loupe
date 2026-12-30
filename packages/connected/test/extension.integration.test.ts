@@ -1894,7 +1894,7 @@ describe("a picture of a page with something typed on it", () => {
     await page.waitForTimeout(1100);
     await add(panel).click();
     await takeOut(panel).waitFor();
-    expect(await panel.locator("#summary").innerText()).toContain("Only you see this picture, and copying does not take it along. In Connected, an agent that asks gets it, as you see it.");
+    expect(await panel.locator("#summary").innerText()).toContain("Only you see this picture, and copying leaves it out. In Connected, an agent that asks gets it.");
     await expect.poll(() => line(panel)).toBe("Picture added. Only you see it.");
     expect(store.get()).toBeNull();
   });

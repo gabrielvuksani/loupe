@@ -211,7 +211,7 @@ describe("the picture in the panel", () => {
     expect(read(shared)).toMatch(/An agent that asks gets this picture, as you see it\. Take it out , the picture$/);
     expect(buttons(shared)).toEqual(["drop-picture"]);
     const alone = read(summary({ screenshot: PICTURE }, { added: true }, offline));
-    expect(alone).toContain("Only you see this picture, and copying does not take it along.");
+    expect(alone).toContain("Only you see this picture, and copying leaves it out.");
     expect(alone).not.toContain("An agent that asks gets this picture");
   });
 
