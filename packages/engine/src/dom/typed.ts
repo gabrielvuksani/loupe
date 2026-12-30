@@ -84,6 +84,9 @@ function apart(ranges: Array<[number, number]>): Array<[number, number]> {
   return out;
 }
 
+// How often a text has these letters in it, also inside a word.
+export const timesIn = (text: string, typed: readonly string[]): number => typed.reduce((n, letters) => n + squeeze(text).split(letters).length - 1, 0);
+
 // ---------- taking copies out of what leaves the page ----------
 export const withoutCopies = (text: string, typed: readonly string[]): string => cut(text, 0, writtenCopiesIn(text, typed));
 
@@ -135,10 +138,15 @@ export function cleanAttribute(name: string, value: string, typed: readonly stri
   return ADDRESSES.has(name) ? cleanAddress(value, typed) : withoutCopies(value, typed);
 }
 
+// What each element in such a copy is a copy of. A copy has no styles, so it cannot say how it is shown.
+const originals = new WeakMap<Element, Element>();
+
 // A copy of an element, in a document with no window, so nothing in it runs or loads. The fields in it are
 // empty, and what nobody sees is left out.
 export function copyWithoutFields(el: Element): Element {
   const copy = document.implementation.createHTMLDocument("").importNode(el, true);
+  const [these, those] = [el, copy].map((root) => document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT)) as [TreeWalker, TreeWalker];
+  while (these.nextNode() && those.nextNode()) originals.set(those.currentNode as Element, these.currentNode as Element);
   const fields = [...(own(copy).matches(TYPED) ? [copy] : []), ...own(copy).querySelectorAll(TYPED)];
   if (own(el).closest(TYPED)) fields.push(copy);
   for (const field of fields) {
@@ -155,6 +163,38 @@ function nodesIn<T extends CharacterData>(root: Element, what: number): T[] {
   const walker = document.createTreeWalker(root, what);
   while (walker.nextNode()) nodes.push(walker.currentNode as T);
   return nodes;
+}
+
+// The text of an element or of such a copy, up to about this many letters, with a space wherever the page shows
+// another line or another box.
+export function textOf(el: Element, most = Infinity): string {
+  const pieces: string[] = [];
+  let letters = 0;
+  const read = (within: Element): void => {
+    for (const node of own(within).childNodes) {
+      if (letters >= most) return;
+      if (node instanceof Text) {
+        pieces.push(node.data);
+        letters += node.data.trim().length;
+      } else if (node instanceof Element) {
+        const apart = standsApart(originals.get(node) ?? node) ? " " : "";
+        pieces.push(apart);
+        read(node);
+        pieces.push(apart);
+      }
+    }
+  };
+  read(el);
+  return pieces.join("");
+}
+
+// A tag does not say so: a style can put blocks on one line, and the items of a row next to each other. Each
+// letter of a word can have a box too, and without any room at its sides that is still one word.
+function standsApart(el: Element): boolean {
+  if (own(el).localName === "br") return true;
+  const { display, marginLeft, marginRight, borderLeftWidth, borderRightWidth, paddingLeft, paddingRight } = getComputedStyle(el);
+  if (display.startsWith("inline-")) return [marginLeft, marginRight, borderLeftWidth, borderRightWidth, paddingLeft, paddingRight].some((width) => Number.parseFloat(width) > 0);
+  return !/^(inline|contents|ruby|math)$/.test(display);
 }
 
 // Takes them out of every text and attribute in such a copy. One can be spread over several elements, so the

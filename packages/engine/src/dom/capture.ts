@@ -2,7 +2,7 @@ import type { ElementSnapshot, PageSnapshot } from "../types";
 import { hundredths } from "../system";
 import { describe } from "./place";
 import { childrenOf, elementsIn, idOf, isClear, isSeen, letterColor, own, showsText } from "./selector";
-import { cleanAttribute, copyWithoutFields, removeCopies, TYPED, typedIn } from "./typed";
+import { cleanAttribute, copyWithoutFields, removeCopies, textOf, timesIn, TYPED, typedIn, withoutCopies } from "./typed";
 
 const LANDMARKS = new Set(["header", "nav", "main", "footer", "aside", "section", "article", "form", "ul", "ol", "table"]);
 
@@ -35,31 +35,34 @@ export function captureElement(el: Element, typed: readonly string[]): ElementSn
 
 // axe reads typed text as part of a name: from the element itself, from a field inside it, or from the labels
 // and other elements that name it. It also joins words without a space, and then a copy is no whole word any
-// more. A name with any of that in it is built again without.
+// more. So a name that still has the letters of one in it is built again without, from what loupe reads itself,
+// unless they are in that too: "Start" has "art" in it.
 export function nameWithoutTyped(name: string, el: Element, typed: readonly string[]): string {
   const root = own(el).getRootNode() as Document | ShadowRoot;
   const attr = (which: string, of: Element): string => own(of).getAttribute(which) ?? "";
   const pointedAt = attr("aria-labelledby", el).split(/\s+/).flatMap((id) => (id && root.getElementById(id)) || []);
   const labels = Array.from((own(el) as HTMLInputElement).labels ?? []);
-  const build = (typed: readonly string[]): string => {
+  const build = (): string => {
     const written = (source: Element): string => {
       const copy = copyWithoutFields(source);
       removeCopies(copy, typed);
       for (const picture of own(copy).querySelectorAll("img[alt]")) picture.replaceWith(attr("alt", picture));
-      return attr("aria-label", copy) || (own(copy).textContent ?? "");
+      return attr("aria-label", copy) || textOf(copy);
     };
     const read = (sources: Element[]): string => sources.map(written).join(" ").trim();
     const said = (which: string): string => cleanAttribute(which, attr(which, el), typed).trim();
     return read(pointedAt) || said("aria-label") || read(labels) || read([el]) || said("title") || said("placeholder");
   };
-  if ([el, ...pointedAt, ...labels].some(holdsTyped)) return build(typed);
-  if (!typed.length) return name;
-  const without = build(typed);
-  return without === build([]) ? name : without;
+  if ([el, ...pointedAt, ...labels].some(holdsTyped)) return build();
+  const left = withoutCopies(name, typed);
+  if (!timesIn(left, typed)) return left;
+  const without = build();
+  return timesIn(left, typed) > timesIn(without, typed) ? without : left;
 }
 
 function holdsTyped(source: Element): boolean {
-  if (own(source).parentElement?.closest(TYPED)) return true;
+  const { parentElement } = own(source);
+  if (parentElement && own(parentElement).closest(TYPED)) return true;
   for (const el of elementsIn(source)) {
     if (own(el).matches(TYPED) && typedIn(el).some(Boolean)) return true;
   }

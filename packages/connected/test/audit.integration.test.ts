@@ -343,7 +343,7 @@ describe("typed values stay on the page", () => {
 
   it("are not what the page says cannot be edited, however it writes that", async () => {
     await load(`<div id="t">${["false", "FALSE", "no"].map((v) => `<p contenteditable="${v}">Fixed ${v}</p>`).join("")}<p contenteditable="TRUE">secret</p></div>`);
-    expect((await inspect("#t")).text).toBe("Fixed falseFixed FALSEFixed no");
+    expect((await inspect("#t")).text).toBe("Fixed false Fixed FALSE Fixed no");
   });
 
   it("are left out of the name of a chosen file", async () => {
@@ -374,6 +374,11 @@ describe("typed values stay on the page", () => {
     for (const typed of ["pricing", "Pricing", "learn more", "menu"]) expect(await said(typed), typed).toEqual(plain);
   });
 
+  it("leave no words run together where they were, and none of them comes back with a space", async () => {
+    await load(`<div id="t"><p>Dear</p><div contenteditable="true"><p>sample one</p><p>sample two</p></div><p>Total<b>sample one</b></p><p>sample</p><p>two</p><p>Bye</p></div>`);
+    expect((await inspect("#t")).text).toBe("Dear Total Bye");
+  });
+
   // Every way axe has to quote an attribute, on the field itself, in an editor, and far away.
   it.each([
     ["a value that is not allowed", `<input id="pin" aria-label="PIN" aria-expanded="draft ${PIN}"><div id="ed" contenteditable="true" role="textbox" aria-label="Notes" aria-live="saved ${PIN}"><b aria-busy="${PIN}!">${PIN}</b></div><section><button aria-expanded="${PIN}">Far</button><button aria-expanded="so: ${PIN}">Too</button></section>`, /^[^"`]*: aria-(expanded|live|busy)\.$/, 7],
@@ -387,6 +392,27 @@ describe("typed values stay on the page", () => {
     const quoting = a.findings.filter((f) => f.ruleId.startsWith("axe:"));
     expect(quoting.map((f) => f.message)).toEqual(Array(count).fill(expect.stringMatching(message)));
     expect(JSON.stringify(quoting.map((f) => f.message))).not.toMatch(/4471/);
+  });
+});
+
+describe("the text of an element", () => {
+  // An agent looks for these words in the source, and a person reads them. A tag does not say how it is shown.
+  it.each([
+    ["blocks and a button", `<h2>Order 12</h2><p>34 items</p><button>Cancel</button>`, "Order 12 34 items Cancel"],
+    ["a new line", `Ships<br>Tomorrow`, "Ships Tomorrow"],
+    ["pieces of one line", `Dis<span>count</span> of <b>1</b>0<i>%</i>`, "Discount of 10%"],
+    ["blocks that a style puts on one line", `<div style="display:inline">Dis</div><div style="display:inline">count</div>`, "Discount"],
+    ["the items of a row", `<div style="display:flex"><span>Red</span><span>Blue</span></div>`, "Red Blue"],
+    ["the items of a row in a wrapper without a box", `<div style="display:flex">Or<x-a style="display:contents"><span>Red</span><span>Blue</span></x-a></div>`, "Or Red Blue"],
+    ["the items of a grid", `<div style="display:grid"><b>Total</b><b>12</b></div>`, "Total 12"],
+    ["the cells of a table", `<table><tr><td>Desk</td><td>12</td></tr><tr><td>Lamp</td><td>3</td></tr></table>`, "Desk 12 Lamp 3"],
+    ["a badge with room around it", `Inbox<span style="display:inline-block;padding:0 6px">3</span>`, "Inbox 3"],
+    ["buttons next to each other", `<button>Save</button><button>Cancel</button>`, "Save Cancel"],
+    ["a word whose letters move one by one", [..."Hello"].map((c) => `<span style="display:inline-block">${c}</span>`).join(""), "Hello"],
+    ["what lies over a corner", `Cart<span style="position:absolute;top:0">2</span>`, "Cart 2"],
+  ])("has a space where the page shows another line or box, and only there: %s", async (_name, body, text) => {
+    await load(`<section id="t">${body}</section>`);
+    expect((await inspect("#t")).text).toBe(text);
   });
 });
 
@@ -502,6 +528,29 @@ describe("everything that leaves the page goes through one door", () => {
   ])("a name made of %s has no copy in it", async (_name, body, name) => {
     await visit(TYPED + body);
     expect((await inspect("#t")).a11y!.name).toBe(name);
+  });
+
+  // A copy that touches the next word is no whole word in what axe makes of it.
+  it.each([
+    ["the label of a picture before a word", (v: string) => `<button id="t"><span role="img" aria-label="${v}">JD</span>Account</button>`, "JDAccount"],
+    ["the label of a drawing after a word", (v: string) => `<a id="t" href="/x">Photo<svg role="img" aria-label="${v}"></svg></a>`, "Photo"],
+    ["a title inside", (v: string) => `<a id="t" href="/x">Photo<span title="${v}"></span></a>`, "Photo"],
+    ["a label that names a field", (v: string) => `<label for="t">Email<span role="img" aria-label="${v}"></span></label><input id="t">`, "Email"],
+    ["an element that names another", (v: string) => `<span id="of">Hi<svg role="img" aria-label="${v}"></svg></span><button id="t" aria-labelledby="of">x</button>`, "Hi"],
+    ["an element inside that is named by one elsewhere", (v: string) => `<b id="who">${v}</b><button id="t">Remove<span role="img" aria-labelledby="who">x</span></button>`, "Removex"],
+    ["a list to choose from in a label", (v: string) => `<label>Send to<select><option>${v}</option></select><input type="checkbox" id="t"></label>`, null],
+  ])("a name has no copy joined to another word in it: %s", async (_name, body, name) => {
+    for (const typed of [MARK, "Jane Doe", "pat@example.test"]) {
+      await visit(`<input aria-label="Name" value="${typed}">${body(typed)}`);
+      const { a11y } = await inspect("#t");
+      expect(a11y!.name.replace(/\s/g, "").toLowerCase(), typed).not.toContain(typed.replace(/\s/g, "").toLowerCase());
+      if (name) expect(a11y!.name).toBe(name);
+    }
+  });
+
+  it("a name keeps a word that only has the same letters in it", async () => {
+    await visit(`<input aria-label="Tag" value="art"><button id="t">Start</button><button id="u">Start<i>art</i></button><button id="v">Start <i>art</i> now</button>`);
+    expect([(await inspect("#t")).a11y!.name, (await inspect("#u")).a11y!.name, (await inspect("#v")).a11y!.name]).toEqual(["Start", "Start", "Start now"]);
   });
 
   it("a message does not say it either when the page made the name of an attribute of it", async () => {
