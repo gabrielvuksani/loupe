@@ -190,12 +190,22 @@ export function ownText(el: Element): string {
   return text.trim();
 }
 
+type RootOf = (el: Element) => ShadowRoot | null;
+const openRoot: RootOf = (el) => el.shadowRoot;
+// Also a closed one, where Chrome lets an extension look. For what a page hides from its own scripts, and
+// not for the checks: those see the same page everywhere.
+export const anyShadowRoot: RootOf = (el) => {
+  const { chrome } = globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?: RootOf } } };
+  return el.shadowRoot ?? (el instanceof HTMLElement ? (chrome?.dom?.openOrClosedShadowRoot?.(el) ?? null) : null);
+};
+
 // Every element at or under `scope`, through open shadow roots, without loupe's own.
-export function* elementsIn(scope: Element | ShadowRoot): Generator<Element> {
+export function* elementsIn(scope: Element | ShadowRoot, rootOf = openRoot): Generator<Element> {
   if (scope instanceof Element) {
     if (scope.localName === OVERLAY_TAG) return;
     yield scope;
-    if (scope.shadowRoot) yield* elementsIn(scope.shadowRoot);
+    const root = rootOf(scope);
+    if (root) yield* elementsIn(root, rootOf);
   }
-  for (const child of childrenOf(scope)) yield* elementsIn(child);
+  for (const child of childrenOf(scope)) yield* elementsIn(child, rootOf);
 }

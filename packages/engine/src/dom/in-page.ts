@@ -7,7 +7,7 @@ import type { A11yNode, Audit, ElementPacket, ElementSnapshot, Finding, Severity
 import { captureElement, capturePage, nameWithoutTyped } from "./capture";
 import { activeElement, describe, elementsIn, find, findAll, isClear, isShown, letterColor, openModal, OVERLAY_TAG, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Place, type Seen } from "./selector";
 import { tabOrder } from "./tab-order";
-import { copiedBy, typedOnPage, withoutCopies, type Typed } from "./typed";
+import { typedOnPage } from "./typed";
 
 // WCAG 2.0, 2.1 and 2.2, levels A and AA.
 const WCAG_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
@@ -67,7 +67,7 @@ export function createInPage(axe: Axe) {
   };
 
   // A page, or one element and everything in it.
-  async function check(scope: Element, typed: readonly Typed[], system: DesignSystem | undefined, seen: Seen | undefined): Promise<Audit & { a11y?: A11yNode }> {
+  async function check(scope: Element, typed: readonly string[], system: DesignSystem | undefined, seen: Seen | undefined): Promise<Audit & { a11y?: A11yNode }> {
     const locate: Locator = (el) => {
       const place = describe(el);
       seen?.elements.set(place.selector, new WeakRef(el));
@@ -75,8 +75,6 @@ export function createInPage(axe: Axe) {
     };
     const looked = lookThrough(axe, scope, typed, locate, system);
     const page = scope === document.documentElement ? capturePage() : null;
-    // Some of axe's messages quote an attribute.
-    const quote = (el: Element, message: string): string => withoutCopies(message, page ? copiedBy(el, typed) : typed);
     const notes = page ? [...analyzePage(page), ...(system ? systemPageFindings(page, system) : [])] : [];
     const notChecked: string[] = [];
     let failures: Finding[] = [];
@@ -87,7 +85,7 @@ export function createInPage(axe: Axe) {
         // What passed is a long list, and only a check of one element needs it, to say if a fix worked.
         { runOnly: { type: "tag", values: WCAG_AA }, resultTypes: ["violations", "incomplete", ...(page ? [] : ["passes"])], elementRef: true, iframes: false, preload: false },
       );
-      failures = results.violations.flatMap((r) => toFindings(r, locate, quote));
+      failures = results.violations.flatMap((r) => toFindings(r, locate));
       notChecked.push(...undecided(results.incomplete));
       if (!page) for (const r of results.passes) for (const { element } of r.nodes) if (element) seen?.passed.push({ ruleId: ruleIdOf(r.id), el: new WeakRef(element) });
     } catch (e) {
@@ -155,7 +153,7 @@ export function createInPage(axe: Axe) {
 }
 
 // loupe's own look at every visible element, with axe's help for names, roles and visibility.
-function lookThrough(axe: Axe, scope: Element, typed: readonly Typed[], locate: Locator, system?: DesignSystem): { notes: Finding[]; checked: number; frames: number; a11y?: A11yNode } {
+function lookThrough(axe: Axe, scope: Element, typed: readonly string[], locate: Locator, system?: DesignSystem): { notes: Finding[]; checked: number; frames: number; a11y?: A11yNode } {
   const notes: Finding[] = [];
   const offSystem = new Map<string, { finding: Finding; places: number }>();
   let checked = 0;
@@ -217,7 +215,14 @@ function factsFor(axe: Axe, el: Element): ElementSnapshot | null {
 const OWN_RULES: Record<string, string> = { "color-contrast": "contrast", "target-size": "target-size" };
 const ruleIdOf = (axeId: string): string => OWN_RULES[axeId] ?? `axe:${axeId}`;
 
-function toFindings(result: AxeResult, locate: Locator, quote: (el: Element, message: string) => string): Finding[] {
+// Some of axe's messages quote an attribute, and a page can keep what somebody typed in one. Its name is
+// enough to find it.
+function withoutValues(message: string, el: Element): string {
+  const values = el.getAttributeNames().map((name) => el.getAttribute(name)!);
+  return values.reduce((text, value) => text.replaceAll(`="${value}"`, "").replaceAll(` \`${value.trim()}\``, ""), message);
+}
+
+function toFindings(result: AxeResult, locate: Locator): Finding[] {
   return result.nodes.flatMap((node): Finding[] => {
     const el = node.element;
     if (!el) return [];
@@ -251,7 +256,7 @@ function toFindings(result: AxeResult, locate: Locator, quote: (el: Element, mes
         title: result.help,
         category: "a11y",
         severity: SEVERITY[node.impact ?? result.impact ?? "minor"] ?? "low",
-        message: quote(el, `${checks[0]?.message ?? result.help}.`.replace(/\.\.$/, ".")),
+        message: withoutValues(`${checks[0]?.message ?? result.help}.`.replace(/\.\.$/, "."), el),
       }),
     ];
   });

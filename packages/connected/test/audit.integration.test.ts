@@ -300,11 +300,49 @@ describe("typed values stay on the page", () => {
     ["data", `<textarea aria-label="Message">my PIN\nis 4471</textarea><div id="t" data-state='{"draft":"my PIN\\nis 4471"}'>x</div>`, "#t"],
     ["the name of a button", `<input aria-label="Tag" value="${PIN}"><button id="t" aria-label="Add ${PIN}">+</button>`, "#t"],
     ["a card number in groups", `<input aria-label="Card" value="4471447144714471"><div id="t">4471 4471 4471 4471</div>`, "#t"],
+    ["data, with quotes", `<textarea aria-label="Draft">new "sample" 4471</textarea><div id="t" data-state='{"draft":"new \\"sample\\" 4471"}'>x</div>`, "#t"],
+    ["data, with a backslash and letters written as numbers", `<textarea aria-label="Path">C:\\caf\u00e9\\4471</textarea><div id="t" data-state='{"path":"C:\\\\caf\\u00e9\\\\4471"}'>x</div>`, "#t"],
+    ["an address made by a form", `<input aria-label="Search" value="rock'n'roll + 4471"><a id="t" href="/find?q=rock%27n%27roll+%2B+4471&amp;page=2">Next</a>`, "#t"],
+    ["an address inside an address", `<input aria-label="Search" value="rock'n'roll 4471"><a id="t" href="/login?next=%2Ffind%3Fq%3Drock%2527n%2527roll%2B4471">Sign in</a>`, "#t"],
+    ["data inside an address", `<textarea aria-label="Draft">new "sample" 4471</textarea><a id="t" href="/edit?state=%7B%22draft%22%3A%22new%20%5C%22sample%5C%22%204471%22%7D">Edit</a>`, "#t"],
+    ["an address with a percent sign of its own", `<input aria-label="Search" value="${PIN}"><a id="t" href="/find?off=100%&amp;q=my+PIN+is+4471&amp;to=%E9%">Next</a>`, "#t"],
+    ["data that is cut off", `<input aria-label="Search" value="${PIN}"><div id="t" data-state='{"a":"\\u12","draft":"my PIN is\\n4471","b":"\\'>x</div>`, "#t"],
+    ["a sentence without spaces between its words", `<input aria-label="Name" value="\u5c71\u7530\u592a\u90ce4471"><p id="t">\u5165\u529b\uff1a\u5c71\u7530\u592a\u90ce4471\u3067\u3059</p>`, "#t"],
     ["the attribute of a web component", `<x-field id="t" value="${PIN}"></x-field><script>document.querySelector("x-field").attachShadow({ mode: "open" }).innerHTML = '<input value="${PIN}">'</script>`, "#t"],
   ])("are left out where the page has a copy in %s", async (_name, body, selector) => {
     await load(body);
     const packet = await inspect(`main > ${selector}, main > section > ${selector}`);
     expect(JSON.stringify(packet)).not.toMatch(/4471|44<|71</);
+  });
+
+  it("leaves the rest of an address and of data alone", async () => {
+    await load(`<input aria-label="Search" value="rock'n'roll"><a id="t" href="/find?q=rock%27n%27roll&amp;page=2" data-state='{"q":"rock\\u0027n\\u0027roll","page":2}'>Next</a>`);
+    const { attrs, outerHTML } = await inspect("#t");
+    expect(attrs!["href"]).toBe("/find?q=&page=2");
+    expect(outerHTML).toContain("{&quot;q&quot;:&quot;&quot;,&quot;page&quot;:2}");
+  });
+
+  it("counts every character that is not a space, and looks for nothing shorter than three", async () => {
+    await load(`<input aria-label="a" value="C++"><input aria-label="b" value="a b"><input aria-label="c" value="p@$$!!"><p id="t">Option C: learn C and C++ or ab and a b today. Not p@$$!! but p$!.</p><a id="sum" href="/x?sum=1+2">1+2</a>`);
+    expect((await inspect("#t")).text).toBe("Option C: learn C and or ab and a b today. Not but p$!.");
+  });
+
+  // One of these used to stop loupe on the whole page. A list item has a value of its own, which is a number.
+  it("can be in any element, and what else that calls its value stops nothing", async () => {
+    await load(
+      `<ul><li id="li" contenteditable="true">Buy milk</li></ul><progress contenteditable value="0.5">Buy milk</progress><x-odd contenteditable>Buy milk</x-odd>
+       <svg><input id="in-svg"/><textarea>x</textarea></svg><form id="f"><input name="attributes" value="x"><input name="children"></form><p id="copy">Buy milk today</p><a id="by" href="/x" aria-labelledby="li">Go</a><button id="add">Add</button>`,
+    );
+    await page.evaluate(() => void Object.defineProperty(document.querySelector("x-odd")!, "value", { value: { a: 1 } }));
+    const a = await page.evaluate(() => __loupe.audit());
+    expect(a.score).not.toBeNull();
+    for (const s of ["#add", "#li", "#copy", "#by", "#f", "main"]) expect(JSON.stringify(await inspect(s)), s).not.toMatch(/milk/);
+    expect((await inspect("#add")).text).toBe("Add");
+  });
+
+  it("are not what the page says cannot be edited, however it writes that", async () => {
+    await load(`<div id="t">${["false", "FALSE", "no"].map((v) => `<p contenteditable="${v}">Fixed ${v}</p>`).join("")}<p contenteditable="TRUE">secret</p></div>`);
+    expect((await inspect("#t")).text).toBe("Fixed falseFixed FALSEFixed no");
   });
 
   it("are left out of the name of a chosen file", async () => {
@@ -326,19 +364,28 @@ describe("typed values stay on the page", () => {
   });
 
   it("cost a scan none of the page's own words", async () => {
-    // axe quotes the attribute in its message.
     const words = (typed: string) => `<input id="search" aria-label="Search" value="${typed}"><nav><a id="pricing" href="/pricing" style="display:block;height:50px">Pricing</a><a href="/more" style="display:block;height:50px">Learn more</a></nav><button id="plan" style="height:50px" aria-expanded="pricing menu">Pricing</button><p style="color:#bbb">pricing</p>`;
     const said = async (typed: string): Promise<string[]> => (await audit(words(typed))).findings.map((f) => `${f.selector} ${f.label} ${f.message}`);
     const plain = await said("");
     expect(plain.join()).toMatch(/"Learn more" does not say/);
-    expect(plain.join()).toMatch(/aria-expanded="pricing menu"/);
+    // The name of the attribute, and never what is in it: that can hold what somebody typed.
+    expect(plain).toContain("#plan button#plan Invalid ARIA attribute value: aria-expanded.");
     for (const typed of ["pricing", "Pricing", "learn more", "menu"]) expect(await said(typed), typed).toEqual(plain);
   });
 
-  it("are left out of a scan where the page has the whole of it, or something with it beside the field", async () => {
-    const a = await audit(`<div><input aria-label="Message" value="${PIN}"></div><section><button aria-expanded="${PIN}">Far</button></section><div><button aria-expanded="draft: ${PIN}">Near</button><input aria-label="Again" value="${PIN}"></div>`);
-    expect(a.findings.filter((f) => /aria-expanded/.test(f.message))).toHaveLength(2);
-    expect(JSON.stringify(a)).not.toMatch(/4471/);
+  // Every way axe has to quote an attribute, on the field itself, in an editor, and far away.
+  it.each([
+    ["a value that is not allowed", `<input id="pin" aria-label="PIN" aria-expanded="draft ${PIN}"><div id="ed" contenteditable="true" role="textbox" aria-label="Notes" aria-live="saved ${PIN}"><b aria-busy="${PIN}!">${PIN}</b></div><section><button aria-expanded="${PIN}">Far</button><button aria-expanded="so: ${PIN}">Too</button></section>`, /^[^"`]*: aria-(expanded|live|busy)\.$/, 7],
+    ["a value with quotes in it", `<input id="pin" aria-label="PIN"><button aria-expanded='"${PIN}", "x"' aria-haspopup="y ${PIN}">x</button>`, /^Invalid ARIA attribute values: aria-expanded,? aria-haspopup\.$|^Invalid ARIA attribute values: aria-haspopup,? aria-expanded\.$/, 1],
+    ["a language", `<input id="pin" aria-label="PIN"><p lang="${PIN}">x</p>`, /lang/, 1],
+    ["the id of a message", `<input id="pin" aria-label="PIN" aria-invalid="true" aria-errormessage="PIN4471"><p id="PIN4471">Wrong</p>`, /^aria-errormessage value must use/, 1],
+  ])("are left out of a scan that finds %s", async (_name, body, message, count) => {
+    await load(body);
+    await page.fill("#pin", body.includes("PIN4471") ? "PIN4471" : PIN);
+    const a = await page.evaluate(() => __loupe.audit());
+    const quoting = a.findings.filter((f) => f.ruleId.startsWith("axe:"));
+    expect(quoting.map((f) => f.message)).toEqual(Array(count).fill(expect.stringMatching(message)));
+    expect(JSON.stringify(quoting.map((f) => f.message))).not.toMatch(/4471/);
   });
 });
 

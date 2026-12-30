@@ -1300,6 +1300,34 @@ describe("nothing leaks", () => {
     await expect.poll(async () => reds(await page.locator("#box").screenshot())).toBe(before);
   });
 
+  it.each(["open", "closed"])("what was typed in a component with an %s root stays out of what it is copied to", async (mode) => {
+    const { page, panel, popover } = await open("/other");
+    await page.evaluate((mode) => {
+      document.querySelector("main")!.innerHTML = `<x-field style="display:block;padding:20px"></x-field><button id="save" style="padding:20px">Save</button>`;
+      const host = document.querySelector("x-field")!;
+      const root = host.attachShadow({ mode: mode as ShadowRootMode });
+      root.innerHTML = `<input aria-label="Title" style="height:40px">`;
+      root.querySelector("input")!.addEventListener("input", (e) => {
+        const { value } = e.target as HTMLInputElement;
+        host.setAttribute("value", value);
+        document.querySelector("#save")!.setAttribute("aria-label", `Save ${value}`);
+      });
+      root.querySelector("input")!.focus();
+    }, mode);
+    await page.keyboard.type("Sample draft");
+    for (const [selector, label] of [["#save", "button#save"], ["x-field", "x-field"]] as const) {
+      expect(await page.locator("main").innerHTML()).toContain("Sample draft");
+      if (selector === "x-field") await page.keyboard.press("Escape");
+      await pick(page, panel, selector, label);
+      await popover.waitFor(/Copy for your agent/);
+      await popover.press("copy");
+      await popover.waitFor(/Copied/);
+      const prompt = await copied(page);
+      expect(prompt).toContain(selector.replace("#", ""));
+      expect(prompt).not.toMatch(/Sample|draft/);
+    }
+  });
+
   it("two pictures at once both hide it, and both put it back", async () => {
     const { page } = await open("/fields");
     const before = reds(await page.locator("#box").screenshot());
