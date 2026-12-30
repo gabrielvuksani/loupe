@@ -102,7 +102,7 @@ h3 { font-size: 13.5px; color: var(--gold-bright); }
 #findings { margin-top: 12px; }
 #request-box .label { margin-top: 0; }
 
-.caution { font-size: 12px; color: var(--ink2); margin-bottom: 12px; padding-left: 11px; border-left: 2px solid var(--amber); }
+.caution { font-size: 12px; color: #d5dbe5; margin-bottom: 12px; padding: 9px 12px; border-radius: 10px; background: rgba(255, 180, 84, 0.12); }
 .caution h4 { font-size: 12px; color: var(--ink); }
 .caution li { margin-top: 3px; }
 .part { font-size: 12.5px; margin: 16px 0 8px; }

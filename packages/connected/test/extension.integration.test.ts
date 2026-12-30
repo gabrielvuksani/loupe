@@ -1367,6 +1367,26 @@ describe("while a dialog is open", () => {
     await works(page, popover);
   });
 
+  it("the word about a blocked page is over when loupe stops looking", async () => {
+    const { page, panel, popover } = await open("/dialog");
+    await openDialog(page);
+    await inspect(panel);
+    await page.click("#ok");
+    await popover.waitFor(/Copy for your agent/);
+    await page.evaluate(() => (document.getElementById("dlg")!.style.display = "none"));
+    await popover.waitFor(/This page blocks/);
+    await panel.getByRole("button", { name: "Stop inspecting" }).click();
+    await page.evaluate(() => (document.getElementById("dlg") as HTMLDialogElement).close());
+    await page.waitForTimeout(400);
+    // Every word the next popover says, from the first moment on.
+    const words = await popover.record();
+    await inspect(panel);
+    await page.click("#behind");
+    await popover.waitFor(/button#behind.*Copy for your agent/);
+    await page.waitForTimeout(400);
+    expect((await words()).filter((w) => /This page blocks/.test(w))).toEqual([]);
+  });
+
   it("everything shows and works over a dialog that takes its content through a slot", async () => {
     const { page, panel, popover } = await open("/slotted");
     await page.evaluate(() => document.querySelector("x-modal")!.shadowRoot!.querySelector("dialog")!.showModal());

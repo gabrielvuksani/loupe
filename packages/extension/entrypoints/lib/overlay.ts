@@ -52,7 +52,7 @@ const CSS = `
   .act:hover { border-color: rgba(232,181,74,.45); color: #fff; }
   .gold, .gold:hover { background: ${GOLD}; color: #1a1407; border-color: ${GOLD}; }
   .gold:hover { background: #f6cf6e; }
-  .caution { margin-top: 10px; padding-left: 10px; border-left: 2px solid #ffb454; font-size: 11.5px; color: #c4ccd8; }
+  .caution { margin-top: 10px; padding: 8px 10px; border-radius: 9px; background: rgba(255,180,84,.12); font-size: 11.5px; color: #d5dbe5; }
   .caution h4 { margin: 0; font-size: 11.5px; color: #f3f5f8; }
   .caution li { margin-top: 2px; }
   details { margin-top: 11px; border-top: 1px solid rgba(255,255,255,.1); padding-top: 9px; }
@@ -157,6 +157,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
       clearInterval(watch);
       watch = 0;
       blocker = null;
+      onBlocked(false);
       return host.remove();
     }
     watch ||= window.setInterval(look, LOOK_MS);
