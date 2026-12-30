@@ -1943,6 +1943,28 @@ describe("a picture of a page with something typed on it", () => {
     expect(await add(panel).count()).toBe(0);
   });
 
+  it("goes when the panel shows a scan instead, also one that was still being taken", async () => {
+    const { page, panel } = await pickForm("Connected", "/filled");
+    const scan = async (): Promise<void> => (await panel.getByRole("button", { name: "Scan page" }).click(), await expect.poll(() => line(panel)).toMatch(/^Checked/));
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await expect.poll(() => store.get()?.screenshot).toBeTruthy();
+    await scan();
+    // The pick is still the one an agent gets. Only the picture is not in sight any more.
+    expect([store.get()?.tag, store.get()?.noPicture, store.get()?.screenshot]).toEqual(["main", "typed", undefined]);
+    await page.click("h1");
+    await expect.poll(() => store.get()?.tag).toBe("h1");
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+    onTestFinished(() => worker.evaluate("chrome.tabs.captureVisibleTab = take"));
+    await worker.evaluate("globalThis.take = chrome.tabs.captureVisibleTab; chrome.tabs.captureVisibleTab = async (...a) => { const image = await take(...a); await new Promise((r) => setTimeout(r, 2000)); return image; }");
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await panel.getByText("Taking a picture").waitFor();
+    await scan();
+    await panel.waitForTimeout(2500);
+    expect([store.get()?.tag, store.get()?.noPicture, store.get()?.screenshot]).toEqual(["h1", "typed", undefined]);
+  });
+
   it("is refused for a pick that is gone, and says so when it could not be taken", async () => {
     const { page, panel } = await pickForm("Connected");
     await page.waitForTimeout(1100);

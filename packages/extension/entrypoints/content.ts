@@ -69,6 +69,8 @@ export default defineContentScript({
     let checksMade = 0;
     // Counts picks, so a slow answer about an earlier one is dropped.
     let turn = 0;
+    // The same for pictures the person asks for.
+    let pictureTurn = 0;
     let picturesAsked = 0;
     let returnFocus: HTMLElement | null = null;
     let previewing = false;
@@ -409,10 +411,11 @@ export default defineContentScript({
     // One picture of that pick, as the screen shows it. A new check of it, or a new pick, comes without.
     async function addPicture(pick: string): Promise<PageState> {
       const { el } = picturedPick(pick);
-      const mine = turn;
-      const picture = await pictureOf(el, () => mine === turn, { byPerson: true });
-      // It was checked again meanwhile, and that takes a picture out.
-      if (mine !== turn) return state();
+      const [mine, asked] = [turn, ++pictureTurn];
+      const isWanted = (): boolean => mine === turn && asked === pictureTurn;
+      const picture = await pictureOf(el, isWanted, { byPerson: true });
+      // It was checked again or taken out meanwhile.
+      if (!isWanted()) return state();
       const now = picturedPick(pick);
       if (picture.image === null) throw new Error("The picture could not be taken. Make sure the element is in view on the page, and try again.");
       picked = { ...now, packet: withPicture(now.packet, picture), added: { why: now.added?.why ?? now.packet.noPicture ?? "failed" } };
@@ -421,6 +424,7 @@ export default defineContentScript({
     }
     function dropPicture(pick: string): PageState {
       const { added, ...now } = picturedPick(pick);
+      pictureTurn++; // also one that is being taken
       if (added) picked = { ...now, packet: withPicture(now.packet, { image: null, why: added.why }) };
       drawPacket();
       return state();

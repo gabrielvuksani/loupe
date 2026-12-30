@@ -199,6 +199,8 @@ async function check(loading: string, failed: string, work: (id: number, tab: Ta
   const turn = ++tab.turn;
   const last = tab.result;
   tab.result = { kind: "loading", text: loading };
+  // A picture that somebody added is out of sight now, so an agent does not get it any more.
+  if (last.kind === "element" && (last.added || last.isAdding)) void ask(id, { type: "drop-picture", pick: last.pick }).catch(() => {});
   clearErrors();
   render();
   showResults();
