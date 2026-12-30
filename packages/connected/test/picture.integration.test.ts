@@ -203,7 +203,7 @@ beforeAll(async () => {
       // A page made with a tool that puts a wrapper without a box around each part, with a code typed into one.
       case "/islands": return html(`<!doctype html>${button}<x-island style="display:contents"><form style="display:contents"><div style="position:absolute;top:300px;width:300px;height:40px;font:26px Arial"><b>4</b><b>8</b><input style="${CLEAR}width:300px" value="48"></div></form></x-island>`);
       case "/search": return html(searchPage);
-      case "/attached": return html(`<!doctype html><div style="display:flex;margin:20px"><input value="${v}" style="font:18px Arial;width:200px;height:44px;box-sizing:border-box;border:1px solid #888"><button id="go" style="margin-left:-1px;position:relative;height:44px;border:1px solid #06c;background:#06c;color:#fff">Search</button></div>`);
+      case "/attached": return html(`<!doctype html><div style="display:flex;margin:20px"><input value="${v}" style="font:18px Arial;width:200px;height:44px;box-sizing:border-box;border:1px solid #888"><button id="go" style="margin-left:-1px;height:44px;border:1px solid #06c;background:#06c;color:#fff">Search</button></div>`);
       // Another page in a frame, with a list to choose from. Nobody can say what shows the choice.
       case "/framed-list": return html(`<!doctype html>${button}<input value="x" style="display:none"><iframe src="/list?v=${v}" style="position:absolute;top:300px;left:0;width:400px;height:200px"></iframe>`);
       case "/list": return html(`<!doctype html><div style="position:relative;width:300px;height:56px;padding:16px;box-sizing:border-box"><span>${v[0]} of 9</span><input style="position:absolute;inset:16px;opacity:0" value="${v[0]}"></div>`);

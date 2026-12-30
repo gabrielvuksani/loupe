@@ -549,8 +549,10 @@ describe("everything that leaves the page goes through one door", () => {
   });
 
   it("a name keeps a word that only has the same letters in it", async () => {
-    await visit(`<input aria-label="Tag" value="art"><button id="t">Start</button><button id="u">Start<i>art</i></button><button id="v">Start <i>art</i> now</button>`);
-    expect([(await inspect("#t")).a11y!.name, (await inspect("#u")).a11y!.name, (await inspect("#v")).a11y!.name]).toEqual(["Start", "Start", "Start now"]);
+    await visit(`<input aria-label="Tag" value="art"><button id="t">Start</button><button id="u">Start<i>art</i></button><button id="v">Start <i>art</i> now</button><button id="w">Start <svg role="img" aria-label="now"></svg></button>`);
+    const names: string[] = [];
+    for (const selector of ["#t", "#u", "#v", "#w"]) names.push((await inspect(selector)).a11y!.name);
+    expect(names).toEqual(["Start", "Start", "Start now", "Start now"]);
   });
 
   it("a message does not say it either when the page made the name of an attribute of it", async () => {
