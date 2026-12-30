@@ -771,42 +771,76 @@ describe("results belong to one address", () => {
   });
 
   // The page answers a panel at once, and Chrome can still pass that on later than the news of the next page.
-  it("an answer that was on its way when the app moved on brings nothing back, whatever the panel shows", async () => {
-    for (const shows of ["the pick", "the page"]) {
-      const { page, panel } = await open("/app");
-      await connectPanel(panel, project);
-      await pick(page, panel, "#text", "p#text");
-      if (shows === "the page") await scan(panel);
-      await expect.poll(() => store.get()?.label).toBe("p#text");
-      const given = vi.spyOn(store, "set");
-      onTestFinished(() => given.mockRestore());
-      // Holds back the next answer of the page.
-      await panel.evaluate(() => {
-        const { tabs } = (globalThis as unknown as { chrome: { tabs: { sendMessage(...a: unknown[]): Promise<unknown> } } }).chrome;
-        const send = tabs.sendMessage.bind(tabs);
-        const held = globalThis as { release?: () => void };
-        tabs.sendMessage = async (...a) => {
-          const answer = await send(...a);
-          tabs.sendMessage = send;
-          await new Promise<void>((go) => (held.release = go));
-          return answer;
-        };
-      });
-      await wish(panel).fill("Make it bigger");
-      await panel.waitForFunction(() => "release" in globalThis);
-      await go(page, "/app-b");
-      await expect.poll(() => store.get()).toBeNull();
-      given.mockClear();
-      await panel.evaluate(() => (globalThis as { release?: () => void }).release!());
-      await panel.waitForTimeout(800);
-      expect([shows, given.mock.calls.filter(([packet]) => packet), store.get()]).toEqual([shows, [], null]);
-      expect(await panel.getByText("This is from an earlier page (/app).").isVisible()).toBe(true);
-      // Everything after that is about the new page.
-      await pick(page, panel, "#text", "p#text");
-      await expect.poll(() => store.get()?.text).toBe("Page B");
-      await panel.close();
-      await page.close();
-    }
+  const ASKS: Record<string, (panel: Page) => Promise<unknown>> = {
+    "a request": (panel) => wish(panel).fill("Make it bigger"),
+    "Stop inspecting": (panel) => panel.locator("#inspect").click(),
+    "Focus order": (panel) => panel.locator("#focus-order").click(),
+    "a color preview": (panel) => panel.locator("#vision").selectOption({ index: 1 }),
+  };
+  // Holds back the next answer of the page.
+  const holdAnswer = (panel: Page): Promise<void> =>
+    panel.evaluate(() => {
+      const { tabs } = (globalThis as unknown as { chrome: { tabs: { sendMessage(...a: unknown[]): Promise<unknown> } } }).chrome;
+      const send = tabs.sendMessage.bind(tabs);
+      const held = globalThis as { release?: () => void };
+      tabs.sendMessage = async (...a) => {
+        const answer = await send(...a);
+        tabs.sendMessage = send;
+        await new Promise<void>((go) => (held.release = go));
+        return answer;
+      };
+    });
+  const letGo = (panel: Page): Promise<void> => panel.evaluate(() => (globalThis as { release?: () => void }).release!());
+
+  it.each(Object.keys(ASKS).flatMap((asks) => ["the pick", "the page"].map((shows) => [asks, shows] as const)))("an answer to %s that was on its way when the app moved on brings nothing back, when the panel shows %s", async (asks, shows) => {
+    const { page, panel, popover } = await open("/app");
+    await page.evaluate(() => document.body.append(Object.assign(document.createElement("button"), { textContent: "Buy" })));
+    await connectPanel(panel, project);
+    await pick(page, panel, "#text", "p#text");
+    if (shows === "the page") await scan(panel);
+    await expect.poll(() => store.get()?.label).toBe("p#text");
+    const given = vi.spyOn(store, "set");
+    onTestFinished(() => given.mockRestore());
+    await holdAnswer(panel);
+    await ASKS[asks]!(panel);
+    await panel.waitForFunction(() => "release" in globalThis);
+    await go(page, "/app-b");
+    await expect.poll(() => store.get()).toBeNull();
+    given.mockClear();
+    await letGo(panel);
+    await panel.waitForTimeout(800);
+    expect([given.mock.calls.filter(([packet]) => packet), store.get()]).toEqual([[], null]);
+    expect(await panel.getByText("This is from an earlier page (/app).").isVisible()).toBe(true);
+    // The panel still shows what the page is doing: what was asked for is on, or off, and was not switched back.
+    expect({
+      inspecting: (await panel.locator("#inspect").textContent()) === "Stop inspecting",
+      numbered: await panel.locator("#focus-order").getAttribute("aria-pressed"),
+      numbers: (await popover.numbers()).length > 0,
+      vision: (await panel.locator("#vision").inputValue()) !== "",
+    }).toEqual({ inspecting: asks !== "Stop inspecting", numbered: String(asks === "Focus order"), numbers: asks === "Focus order", vision: asks === "a color preview" });
+    // Everything after that is about the new page.
+    await pick(page, panel, "#text", "p#text");
+    await expect.poll(() => store.get()?.text).toBe("Page B");
+    await panel.close();
+    await page.close();
+  });
+
+  it.each(Object.keys(ASKS))("an answer to %s from a tab that is closed by now brings nothing back", async (asks) => {
+    const { page, panel } = await open("/app");
+    await connectPanel(panel, project);
+    await pick(page, panel, "#text", "p#text");
+    await expect.poll(() => store.get()?.label).toBe("p#text");
+    const given = vi.spyOn(store, "set");
+    onTestFinished(() => given.mockRestore());
+    await holdAnswer(panel);
+    await ASKS[asks]!(panel);
+    await panel.waitForFunction(() => "release" in globalThis);
+    await page.close();
+    await expect.poll(() => store.get()).toBeNull();
+    given.mockClear();
+    await letGo(panel);
+    await panel.waitForTimeout(500);
+    expect([given.mock.calls.filter(([packet]) => packet), store.get()]).toEqual([[], null]);
   });
 
   it("a place on the same page is not another page, unless the app keeps its routes there", async () => {

@@ -143,6 +143,7 @@ function fieldError(id: "folder" | "request", text: string): void {
 class Unreachable extends Error {}
 
 async function ask<M extends ToPage>(id: number, message: M): Promise<Replies[M["type"]]> {
+  const asked = askedNow(id);
   let reply: Reply<Replies[M["type"]]>;
   try {
     reply = await browser.tabs.sendMessage(id, message);
@@ -162,7 +163,24 @@ async function ask<M extends ToPage>(id: number, message: M): Promise<Replies[M[
     });
   }
   if ("error" in reply) throw new Error(reply.error);
+  if ("type" in reply.ok) takeState(id, asked, reply.ok);
   return reply.ok;
+}
+
+// The tab a page is asked in, and how often that has moved on by then.
+interface Asked {
+  tab: Tab;
+  moves: number;
+}
+const askedNow = (id: number): Asked => ({ tab: tabFor(id), moves: tabFor(id).moves });
+
+// Whatever a page answers about what it is doing comes in here. When the tab has moved on since it was asked, the
+// answer is about the page before. Then the page is only asked again: what the person wanted is already switched on
+// or off. A tab that is closed has nothing to say any more.
+function takeState(id: number, { tab, moves }: Asked, state: PageState): void {
+  if (tabs.get(id) !== tab) return;
+  if (tab.moves === moves) onPageState(id, state);
+  else void syncPage(id);
 }
 
 function problem(title: string, e: unknown): Result {
@@ -333,13 +351,12 @@ async function sync(): Promise<void> {
   await syncPage(id);
 }
 async function syncPage(id: number): Promise<void> {
-  const tab = tabFor(id);
-  const { moves } = tab;
+  const asked = askedNow(id);
+  const { tab, moves } = asked;
   try {
     const wanted = requestFor(id, tab.picked);
     const reply = (await browser.tabs.sendMessage(id, { type: "sync", connected, request: wanted } satisfies ToPage)) as Reply<PageState>;
-    if (tab.moves !== moves) return void syncPage(id);
-    if ("ok" in reply) onPageState(id, reply.ok);
+    if ("ok" in reply) takeState(id, asked, reply.ok);
   } catch {
     if (tab.moves !== moves) return;
     // No loupe in this page yet. If one was there before, the page has gone and so has what was found in it.
@@ -519,11 +536,7 @@ request.addEventListener("input", () => {
 });
 
 $("inspect").addEventListener("click", () => {
-  const id = tabId;
-  void quick({ type: "inspect", on: !tabFor(id).inspecting }, (state) => {
-    onPageState(id, state);
-    return state.inspecting ? "Click an element on the page." : "Stopped inspecting.";
-  });
+  void quick({ type: "inspect", on: !tabFor(tabId).inspecting }, (state) => (state.inspecting ? "Click an element on the page." : "Stopped inspecting."));
 });
 $("scan").addEventListener("click", () => void scan());
 $("responsive").addEventListener("click", () => void checkResponsive());
@@ -535,19 +548,13 @@ $("overflow").addEventListener("click", () =>
   }),
 );
 $("focus-order").addEventListener("click", () => {
-  const id = tabId;
   void quick({ type: "focus-order" }, (state) => {
-    onPageState(id, state);
     if (!state.numbered) return "Focus order hidden.";
     return ["Numbers show the order the Tab key visits. Red ones have a manual tab order.", ...(state.frames ? ["A frame counts as one stop."] : []), ...state.unsure].join(" ");
   });
 });
 $("vision").addEventListener("change", (e) => {
-  const id = tabId;
-  void quick({ type: "vision", cvd: (e.target as HTMLSelectElement).value }, (state) => {
-    onPageState(id, state);
-    return state.vision ? `Showing the page with ${state.vision}.` : "Showing the page as normal.";
-  });
+  void quick({ type: "vision", cvd: (e.target as HTMLSelectElement).value }, (state) => (state.vision ? `Showing the page with ${state.vision}.` : "Showing the page as normal."));
 });
 
 // ---------- start ----------
