@@ -211,4 +211,4 @@ it("visits what the Tab key visits, in the same order", async () => {
   );
   if (process.env["SHOW"]) (await import("node:fs")).writeFileSync(process.env["SHOW"], `${different.length} of ${PAGES}\n${different.sort((a, b) => a.length - b.length).join("\n")}`);
   expect(different).toEqual([]);
-}, 120_000);
+}, 300_000); // Under twenty seconds on a quiet computer, and nearly two minutes on a busy one.
