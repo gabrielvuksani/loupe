@@ -396,6 +396,7 @@ export default defineContentScript({
       const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
       own(el).scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
       await new Promise((r) => setTimeout(r, calm ? 50 : 400));
+      if (check !== undefined) checkFor(check); // the app can have moved on meanwhile
       overlay.mark([el], NOTICE_MS);
       return { found: "shown" };
     }

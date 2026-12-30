@@ -229,7 +229,9 @@ function checkResponsive(): Promise<void> {
 // Something small a page does at once. Problems go to the status line.
 async function quick<M extends ToPage>(message: M, then: (reply: Replies[M["type"]]) => string | null): Promise<void> {
   const id = tabId;
+  const { address } = tabFor(id);
   const tell = sayUnlessNews();
+  const pressed = happened;
   try {
     const words = then(await ask(id, message));
     if (words !== null) tell(words);
@@ -238,6 +240,8 @@ async function quick<M extends ToPage>(message: M, then: (reply: Replies[M["type
     const { url } = await browser.tabs.get(id).catch(() => ({ url: undefined }));
     if (url !== undefined) movedTo(id, url);
     if (id === tabId) render();
+    // An answer that the page has changed is about the new address, so the move does not make it a late one.
+    if (id === tabId && happened === pressed + 1 && tabFor(id).address !== address) happened = pressed;
     const p = problem("That did not work", e);
     if (p.kind === "problem") tell(e instanceof Unreachable ? `${p.title}. ${p.detail}` : p.detail);
   }
@@ -298,6 +302,7 @@ function movedTo(id: number, url: string): void {
     tab.picked = null;
     forget(id);
     pageGone(id);
+    if (id === tabId) happened++;
   }
   tab.address = address;
 }
@@ -322,6 +327,9 @@ async function sync(): Promise<void> {
     clearErrors();
     render();
   }
+  await syncPage(id);
+}
+async function syncPage(id: number): Promise<void> {
   try {
     const wanted = requestFor(id, tabFor(id).picked);
     const reply = (await browser.tabs.sendMessage(id, { type: "sync", connected, request: wanted } satisfies ToPage)) as Reply<PageState>;
@@ -494,13 +502,13 @@ token.addEventListener("input", afterTyping(() => {
 }));
 const passOnRequest = afterTyping(() => {
   if (shared && link === "connected") void bridge.ask({ type: "request", request: requestFor(shared.tab, shared.picked) }).catch(() => {});
-  void sync();
 });
 request.addEventListener("input", () => {
   fieldError("request", "");
   const { result, requests } = tabFor(tabId);
   if (!takesRequest(result)) return;
   requests.set(subjectOf(result), request.value);
+  void syncPage(tabId); // at once, because the button in the page copies it
   passOnRequest();
 });
 

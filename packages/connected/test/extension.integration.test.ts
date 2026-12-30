@@ -630,6 +630,22 @@ describe("a pick, its request and its page stay together", () => {
     expect(await copied(panel)).toContain("Use the brand green from the header");
   });
 
+  it("Copy in the page has what was typed last, also when it is pressed at once", async () => {
+    const { page, panel, popover } = await open("/other");
+    await pick(page, panel, "#fine", "p#fine");
+    await popover.waitFor(/Copy for your agent/);
+    await wish(panel).fill("First draft");
+    await panel.waitForTimeout(600);
+    const button = await popover.middleOf("copy");
+    // Another tab in front would be another page to the panel, so its field is changed from where the page is.
+    await panel.evaluate(() => { const field = document.querySelector<HTMLTextAreaElement>("#request")!; field.value = "Final draft"; field.dispatchEvent(new InputEvent("input", { bubbles: true })); });
+    await page.waitForTimeout(150); // sooner than a hand gets there
+    await page.mouse.click(button.x, button.y);
+    await popover.waitFor(/Copied/);
+    expect(await copied(page)).toContain("Final draft");
+    expect(await copied(page)).not.toContain("First draft");
+  });
+
   it("a request that is too long is refused where it is used, with a reason", async () => {
     const { page, panel, popover } = await open();
     await pick(page, panel, ".ghost", "button.ghost");
@@ -835,6 +851,19 @@ describe("the line at the bottom", () => {
     await letGo();
     await panel.waitForTimeout(500);
     expect(await status(panel)).toBe("");
+  });
+
+  it("says nothing about a page the app has left meanwhile", async () => {
+    const { page, panel } = await open("/long");
+    await scan(panel);
+    // The app moves on while the page still scrolls to the element.
+    await panel.locator("#findings [data-do=locate]").nth(1).click();
+    await page.waitForTimeout(80);
+    await page.evaluate(() => history.pushState({}, "", "/app-b"));
+    await panel.getByText("This is from an earlier page (/long).").waitFor();
+    // Nothing is outlined there, and the only word is about the move.
+    await expect.poll(() => status(panel), { timeout: 3000 }).toBe("This page has changed since loupe checked it. Check it again.");
+    expect(await (await Popover.of(page)).marks()).toBe(0);
   });
 
   it("keeps what an agent does while you look at another tab", async () => {
