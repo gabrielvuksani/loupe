@@ -584,11 +584,11 @@ describe("a form with a field called like something loupe asks for", () => {
         }
       };
       for (const name of all) {
-        at.innerHTML = `<form><label>One <input name="${name}" value="3"></label><b id="in">x</b><button type="button">Go</button></form>`;
+        at.innerHTML = `<form><label>One <input name="${name}" value="3"></label><b id="in">x</b><button type="button" id="go">Go</button></form>`;
         const form = at.querySelector("form")!;
         const scan = await said(() => __loupe.audit());
         const picks = [];
-        for (const work of [() => __loupe.inspect(document.getElementById("save")!), () => __loupe.inspect(document.getElementById("in")!), () => __loupe.inspect(form), () => __loupe.tabOrder(), () => __loupe.overflow(), () => __loupe.describe(form)]) picks.push(await said(work));
+        for (const work of [() => __loupe.inspect(document.getElementById("save")!), () => __loupe.inspect(document.getElementById("in")!), () => __loupe.inspect(document.getElementById("go")!), () => __loupe.inspect(form), () => __loupe.tabOrder(), () => __loupe.overflow(), () => __loupe.describe(form)]) picks.push(await said(work));
         at.innerHTML = "";
         out.push({ name, scan, picks, after: await said(() => __loupe.inspect(document.getElementById("save")!)) });
       }
