@@ -119,7 +119,7 @@ export function createInPage(axe: Axe) {
       return {
         documentWidth: document.documentElement.clientWidth + pastTheEdge(),
         overflow: overflowing()
-          .map((el) => ({ el, overflowBy: overflowOf(el) }))
+          .map((el) => ({ el, overflowBy: reachOf(el) }))
           .sort((a, b) => b.overflowBy - a.overflowBy)
           .slice(0, 10)
           .map(({ el, overflowBy }) => ({ ...describe(el, typed), overflowBy })),
@@ -440,7 +440,7 @@ function pastTheEdge(): number {
 // Elements that make the page scroll sideways. None when it does not.
 function overflowing(): Element[] {
   if (!pastTheEdge()) return [];
-  return Array.from(elementsIn(document.body)).filter((el) => isShown(el) && overflowOf(el) > 1 && !isHeldBack(el));
+  return Array.from(elementsIn(document.body)).filter((el) => isShown(el) && reachOf(el) > 1);
 }
 
 // How far an element sticks out on the side the page scrolls to. That is the left when the body reads
@@ -451,17 +451,17 @@ function overflowOf(el: Element): number {
 }
 const readsFromRight = (): boolean => getComputedStyle(document.body).direction === "rtl";
 
-// True when the page does not scroll because of this element: it is fixed to the window, or
-// something around it cuts it off or scrolls by itself.
-function isHeldBack(el: Element): boolean {
+// How much of that the page scrolls to. Nothing when the element is fixed to the window, or when something
+// around it cuts it off or scrolls by itself.
+function reachOf(el: Element): number {
   let past = overflowOf(el);
-  for (let n = boxAround(el); n && n !== document.body; n = boxAround(n)) {
-    if (n === "window") return true;
+  for (let n = boxAround(el); n && n !== document.body && past > 1; n = boxAround(n)) {
+    if (n === "window") return 0;
     if (!cutsOff(n)) continue;
     past = Math.min(past, overflowOf(n) + clipMargin(n));
-    if (past <= Math.max(1, overflowOf(n))) return true;
+    if (past <= overflowOf(n)) return 0;
   }
-  return false;
+  return past;
 }
 
 // How far past its edge a box still shows what is in it, on the side the page scrolls to. A box can leave

@@ -864,6 +864,14 @@ describe("what makes a page scroll sideways", () => {
   });
 });
 
+it("says how far something really sticks out, after what is cut off, and names the worst first", async () => {
+  const track = (id: string, width: number): string => `<div style="width:970px;overflow:clip;overflow-clip-margin:40px"><div id="${id}" style="width:${width}px;height:20px">x</div></div>`;
+  await load(`${track("one", 3000)}${track("two", 2500)}<div id="banner" style="width:1200px;height:20px">x</div>`, "body{margin:0} main{margin:0;padding:0}");
+  const { documentWidth, overflow } = await page.evaluate(() => __loupe.overflow());
+  expect(documentWidth).toBe(1200);
+  expect(overflow.map((o) => [o.selector, Math.round(o.overflowBy)])).toEqual([["#banner", 200], ["#one", 10], ["#two", 10]]);
+});
+
 it("a drawer outside the window is no cause while the color blindness preview is on", async () => {
   await load(`<div id="drawer" style="position:fixed;top:0;left:100%;width:300px">x</div><div id="banner" style="width:1100px;height:20px"></div>`);
   await page.evaluate(() => (document.documentElement.style.filter = "url(#loupe-color-vision)"));
