@@ -204,7 +204,7 @@ function scan(outcome?: PreviewOutcome): Promise<void> {
     },
     (now, last) => {
       if (now.kind !== "page") return "";
-      const checked = `Checked ${count(now.audit.checked, "element")}. ${count(now.audit.findings.filter(isFailure).length, "problem")}.`;
+      const checked = now.audit.score === null ? "loupe could not check this page." : `Checked ${count(now.audit.checked, "element")}. ${count(now.audit.findings.filter(isFailure).length, "problem")}.`;
       if (!outcome || !isSamePage(last, now)) return checked;
       // A higher score means nothing when the check could not decide.
       if (outcome !== "not checked" && last.audit.score !== null) now.before = last.audit.score;

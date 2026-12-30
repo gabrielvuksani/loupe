@@ -116,13 +116,34 @@ export class Popover {
     const [left, top, , , right, bottom] = model.border as [number, number, number, number, number, number, number, number];
     return { left, top, right, bottom };
   }
-  async press(action: string): Promise<void> {
+  // The middle of a button, to press it at a moment of one's own.
+  async middleOf(action: string): Promise<{ x: number; y: number }> {
     const button = await this.find((n) => this.attr(n, "data-do") === action);
     if (!button) throw new Error(`the popover has no "${action}" button`);
     await this.cdp.send("DOM.scrollIntoViewIfNeeded", { nodeId: button.nodeId });
     const { model } = await this.cdp.send("DOM.getBoxModel", { nodeId: button.nodeId });
     const [x1, y1, , , x2, y2] = model.border as [number, number, number, number, number, number];
-    await this.page.mouse.click((x1 + x2) / 2, (y1 + y2) / 2);
+    return { x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
+  }
+  async press(action: string): Promise<void> {
+    const { x, y } = await this.middleOf(action);
+    await this.page.mouse.click(x, y);
+  }
+  // The size that is written on the outline, or "" without one.
+  async size(): Promise<string> {
+    return (await this.find((n) => /^size\b/.test(this.attr(n, "class") ?? "")))?.children?.[0]?.nodeValue ?? "";
+  }
+  marks = async (): Promise<number> => (await this.findAll((n) => this.attr(n, "class") === "mark")).length;
+  // Everything loupe writes into the page from now on, also what is gone again at once.
+  async record(): Promise<() => Promise<string[]>> {
+    const cdp = await this.page.context().newCDPSession(this.page);
+    const words: string[] = [];
+    cdp.on("DOM.childNodeInserted", ({ node }) => words.push(JSON.stringify(node)));
+    cdp.on("DOM.setChildNodes", ({ nodes }) => words.push(JSON.stringify(nodes)));
+    await cdp.send("DOM.enable");
+    const keep = setInterval(() => void cdp.send("DOM.getDocument", { depth: -1, pierce: true }).catch(() => {}), 20);
+    await cdp.send("DOM.getDocument", { depth: -1, pierce: true });
+    return async () => (clearInterval(keep), await cdp.detach(), words);
   }
   has = async (tag: string): Promise<boolean> => (await this.find((n) => n.nodeName.toLowerCase() === tag)) !== undefined;
   // The numbers of the tab order, with the middle of each.

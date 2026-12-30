@@ -1,4 +1,4 @@
-import { anyShadowRoot, elementsIn } from "./selector";
+import { anyShadowRoot, elementsIn, own } from "./selector";
 
 // What people typed stays on the page. This is the one place that knows which fields hold it, and that
 // takes out the copies a page makes of it.
@@ -21,7 +21,7 @@ const SPACE = /[\s\0\u200b]/;
 // What a field or an editor holds. Only a field says it in its value: a list item has one too, and that
 // is its number.
 export function typedIn(el: Element): string[] {
-  if (!el.matches(TYPED_FIELD)) return [el.textContent ?? ""];
+  if (!own(el).matches(TYPED_FIELD)) return [own(el).textContent ?? ""];
   const { files, value } = el as HTMLInputElement;
   return files ? Array.from(files, (f) => f.name) : [value ?? ""];
 }
@@ -30,7 +30,7 @@ export function typedIn(el: Element): string[] {
 export function typedOnPage(): string[] {
   const found = new Set<string>();
   for (const el of elementsIn(document.documentElement, anyShadowRoot)) {
-    if (!el.matches(TYPED) || el.matches("[type=hidden]")) continue;
+    if (!own(el).matches(TYPED) || own(el).matches("[type=hidden]")) continue;
     for (const text of typedIn(el)) found.add(squeeze(text).letters);
   }
   return [...found].filter((letters) => letters.length >= FEWEST_LETTERS);
@@ -47,7 +47,7 @@ export function withoutCopies(text: string, typed: readonly string[]): string {
 export function removeCopies(root: Element, typed: readonly string[]): void {
   if (!typed.length) return;
   const nodes: Text[] = [];
-  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
   const found = copiesIn(nodes.map((n) => n.data).join(EDGE), typed);
   let at = 0;
@@ -58,10 +58,9 @@ export function removeCopies(root: Element, typed: readonly string[]): void {
       if (from < end && to > start) node.data = node.data.slice(0, Math.max(0, from - start)) + node.data.slice(Math.min(end, to) - start);
     }
   }
-  for (const el of [root, ...root.querySelectorAll("*")]) {
-    // Asked by name, because a form answers "attributes" with its field of that name.
-    for (const name of el.getAttributeNames()) {
-      if (!SITE_NAMES.has(name)) el.setAttribute(name, withoutCopies(el.getAttribute(name)!, typed));
+  for (const el of [root, ...own(root).querySelectorAll("*")]) {
+    for (const attribute of own(el).attributes) {
+      if (!SITE_NAMES.has(attribute.name)) attribute.value = withoutCopies(attribute.value, typed);
     }
   }
 }

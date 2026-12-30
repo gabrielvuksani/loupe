@@ -9,14 +9,23 @@ export const VISION_FILTER_ID = "loupe-color-vision";
 
 type Root = Document | ShadowRoot;
 
-// A form answers to the names of its fields, so form.children can be a field called "children", and
-// form.id one called "id". These two ask in a way no field can answer.
-export function childrenOf(parent: ParentNode): Element[] {
+const ofItself: ProxyHandler<HTMLFormElement> = {
+  get(form, name) {
+    const answer: unknown = Reflect.get(HTMLFormElement.prototype, name, form);
+    return typeof answer === "function" ? answer.bind(form) : answer;
+  },
+};
+// A form answers to the names of its fields: with a field called "matches", form.matches is that field and
+// no longer a function. This asks the form itself. loupe asks every element of a page through here, because
+// each one can be such a form. Only for asking: the element itself is still the one to compare or pass on.
+export const own = <T extends Node>(node: T): T => (node instanceof HTMLFormElement ? (new Proxy<HTMLFormElement>(node, ofItself) as Node as T) : node);
+
+export function childrenOf(parent: ParentNode & Node): Element[] {
   const children: Element[] = [];
-  for (let c = parent.firstElementChild; c; c = c.nextElementSibling) children.push(c);
+  for (let c = own(parent).firstElementChild; c; c = own(c).nextElementSibling) children.push(c);
   return children;
 }
-export const idOf = (el: Element): string => el.getAttribute("id") ?? "";
+export const idOf = (el: Element): string => own(el).getAttribute("id") ?? "";
 
 export interface Place {
   selector: string;
@@ -29,23 +38,24 @@ export function describe(el: Element): Place {
 }
 
 function exactSelector(el: Element): string {
-  const root = el.getRootNode() as Root;
+  const root = own(el).getRootNode() as Root;
   const path: string[] = [];
-  for (let node: Element | null = el; node; node = node.parentElement) {
+  for (let node: Element | null = el; node; node = own(node).parentElement) {
     const id = idOf(node);
     const byId = id ? `#${CSS.escape(id)}` : "";
     path.unshift(byId && matchesOnly(root, byId, node) ? byId : step(node));
     if (matchesOnly(root, path.join(" > "), el)) break;
     // Pin the top of a shadow root, in case the same path also exists deeper down.
-    if (!node.parentElement && root instanceof ShadowRoot) path.unshift(":host");
+    if (!own(node).parentElement && root instanceof ShadowRoot) path.unshift(":host");
   }
   const here = path.join(" > ");
   return root instanceof ShadowRoot ? exactSelector(root.host) + INTO_SHADOW + here : here;
 }
 
 function step(el: Element): string {
-  const tag = CSS.escape(el.localName);
-  const siblings = (el.parentNode ? childrenOf(el.parentNode) : []).filter((c) => c.localName === el.localName);
+  const { localName, parentNode } = own(el);
+  const tag = CSS.escape(localName);
+  const siblings = (parentNode ? childrenOf(parentNode) : []).filter((c) => own(c).localName === localName);
   return siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(el) + 1})` : tag;
 }
 
@@ -55,9 +65,10 @@ function matchesOnly(root: Root, selector: string, el: Element): boolean {
 }
 
 function shortLabel(el: Element): string {
-  if (el === el.ownerDocument.documentElement) return "Whole page";
-  if (idOf(el)) return `${el.localName}#${idOf(el)}`;
-  return el.classList[0] ? `${el.localName}.${el.classList[0]}` : step(el);
+  if (el === document.documentElement) return "Whole page";
+  const { localName, classList } = own(el);
+  if (idOf(el)) return `${localName}#${idOf(el)}`;
+  return classList[0] ? `${localName}.${classList[0]}` : step(el);
 }
 
 // The one element a selector matches, or null when there is none or more than one.
@@ -75,7 +86,7 @@ export function findAll(selector: string): Element[] {
     } catch {
       return []; // not a selector this browser understands
     }
-    roots = found.map((el) => el.shadowRoot);
+    roots = found.map((el) => own(el).shadowRoot);
   }
   return found;
 }
@@ -92,14 +103,16 @@ export interface Seen {
 export const nothingSeen = (): Seen => ({ elements: new Map(), passed: [] });
 export function seenElement(seen: Seen, selector: string): Element | null {
   const el = seen.elements.get(selector)?.deref();
-  return el?.isConnected ? el : null;
+  return el && own(el).isConnected ? el : null;
 }
 
 // The element around this one as it is shown: also out of a slot, and from the top of a shadow root to
 // the element that holds it.
 export function parentOf(el: Element): Element | null {
-  const root = el.getRootNode();
-  return el.assignedSlot ?? el.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+  const { assignedSlot, parentElement } = own(el);
+  if (assignedSlot || parentElement) return assignedSlot ?? parentElement;
+  const root = own(el).getRootNode();
+  return root instanceof ShadowRoot ? root.host : null;
 }
 
 export function isInside(el: Element, outer: Element): boolean {
@@ -116,14 +129,14 @@ export function closestAround(el: Element, matches: (n: Element) => boolean): El
 // The element with keyboard focus, also inside open shadow roots.
 export function activeElement(): Element | null {
   let el = document.activeElement;
-  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  for (let inner = el; inner; inner = own(inner).shadowRoot?.activeElement ?? null) el = inner;
   return el;
 }
 
 // A dialog or a menu counts as open when a person can see it and use it. A page can hide one or switch it
 // off, and leave it where it is.
-export const isUsable = (el: Element): boolean => el.checkVisibility({ checkVisibilityCSS: true }) && !closestAround(el, (n) => n.hasAttribute("inert"));
-const isModal = (el: Element): boolean => el.matches("dialog:modal") && isUsable(el);
+export const isUsable = (el: Element): boolean => own(el).checkVisibility({ checkVisibilityCSS: true }) && !closestAround(el, (n) => own(n).hasAttribute("inert"));
+const isModal = (el: Element): boolean => own(el).matches("dialog:modal") && isUsable(el);
 
 // What a press at this point would reach, also inside web components.
 function reachedAt(x: number, y: number): Element | null {
@@ -156,15 +169,15 @@ export function openModal(): Element | null {
 }
 
 export function isShown(el: Element): boolean {
-  if (!el.checkVisibility({ checkVisibilityCSS: true })) return false;
-  const { width, height } = el.getBoundingClientRect();
+  if (!own(el).checkVisibility({ checkVisibilityCSS: true })) return false;
+  const { width, height } = own(el).getBoundingClientRect();
   return width > 0 && height > 0;
 }
 
 // What a visitor sees. Text for screen readers only is often squeezed into one pixel.
 export function isSeen(el: Element): boolean {
-  const { width, height } = el.getBoundingClientRect();
-  return width > 1 && height > 1 && el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true });
+  const { width, height } = own(el).getBoundingClientRect();
+  return width > 1 && height > 1 && own(el).checkVisibility({ checkVisibilityCSS: true, checkOpacity: true });
 }
 
 // Text of its own that a visitor sees. Clear text only shows when it is cut out of a background.
@@ -194,23 +207,23 @@ export function isClear(color: string): boolean {
 // The text directly inside an element, not in its children.
 export function ownText(el: Element): string {
   let text = "";
-  for (const node of el.childNodes) if (node.nodeType === Node.TEXT_NODE) text += node.nodeValue;
+  for (const node of own(el).childNodes) if (node.nodeType === Node.TEXT_NODE) text += node.nodeValue;
   return text.trim();
 }
 
 type RootOf = (el: Element) => ShadowRoot | null;
-const openRoot: RootOf = (el) => el.shadowRoot;
+const openRoot: RootOf = (el) => own(el).shadowRoot;
 // Also a closed one, where Chrome lets an extension look. For what a page hides from its own scripts, and
 // not for the checks: those see the same page everywhere.
 export const anyShadowRoot: RootOf = (el) => {
   const { chrome } = globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?: RootOf } } };
-  return el.shadowRoot ?? (el instanceof HTMLElement ? (chrome?.dom?.openOrClosedShadowRoot?.(el) ?? null) : null);
+  return own(el).shadowRoot ?? (el instanceof HTMLElement ? (chrome?.dom?.openOrClosedShadowRoot?.(el) ?? null) : null);
 };
 
 // Every element at or under `scope`, through open shadow roots, without loupe's own.
 export function* elementsIn(scope: Element | ShadowRoot, rootOf = openRoot): Generator<Element> {
   if (scope instanceof Element) {
-    if (scope.localName === OVERLAY_TAG) return;
+    if (own(scope).localName === OVERLAY_TAG) return;
     yield scope;
     const root = rootOf(scope);
     if (root) yield* elementsIn(root, rootOf);

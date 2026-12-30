@@ -390,6 +390,50 @@ describe("typed values stay on the page", () => {
   });
 });
 
+// A form answers with its field of that name, so "form.matches" is an <input> there. The names come from the
+// browser, and not from a list by hand.
+describe("a form with a field called like something loupe asks for", () => {
+  interface Seen { name: string; scan: string; picks: string[]; after: string }
+  const names = (): Promise<string[]> => page.evaluate(() => [...new Set([Element, Node, HTMLElement].flatMap((c) => Object.getOwnPropertyNames(c.prototype)))].filter((n) => n !== "constructor").sort());
+  const run = (all: string[]): Promise<Seen[]> =>
+    page.evaluate(async (all) => {
+      const at = document.getElementById("at")!;
+      const out: Seen[] = [];
+      const said = async (work: () => unknown): Promise<string> => {
+        try {
+          const a = (await work()) as { score?: number | null; notChecked?: string[] } | undefined;
+          return a && a.score === null ? (a.notChecked!.some((n) => /^Accessibility, because the check did not run/.test(n)) ? "said so" : "silent") : "ok";
+        } catch (e) {
+          return String(e);
+        }
+      };
+      for (const name of all) {
+        at.innerHTML = `<form><label>One <input name="${name}" value="3"></label><b id="in">x</b><button type="button">Go</button></form>`;
+        const form = at.querySelector("form")!;
+        const scan = await said(() => __loupe.audit());
+        const picks = [];
+        for (const work of [() => __loupe.inspect(document.getElementById("save")!), () => __loupe.inspect(document.getElementById("in")!), () => __loupe.inspect(form), () => __loupe.tabOrder(), () => __loupe.overflow(), () => __loupe.describe(form)]) picks.push(await said(work));
+        at.innerHTML = "";
+        out.push({ name, scan, picks, after: await said(() => __loupe.inspect(document.getElementById("save")!)) });
+      }
+      return out;
+    }, all);
+
+  // Two halves side by side would share one page, so they take turns and each has a limit of its own.
+  it.each([0, 1, 2, 3])("is checked, or loupe says that it could not, and the next pick works (part %i)", async (part) => {
+    await load(`<button id="save" style="height:50px">Save</button><div id="at"></div>`);
+    const seen = await run((await names()).filter((_, i) => i % 4 === part));
+    expect(seen.length).toBeGreaterThan(50);
+    expect(seen.filter((s) => !/^(ok|said so)$/.test(s.scan) || s.picks.some((p) => !/^(ok|said so)$/.test(p)) || s.after !== "ok")).toEqual([]);
+  });
+
+  it("is checked in full where axe itself can", async () => {
+    await load(`<button id="save" style="height:50px">Save</button><div id="at"></div>`);
+    const seen = await run(["matches", "closest", "contains", "checkVisibility", "getBoundingClientRect", "textContent", "assignedSlot", "id", "children", "style", "animate", "scrollWidth"]);
+    expect(seen.filter((s) => s.scan !== "ok" || s.picks.some((p) => p !== "ok"))).toEqual([]);
+  });
+});
+
 describe("the exact element", () => {
   it("gives every element a selector that matches only it, with awkward ids, classes, depth and shadow roots", async () => {
     await load(

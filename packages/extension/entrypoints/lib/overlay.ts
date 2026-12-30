@@ -1,4 +1,4 @@
-import { activeElement, anyShadowRoot, closestAround, isInside, isUsable, openModal, OVERLAY_TAG } from "@loupe/engine";
+import { activeElement, anyShadowRoot, closestAround, isInside, isUsable, openModal, OVERLAY_TAG, own } from "@loupe/engine";
 import { betweenGaps } from "./measure";
 import { placePopover } from "./position";
 import { renderInto } from "./html";
@@ -107,8 +107,8 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
   function placeNumbers(): void {
     numbered.forEach(({ el }, i) => {
       const badge = order.children[i] as HTMLElement;
-      const { left, top } = el.getBoundingClientRect();
-      badge.hidden = !el.checkVisibility();
+      const { left, top } = own(el).getBoundingClientRect();
+      badge.hidden = !own(el).checkVisibility();
       Object.assign(badge.style, { left: px(left), top: px(top) });
     });
   }
@@ -139,7 +139,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
   // Never inside one that shows nothing put into it, like a frame.
   const unfit = new WeakSet<Element>();
   function homeFor(about: Element | null): Element {
-    const isOpen = (el: Element): boolean => el !== host && el.matches(LAYER) && isUsable(el) && !unfit.has(el);
+    const isOpen = (el: Element): boolean => el !== host && own(el).matches(LAYER) && isUsable(el) && !unfit.has(el);
     const layerOf = (el: Element | null): Element | null => (el ? closestAround(el, isOpen) : null);
     const top = openModal() ?? layerOf(activeElement());
     const near = layerOf(about);
@@ -208,7 +208,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
     "toggle",
     (e) => {
       if (e.target === host) return;
-      covered ||= (e.target as Element).matches(LAYER);
+      covered ||= own(e.target as Element).matches(LAYER);
       settle();
     },
     true,
@@ -227,7 +227,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
     // For a moment it has no size, in a dialog that was just hidden.
     if (popover.hidden || !now.width) return;
     // When its element has gone, it stays where it was. It can still get longer, and has to fit the window.
-    const at = anchor?.checkVisibility() ? anchor.getBoundingClientRect() : { top: 0, bottom: now.top - MARGIN, left: now.left };
+    const at = anchor && own(anchor).checkVisibility() ? own(anchor).getBoundingClientRect() : { top: 0, bottom: now.top - MARGIN, left: now.left };
     const { top, left } = placePopover(at, now, { width: window.innerWidth, height: window.innerHeight }, MARGIN);
     Object.assign(popover.style, { top: px(top), left: px(left) });
   }
@@ -251,7 +251,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
       target.replaceChildren();
       if (!el) return settle();
       subject = el;
-      const r = el.getBoundingClientRect();
+      const r = own(el).getBoundingClientRect();
       const frame = box("target", r);
       const size = document.createElement("div");
       size.className = r.top < 22 ? "size inside" : "size";
@@ -267,7 +267,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
     measure(a: Element | null, b?: Element): void {
       measure.replaceChildren();
       if (!a || !b) return settle();
-      const [ra, rb] = [a.getBoundingClientRect(), b.getBoundingClientRect()];
+      const [ra, rb] = [own(a).getBoundingClientRect(), own(b).getBoundingClientRect()];
       measure.append(box("other", rb));
       const { dx, dy } = betweenGaps(ra, rb);
       const gap = (r: { left: number; top: number; width: number; height: number }, length: number, side: "borderTopWidth" | "borderLeftWidth"): void => {
@@ -290,7 +290,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
       };
       subject = els[0] ?? null;
       clearTimeout(marksTimer);
-      draw(els.slice(0, 80).map((el) => box("mark", el.getBoundingClientRect())));
+      draw(els.slice(0, 80).map((el) => box("mark", own(el).getBoundingClientRect())));
       marksTimer = window.setTimeout(() => draw([]), ms);
     },
 

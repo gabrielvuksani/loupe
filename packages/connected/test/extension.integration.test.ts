@@ -78,6 +78,11 @@ const PAGES = {
      </script>`,
   ),
   "/component": html(`<x-pay></x-pay>`),
+  // Some sites switch off everything around a dialog themselves, with the dialog inside it.
+  "/switched-off": html(`<div id="app" inert><button id="behind">Behind</button><dialog id="dlg" style="width:300px;height:160px"><button id="ok" style="padding:20px">Yes</button><button id="no" style="padding:20px">No</button></dialog></div><script>dlg.showModal()</script>`),
+  "/find": html(`<input id="q" aria-label="Search" value="Sample 4471"><p style="color:#bbb">pale</p><div id="Sample4471"><b id="hit-Sample4471" title="Sample 4471" style="color:#bbb">Sample 4471 sold</b></div>`),
+  "/filter": html(`<form><label>Matches <input name="matches" value="3"></label><label>Lists <input name="classList" value="4"></label></form><button id="save" style="padding:20px;color:#bbb">Save</button>`),
+  "/long": html(`<p id="text" style="color:#bbb">Page A</p><div style="height:3000px"></div><p id="low" style="color:#bbb">Low</p>`),
   // A dialog in a component that takes its content through a slot.
   "/slotted": html(
     `<button id="behind">Behind</button><x-modal><div style="height:180px"><button id="ok" style="color:#bbb;background:#fff;padding:20px">Pay</button><button id="no" style="padding:20px">Cancel</button></div></x-modal>
@@ -129,7 +134,7 @@ const project = tempFolder("panel-project");
 
 beforeAll(async () => {
   site = await serve((req, res) => {
-    const path = req.url as keyof typeof PAGES;
+    const path = (req.url ?? "/").split("?")[0] as keyof typeof PAGES;
     if (req.url === "/never") return;
     if (req.url === "/stuck") return void res.writeHead(200, { "content-type": "text/html" }).write("<!doctype html><p>And then nothing");
     // As strict as a site can be about what may run on it.
@@ -1679,6 +1684,24 @@ describe("no stuck or silent states", () => {
     await panel.getByRole("button", { name: "Scan page" }).click();
     await panel.getByRole("heading", { name: "loupe can't check this page" }).waitFor();
     expect(await panel.locator(".spinner").count()).toBe(0);
+  });
+
+  it("a form with a field called like something loupe asks for stops nothing", async () => {
+    const { page, panel, popover } = await open("/filter");
+    await panel.getByRole("button", { name: "Focus order" }).click();
+    await panel.locator("#status", { hasText: "Numbers show the order" }).waitFor();
+    await panel.getByRole("button", { name: "Focus order" }).click();
+    // Here axe itself gives up, because of the second field. That is said, and picking goes on.
+    await panel.getByRole("button", { name: "Scan page" }).click();
+    await panel.locator("#status", { hasText: /^loupe could not check this page\.$/ }).waitFor({ timeout: 8000 });
+    await panel.getByText("Accessibility, because the check did not run").waitFor();
+    await pick(page, panel, "#save", "button#save");
+    await popover.waitFor(/button#save.*Copy for your agent/);
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => document.querySelector("form")!.remove());
+    await pick(page, panel, "h1", "h1");
+    await scan(panel);
+    await panel.getByText("Low text contrast").waitFor();
   });
 
   it("shows the daemon's own reason, next to the field it is about", async () => {

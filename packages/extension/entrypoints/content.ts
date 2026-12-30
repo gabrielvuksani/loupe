@@ -1,4 +1,4 @@
-import { addressOf, childrenOf, elementPrompt, holdsPage, isFailure, isInside, isShown, nothingSeen, rememberOpeners, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
+import { addressOf, childrenOf, elementPrompt, holdsPage, isFailure, isInside, isShown, nothingSeen, own, rememberOpeners, seenElement, type ElementPacket, type Seen } from "@loupe/engine";
 import type { AppliedChange, InPage } from "@loupe/engine/in-page";
 import { simulate } from "./lib/color-vision";
 import { replyWith, type CheckId, type PageState, type Picture, type Preview, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
@@ -178,7 +178,7 @@ export default defineContentScript({
       const from = hovered ?? (document.activeElement !== document.body ? document.activeElement : null);
       const to = from ? step(from, e.key) : e.key.startsWith("Arrow") ? visible(document.body.children)[0] : undefined;
       if (to) {
-        to.scrollIntoView({ block: "nearest", inline: "nearest" });
+        own(to).scrollIntoView({ block: "nearest", inline: "nearest" });
         hover(to, nameOf(to));
       } else if (e.key === "Enter" && from) void pick(from);
       else if (!e.key.startsWith("Arrow")) return;
@@ -188,15 +188,16 @@ export default defineContentScript({
 
     // Move through the page's structure: up to the parent, down into the first child, or sideways.
     function step(el: Element, key: string): Element | undefined {
-      if (key === "ArrowUp") return el === document.body ? undefined : (el.parentElement ?? undefined);
+      if (key === "ArrowUp") return el === document.body ? undefined : (own(el).parentElement ?? undefined);
       if (key === "ArrowDown") return visible(childrenOf(el))[0];
-      const row = visible(el.parentElement ? childrenOf(el.parentElement) : []);
+      const { parentElement } = own(el);
+      const row = visible(parentElement ? childrenOf(parentElement) : []);
       if (key === "ArrowLeft") return row[row.indexOf(el) - 1];
       if (key === "ArrowRight") return row[row.indexOf(el) + 1];
       return undefined;
     }
-    const visible = (els: Iterable<Element>): Element[] => [...els].filter((el) => el.checkVisibility() && el.getBoundingClientRect().width > 0);
-    const nameOf = (el: Element): string => `${el.localName} ${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 60)}`;
+    const visible = (els: Iterable<Element>): Element[] => [...els].filter((el) => own(el).checkVisibility() && own(el).getBoundingClientRect().width > 0);
+    const nameOf = (el: Element): string => `${own(el).localName} ${(own(el).getAttribute("aria-label") ?? own(el).textContent ?? "").trim().slice(0, 60)}`;
 
     function nextTurn(): number {
       if (picturesAsked) void background({ type: "no-picture" }).catch(() => {});
@@ -210,7 +211,7 @@ export default defineContentScript({
       const mine = nextTurn();
       const check = newCheck();
       picked = { id: check.id, el, check, packet: null };
-      const name = shared.__loupe?.describe(el).label ?? el.localName;
+      const name = shared.__loupe?.describe(el).label ?? own(el).localName;
       const checking = (): void => draw({ checking: name });
       // Before the popover opens, so it does not come and go.
       const picture = await pictureOf(el, () => mine === turn, checking);
@@ -268,7 +269,7 @@ export default defineContentScript({
     }
 
     async function takePicture(el: Element): Promise<Picture | "refused"> {
-      const { left, top, width, height } = el.getBoundingClientRect();
+      const { left, top, width, height } = own(el).getBoundingClientRect();
       overlay.unseen(true);
       picturesAsked++;
       try {
@@ -298,7 +299,7 @@ export default defineContentScript({
       const wasOpen = overlay.isPopoverOpen();
       overlay.closePopover();
       overlay.measure(null);
-      if (wasOpen) returnFocus?.focus({ preventScroll: true });
+      if (wasOpen && returnFocus) own(returnFocus).focus({ preventScroll: true });
       // A pick that is still being checked is called off. One that is checked stays picked.
       if (picked && !picked.packet) forgetPick();
     }
@@ -363,7 +364,7 @@ export default defineContentScript({
       if (!picked) return;
       const mine = turn;
       const { seen } = checkFor(picked.check.id);
-      if (!picked.el.isConnected) throw new Error(PREVIEW_SAYS["not found"]);
+      if (!own(picked.el).isConnected) throw new Error(PREVIEW_SAYS["not found"]);
       const fixes = packet.findings.filter((f) => isFailure(f) && f.fix).map((f) => ({ ...f, changes: f.fix!.changes }));
       const tried = await tryFixes(fixes, seen);
       if (mine === turn) await checkAgain({ before: packet.score ?? undefined, ...tried });
@@ -393,7 +394,7 @@ export default defineContentScript({
       if (!el) return { found: "gone" };
       if (!isShown(el)) return { found: "hidden" };
       const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-      el.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
+      own(el).scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
       await new Promise((r) => setTimeout(r, calm ? 50 : 400));
       overlay.mark([el], NOTICE_MS);
       return { found: "shown" };

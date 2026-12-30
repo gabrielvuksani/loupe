@@ -5,7 +5,7 @@ import { systemFindings, systemPageFindings, type DesignSystem } from "../system
 import type { AnimationProbe } from "../motion";
 import type { A11yNode, Audit, ElementPacket, ElementSnapshot, Finding, Severity } from "../types";
 import { captureElement, capturePage, nameWithoutTyped } from "./capture";
-import { activeElement, describe, elementsIn, find, findAll, isClear, isShown, letterColor, openModal, OVERLAY_TAG, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Place, type Seen } from "./selector";
+import { activeElement, describe, elementsIn, find, findAll, isClear, isShown, letterColor, openModal, OVERLAY_TAG, own, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Place, type Seen } from "./selector";
 import { CONTROLS, holdsPage, tabOrder } from "./tab-order";
 import { typedOnPage } from "./typed";
 
@@ -74,13 +74,14 @@ export function createInPage(axe: Axe) {
       seen?.elements.set(place.selector, new WeakRef(el));
       return place;
     };
-    const looked = lookThrough(axe, scope, typed, locate, system);
     const page = scope === document.documentElement ? capturePage() : null;
     const notes = page ? [...analyzePage(page), ...(system ? systemPageFindings(page, system) : [])] : [];
     const notChecked: string[] = [];
+    let looked: Looked = { notes: [], checked: 0, frames: 0 };
     let failures: Finding[] = [];
     let ran = true;
     try {
+      looked = lookThrough(axe, scope, typed, locate, system);
       const results = await axe.run(
         { include: [scope], exclude: Array.from(document.querySelectorAll(OVERLAY_TAG)) },
         // What passed is a long list, and only a check of one element needs it, to say if a fix worked.
@@ -91,6 +92,8 @@ export function createInPage(axe: Axe) {
       if (!page) for (const r of results.passes) for (const { element } of r.nodes) if (element) seen?.passed.push({ ruleId: ruleIdOf(r.id), el: new WeakRef(element) });
     } catch (e) {
       ran = false;
+      // What it had read of the page would stop every check after this one.
+      axe.teardown();
       notChecked.push(`Accessibility, because the check did not run (${e instanceof Error ? e.message : String(e)}).`);
     }
     const { frames } = looked;
@@ -137,9 +140,14 @@ export function createInPage(axe: Axe) {
     },
     // How many stops of the Tab key have not had focus yet. A frame cannot be looked into from here.
     notVisited: (): number => tabOrder().stops.filter(({ el }) => !holdsPage(el) && !visited.has(el)).length,
-    blur: () => (activeElement() as HTMLElement | null)?.blur(),
+    blur: (): void => {
+      const el = activeElement();
+      if (el) (own(el) as HTMLElement).blur();
+    },
     // Gives focus back to that control. After a key press, Chrome shows it the same way as for the key.
-    focusAgain: () => (current as HTMLElement | null)?.focus({ preventScroll: true }),
+    focusAgain: (): void => {
+      if (current) (own(current) as HTMLElement).focus({ preventScroll: true });
+    },
     // Where focus is now, compared with that control. Asking does not count as a visit.
     focusIsOn: (): "it" | "something else" | "nothing" => {
       const el = activeElement();
@@ -160,12 +168,23 @@ export function createInPage(axe: Axe) {
   };
 }
 
+interface Looked {
+  notes: Finding[];
+  checked: number;
+  frames: number;
+  a11y?: A11yNode;
+}
+
 // loupe's own look at every visible element, with axe's help for names, roles and visibility.
-function lookThrough(axe: Axe, scope: Element, typed: readonly string[], locate: Locator, system?: DesignSystem): { notes: Finding[]; checked: number; frames: number; a11y?: A11yNode } {
+function lookThrough(axe: Axe, scope: Element, typed: readonly string[], locate: Locator, system?: DesignSystem): Looked {
   const notes: Finding[] = [];
   const offSystem = new Map<string, { finding: Finding; places: number }>();
   let checked = 0;
   let frames = 0;
+  // axe would go round and round in such a form, and the page with it.
+  for (const el of elementsIn(document.documentElement)) {
+    if (el instanceof HTMLFormElement && el.parentNode !== own(el).parentNode) throw new Error("a form on this page has a field called parentNode");
+  }
   axe.setup(document.documentElement);
   try {
     for (const el of elementsIn(scope)) {
@@ -180,7 +199,7 @@ function lookThrough(axe: Axe, scope: Element, typed: readonly string[], locate:
       }
       if (system && showsText(el)) {
         const color = letterColor(el);
-        for (const f of systemFindings({ selector: "", tag: el.localName, styles: { ...(color ? { color } : {}), fontSize: getComputedStyle(el).fontSize } }, system)) {
+        for (const f of systemFindings({ selector: "", tag: own(el).localName, styles: { ...(color ? { color } : {}), fontSize: getComputedStyle(el).fontSize } }, system)) {
           const seen = offSystem.get(f.message);
           if (seen) seen.places++;
           else offSystem.set(f.message, { finding: { ...f, ...locate(el) }, places: 1 });
@@ -200,16 +219,17 @@ function lookThrough(axe: Axe, scope: Element, typed: readonly string[], locate:
 
 // What the note rules need to know. Null for elements no rule looks at.
 function factsFor(axe: Axe, el: Element): ElementSnapshot | null {
-  const control = el.matches(CONTROLS);
-  const tabindex = Number.parseInt(el.getAttribute("tabindex") ?? "", 10);
+  const { localName: tag } = own(el);
+  const control = own(el).matches(CONTROLS);
+  const tabindex = Number.parseInt(own(el).getAttribute("tabindex") ?? "", 10);
   const ownTextLength = ownText(el).length;
-  if (!control && !el.hasAttribute("role") && !(tabindex > 0) && ownTextLength < 60) return null;
+  if (!control && !own(el).hasAttribute("role") && !(tabindex > 0) && ownTextLength < 60) return null;
   if (!axe.commons.dom.isVisibleOnScreen(el)) return null;
-  const { width, height } = el.getBoundingClientRect();
+  const { width, height } = own(el).getBoundingClientRect();
   const role = axe.commons.aria.getRole(el);
   return {
     selector: "",
-    tag: el.localName,
+    tag,
     styles: { fontSize: getComputedStyle(el).fontSize },
     box: { width, height },
     ownTextLength,
@@ -226,8 +246,7 @@ const ruleIdOf = (axeId: string): string => OWN_RULES[axeId] ?? `axe:${axeId}`;
 // Some of axe's messages quote an attribute, and a page can keep what somebody typed in one. Its name is
 // enough to find it.
 function withoutValues(message: string, el: Element): string {
-  const values = el.getAttributeNames().map((name) => el.getAttribute(name)!);
-  return values.reduce((text, value) => text.replaceAll(`="${value}"`, "").replaceAll(` \`${value.trim()}\``, ""), message);
+  return Array.from(own(el).attributes).reduce((text, { value }) => text.replaceAll(`="${value}"`, "").replaceAll(` \`${value.trim()}\``, ""), message);
 }
 
 function toFindings(result: AxeResult, locate: Locator): Finding[] {
@@ -255,7 +274,7 @@ function toFindings(result: AxeResult, locate: Locator): Finding[] {
     }
     if (result.id === "target-size") {
       if (isBrowserSized(el, MIN_TARGET_PX)) return [];
-      const { width, height } = el.getBoundingClientRect();
+      const { width, height } = own(el).getBoundingClientRect();
       return [at(place, targetFailure({ width, height, inline: getComputedStyle(el).display === "inline", scaled: isScaled(el) }))];
     }
     return [
@@ -296,7 +315,7 @@ function textColorDecides(el: Element): boolean {
 // A page can paint text with -webkit-text-fill-color, even in the same color. An animation that is
 // taken back at once shows whether the fill goes along with a new color. The page is not changed.
 function fillFollowsColor(el: Element): boolean {
-  const test = el.animate({ color: ["rgb(1, 2, 3)", "rgb(1, 2, 3)"] }, { duration: 1000, fill: "both" });
+  const test = own(el).animate({ color: ["rgb(1, 2, 3)", "rgb(1, 2, 3)"] }, { duration: 1000, fill: "both" });
   test.pause();
   const { color, webkitTextFillColor } = getComputedStyle(el);
   test.cancel();
@@ -305,8 +324,10 @@ function fillFollowsColor(el: Element): boolean {
 
 // True when the page draws the element larger or smaller than its own styles say.
 function isScaled(el: Element): boolean {
-  const { width, height } = el.getBoundingClientRect();
-  return !(el instanceof HTMLElement) || Math.abs(width - el.offsetWidth) > 1 || Math.abs(height - el.offsetHeight) > 1;
+  if (!(el instanceof HTMLElement)) return true;
+  const { width, height } = own(el).getBoundingClientRect();
+  const { offsetWidth, offsetHeight } = own(el);
+  return Math.abs(width - offsetWidth) > 1 || Math.abs(height - offsetHeight) > 1;
 }
 
 // The styles that set how wide and how tall a control is. The second group only does so around text.
@@ -323,7 +344,7 @@ const HOLDS_NO_TEXT = "input:is([type=checkbox], [type=radio], [type=range], [ty
 // matter. Each must be what the browser makes of the same control with the same content, and the
 // page must have left the styles behind it alone.
 function isBrowserSized(el: Element, limit: number): boolean {
-  if (!el.matches("button, input, select, textarea, summary")) return false;
+  if (!own(el).matches("button, input, select, textarea, summary")) return false;
   const { width, height } = el.getBoundingClientRect();
   const narrow = width < limit;
   const low = height < limit;
@@ -360,12 +381,12 @@ function plainCopy(el: Element): HTMLElement {
 }
 
 function contentOf(el: Element): Node[] {
-  return Array.from(el.childNodes).flatMap((node): Node[] => {
+  return Array.from(own(el).childNodes).flatMap((node): Node[] => {
     if (node.nodeType === Node.TEXT_NODE) return [document.createTextNode(node.nodeValue ?? "")];
     if (!(node instanceof Element) || !isShown(node)) return [];
     const copy = document.createElement("span");
-    const { width, height } = node.getBoundingClientRect();
-    if (node.matches("svg, img, canvas, video, picture")) copy.style.cssText = `display: inline-block; width: ${width}px; height: ${height}px`;
+    const { width, height } = own(node).getBoundingClientRect();
+    if (own(node).matches("svg, img, canvas, video, picture")) copy.style.cssText = `display: inline-block; width: ${width}px; height: ${height}px`;
     else {
       copy.style.display = getComputedStyle(node).display;
       copy.append(...contentOf(node));
@@ -380,10 +401,11 @@ function apply(changes: readonly Change[], seen?: Seen): AppliedChange[] {
   return changes.map((change) => {
     const found = seen ? [seenElement(seen, change.selector)].filter((el) => el !== null) : findAll(change.selector);
     if (found.length !== 1) return { ...change, result: found.length ? "matches several" : "not found" };
-    const el = found[0] as HTMLElement;
+    const target = found[0] as HTMLElement;
+    const el = own(target);
     const look = (): string => {
       const { width, height } = el.getBoundingClientRect();
-      const value = getComputedStyle(el).getPropertyValue(change.property);
+      const value = getComputedStyle(target).getPropertyValue(change.property);
       return /^(min|max)-/.test(change.property) ? `${width} x ${height}` : value;
     };
     const before = look();
@@ -415,7 +437,7 @@ function overflowing(): Element[] {
 // How far an element sticks out on the side the page scrolls to. That is the left when the body reads
 // from the right. Measured from where the page starts, because it may be scrolled sideways now.
 function overflowOf(el: Element): number {
-  const { left, right } = el.getBoundingClientRect();
+  const { left, right } = own(el).getBoundingClientRect();
   return readsFromRight() ? -(left + window.scrollX) : right + window.scrollX - document.documentElement.clientWidth;
 }
 const readsFromRight = (): boolean => getComputedStyle(document.body).direction === "rtl";
@@ -492,13 +514,13 @@ const isNothing = (el: Element | null): el is null => !el || el === document.bod
 
 function focusOn(el: Element | null): (Place & { box: { x: number; y: number; width: number; height: number }; typing: boolean; frame: boolean }) | null {
   if (isNothing(el)) return null;
-  const { x, y, width, height } = el.getBoundingClientRect();
+  const { x, y, width, height } = own(el).getBoundingClientRect();
   return { ...describe(el), box: { x, y, width, height }, typing: showsCursor(el), frame: Boolean(holdsPage(el)) };
 }
 
 // A blinking cursor says where focus is. A field that cannot be changed has none, and a page can make
 // it clear.
 function showsCursor(el: Element): boolean {
-  const holdsText = el instanceof HTMLInputElement ? TEXT_INPUTS.has(el.type) : el instanceof HTMLTextAreaElement || (el as HTMLElement).isContentEditable;
-  return holdsText && el.matches(":read-write") && !isClear(getComputedStyle(el).caretColor);
+  const holdsText = el instanceof HTMLInputElement ? TEXT_INPUTS.has(el.type) : el instanceof HTMLTextAreaElement || (own(el) as HTMLElement).isContentEditable;
+  return holdsText && own(el).matches(":read-write") && !isClear(getComputedStyle(el).caretColor);
 }
