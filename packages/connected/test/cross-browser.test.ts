@@ -71,7 +71,7 @@ describe("resolveTargets", () => {
     const dir = project({ "package.json": BROKEN });
     const { browsers, problems } = resolveTargets(dir);
     expect(browsers).toEqual(resolveTargets().browsers);
-    expect(problems).toEqual([expect.stringMatching(/^Your own browser list, because it could not be read \(package\.json: .*JSON.*\)\. The usual browsers were used\.$/)]);
+    expect(problems).toEqual([expect.stringMatching(/^package\.json could not be read \(.*JSON.*\)\. If your browser list is in it, it was not used\. The usual browsers were used\.$/)]);
     // The same loupe goes on running while somebody edits the file.
     writeFileSync(join(dir, "package.json"), JSON.stringify(TARGETS));
     expect(resolveTargets(dir)).toEqual({ browsers: ["chrome 99"], problems: [] });
@@ -83,15 +83,30 @@ describe("resolveTargets", () => {
     const dir = project({ ".browserslistrc": "chrome 98", "apps/shop/package.json": BROKEN });
     const { browsers, problems } = resolveTargets(join(dir, "apps/shop"));
     expect(browsers).toEqual(["chrome 98"]);
-    expect(problems).toEqual([expect.stringMatching(/could not be read \(package\.json: .*\)\. The one in .*\.browserslistrc was used\.$/)]);
+    expect(problems).toEqual([expect.stringMatching(/^package\.json could not be read \(.*\)\. If your browser list is in it, it was not used\. The one in .*\.browserslistrc was used\.$/)]);
   });
 
   it.each([
     ["a list of its own next to a broken package.json", { ".browserslistrc": "chrome 99", "package.json": BROKEN }, "."],
     ["a list of its own under a broken package.json", { "package.json": BROKEN, "app/.browserslistrc": "chrome 99" }, "app"],
-    ["a broken package.json that has no list", { "package.json": '{ "name": "shop", }' }, "."],
+    ["a broken package.json above a folder that is no repository", { "package.json": BROKEN, "app/index.html": "" }, "app"],
+    ["a broken package.json above the project's repository", { "package.json": BROKEN, "shop/.git/HEAD": "", "shop/app/index.html": "" }, "shop/app"],
+    ["a package that is only named after browser lists", { "package.json": '{ "dependencies": { "browserslist": "^4.0" } }' }, "."],
   ])("says nothing about %s", (_name, files, folder) => {
     expect(resolveTargets(join(project(files), folder)).problems).toEqual([]);
+  });
+
+  // Nobody can say what is in a file that cannot be read. So loupe says just that, whatever it looks like.
+  it.each([
+    ["a list written the way of JavaScript", '{ "name": "shop", browserslist: ["chrome 99"] }'],
+    ["no list that anybody can see", '{ "name": "shop", }'],
+  ])("says that package.json could not be read when it has %s", (_name, text) => {
+    expect(resolveTargets(project({ "package.json": text })).problems).toEqual([expect.stringMatching(/^package\.json could not be read \(.*\)\. If your browser list is in it, it was not used\./)]);
+  });
+
+  it("looks as far up as the project's own repository, and names the file there", () => {
+    const dir = project({ "package.json": BROKEN, ".git/HEAD": "", "apps/shop/package.json": '{ "name": "shop" }' });
+    expect(resolveTargets(join(dir, "apps/shop")).problems).toEqual([expect.stringContaining(`${join(dir, "package.json")} could not be read (`)]);
   });
 
   it("uses the common defaults without a project, wherever the daemon was started", () => {

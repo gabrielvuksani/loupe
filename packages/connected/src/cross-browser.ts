@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import bcd from "@mdn/browser-compat-data" with { type: "json" };
 import browserslist from "browserslist";
@@ -36,33 +36,38 @@ const why = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 export function resolveTargets(projectRoot?: string): { browsers: string[]; problems: string[] } {
   const usual = browserslist("defaults");
   if (!projectRoot) return { browsers: usual, problems: [] };
-  const unread = (reason: string, used: string): string => `Your own browser list, because it could not be read (${reason}). ${used}`;
   const USUAL = "The usual browsers were used.";
   // It remembers what it read, and loupe goes on running while somebody edits the list.
   browserslist.clearCaches();
   try {
     const browsers = browserslist(undefined, { path: projectRoot });
     const used = browserslist.findConfigFile(projectRoot);
-    const reason = passedOver(projectRoot, used);
-    return { browsers, problems: reason ? [unread(reason, used ? `The one in ${used} was used.` : USUAL)] : [] };
+    const instead = used ? `The one in ${used} was used.` : USUAL;
+    return { browsers, problems: unreadable(projectRoot, used).map((file) => `${file}. If your browser list is in it, it was not used. ${instead}`) };
   } catch (e) {
-    return { browsers: usual, problems: [unread(why(e), USUAL)] };
+    return { browsers: usual, problems: [`Your own browser list, because it could not be read (${why(e)}). ${USUAL}`] };
   }
 }
 
-// browserslist only prints a warning about a package.json it cannot read, and looks further up. This
-// says why, when that file has a list and was nearer than the one that was used.
-function passedOver(from: string, used: string | undefined): string | null {
-  for (let dir = resolve(from); !used || dirname(used) !== dir; dir = dirname(dir)) {
+// browserslist only prints a warning about a package.json it cannot read, and looks further up. These are the
+// ones it passed over, and why. Nobody can say if there is a list in them. Only the ones of this project:
+// nearer than the list that was used, and in the same repository.
+function unreadable(projectRoot: string, used: string | undefined): string[] {
+  const folders = [resolve(projectRoot)];
+  while (dirname(folders[0]!) !== folders[0]) folders.unshift(dirname(folders[0]!));
+  folders.reverse();
+  const repository = folders.findIndex((dir) => existsSync(join(dir, ".git")));
+  const list = used ? folders.indexOf(dirname(used)) : -1;
+  const ends = [...(repository < 0 ? [] : [repository + 1]), ...(list < 0 ? [] : [list])];
+  return folders.slice(0, ends.length ? Math.min(...ends) : 1).flatMap((dir, i) => {
+    const file = join(dir, "package.json");
     try {
-      const text = readFileSync(join(dir, "package.json"), "utf8").replace(/^\uFEFF/, "");
-      if (text.includes('"browserslist"')) JSON.parse(text);
+      JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
     } catch (e) {
-      if (!/^(ENOENT|ENOTDIR|EISDIR)$/.test((e as NodeJS.ErrnoException).code ?? "")) return `package.json: ${why(e)}`;
+      if (!/^(ENOENT|ENOTDIR|EISDIR)$/.test((e as NodeJS.ErrnoException).code ?? "")) return [`${i ? file : "package.json"} could not be read (${why(e)})`];
     }
-    if (dir === dirname(dir)) break;
-  }
-  return null;
+    return [];
+  });
 }
 
 // "14.5-14.8" is a range. Its oldest version is the one that has to work.
