@@ -1,5 +1,5 @@
 import { addressOf, isFailure, type Audit, type Finding, type ProfileDelta } from "@loupe/engine";
-import { cautionHtml, count, escapeHtml, fixHtml, nothingFailed, scoreHtml, severityHtml } from "./html";
+import { cautionHtml, count, escapeHtml, fixHtml, NO_PICTURE, nothingFailed, pictureIn, scoreHtml, severityHtml } from "./html";
 import type { CheckId, PagePick } from "./messages";
 
 export interface ResponsiveReport {
@@ -15,7 +15,8 @@ export type Result =
   | { kind: "loading"; text: string }
   | { kind: "problem"; title: string; detail: string }
   | ({ kind: "page"; audit: Audit; address: string; before?: number } & Found)
-  | ({ kind: "element" } & PagePick & Found)
+  // `isAdding` while the picture that somebody asked for is being taken.
+  | ({ kind: "element"; isAdding?: boolean } & PagePick & Found)
   | { kind: "responsive"; report: ResponsiveReport; url: string; earlier?: boolean };
 
 interface Found {
@@ -63,7 +64,7 @@ export function resultParts(result: Result, mode: Mode): ResultParts {
       const name = packet.a11y?.name || packet.text;
       const about = [packet.a11y?.role, name ? `"${name}"` : ""].filter(Boolean).join(", ");
       return {
-        summary: earlierHtml(result) + card(packet.label ?? packet.tag, scoreHtml(packet.score, before), about),
+        summary: earlierHtml(result) + card(packet.label ?? packet.tag, scoreHtml(packet.score, before), about) + (earlier ? "" : pictureCard(result, mode)),
         action: primary(mode, `Send to ${mode.agent}`, "Copy for your agent"),
         findings: findingsHtml(packet, { inside: packet.selector, isHere: !earlier }),
       };
@@ -82,6 +83,19 @@ function earlierHtml({ url, earlier }: { url: string; earlier?: boolean }): stri
 
 function card(title: string, score: string, about: string): string {
   return `<div class="card"><div class="row"><h3>${escapeHtml(title)}</h3>${score}</div>${about ? `<p class="sub">${escapeHtml(about)}</p>` : ""}</div>`;
+}
+
+// A picture that is there because nothing was typed needs no word. One that a person asked for is shown to them,
+// with what happens to it. Both buttons are the same place for the keyboard, so focus stays when one becomes the other.
+function pictureCard({ packet, added, isAdding }: Extract<Result, { kind: "element" }>, { connected }: Mode): string {
+  const taken = pictureIn(packet);
+  const button = (action: string, words: string, more = ""): string => `<div class="buttons"><button class="act" data-do="${action}" data-key="picture"${more}>${words}</button></div>`;
+  if (!taken) return packet.noPicture ? `<div class="card"><p class="sub">${NO_PICTURE[packet.noPicture]}</p>${isAdding ? button("add-picture", "Taking a picture", ` aria-disabled="true"`) : button("add-picture", "Add a picture")}</div>` : "";
+  if (!added) return "";
+  const goes = connected
+    ? "An agent that asks gets this picture, as you see it."
+    : "Only you see this picture, and copying does not take it along. In Connected, an agent that asks gets it, as you see it.";
+  return `<div class="card"><img class="shot" alt="Picture of ${escapeHtml(packet.label ?? packet.tag)}" src="${taken}"><p class="sub">${goes}</p>${button("drop-picture", `Take it out<span class="vh">, the picture</span>`)}</div>`;
 }
 
 function primary(mode: Mode, send: string, copy: string): string {

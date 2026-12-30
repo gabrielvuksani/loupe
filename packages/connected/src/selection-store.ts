@@ -5,11 +5,15 @@ export interface TasteScore {
   notes: string;
 }
 
+export type PickPicture = Pick<ElementPacket, "screenshot" | "noPicture">;
+
 // What is picked in the browser panel, what the user wants done with it, and the agent's own
 // rating of it. The panel's connection writes it and the agents' endpoint reads it.
 export interface SelectionStore {
   get(): ElementPacket | null;
   set(packet: ElementPacket | null): void;
+  // The same pick, with another picture or without one.
+  setPicture(picture: PickPicture): void;
   getTaste(): TasteScore | null;
   setTaste(taste: TasteScore | null): void;
   getRequest(): string | null;
@@ -26,6 +30,11 @@ export function createSelectionStore(): SelectionStore {
       current = packet;
       taste = null; // it was about the last selection
       request = null; // so was the request
+    },
+    setPicture: ({ screenshot, noPicture }) => {
+      if (!current) return;
+      const { screenshot: _before, noPicture: _why, ...pick } = current;
+      current = { ...pick, ...(screenshot ? { screenshot } : {}), ...(noPicture ? { noPicture } : {}) };
     },
     getTaste: () => taste,
     setTaste: (t) => {

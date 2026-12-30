@@ -1,11 +1,13 @@
 import { addressOf, elementPrompt, isFailure, pagePrompt, RequestTooLong, type Finding } from "@loupe/engine";
 import { AnswerError, createBridgeClient, type BridgeState } from "../lib/bridge-client";
 import { count, renderInto } from "../lib/html";
-import { pageOf, type CheckId, type PageState, type Replies, type Reply, type ToPage } from "../lib/messages";
+import { pageOf, type CheckId, type PagePick, type PageState, type Replies, type Reply, type ToPage } from "../lib/messages";
 import { jobHtml, resultParts, type Job, type ResponsiveReport, type Result } from "../lib/panel-view";
 import { PREVIEW_SAYS, type PreviewOutcome } from "../lib/preview";
 
 const TYPING_PAUSE_MS = 300;
+// Most pictures are there sooner, and then a word about waiting would only flash.
+const PICTURE_WORD_MS = 500;
 const LOAD_LIMIT_MS = 20_000;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -292,7 +294,7 @@ function onPageState(id: number, state: PageState): void {
       shared = { tab: id, picked };
       publish({ again: !state.justPicked });
     }
-  }
+  } else if (pick && tab.picked && pick.added !== tab.picked.added) changePicture(tab.picked, pick);
   if (id !== tabId) return;
   render();
   if (!takesOver) return;
@@ -301,6 +303,17 @@ function onPageState(id: number, state: PageState): void {
   if (state.justPicked) say(`Picked ${pick.packet.label ?? pick.packet.tag}.`);
   else if (pick.outcome) say(PREVIEW_SAYS[pick.outcome]);
   void sync(); // so Copy in the page has the request too
+}
+
+// The same check of the same pick, with a picture that the person added or took out.
+function changePicture(picked: Picked, { packet, added }: PagePick): void {
+  picked.packet = packet;
+  if (added) picked.added = added;
+  else delete picked.added;
+  // loupe on this computer only takes it from the panel whose pick it has.
+  if (shared?.picked !== picked || link !== "connected") return;
+  const { screenshot, noPicture } = packet;
+  void bridge.ask({ type: "picture", picture: { screenshot, noPicture } }).catch(() => {}); // sent again on reconnect
 }
 
 // Another load of a page takes what was found with it. A check that is under way is for the new one.
@@ -467,6 +480,19 @@ async function preview(result: Extract<Result, { check: CheckId }>, { selector, 
   if (result.kind === "page" && outcome && outcome !== "not found" && id === tabId && tab.result === result) await scan(outcome);
 }
 
+async function askForPicture(picked: Picked, type: "add-picture" | "drop-picture"): Promise<void> {
+  if (picked.isAdding) return;
+  picked.isAdding = type === "add-picture";
+  const slow = setTimeout(render, PICTURE_WORD_MS);
+  await quick({ type, pick: picked.pick }, ({ pick }) => {
+    if (pick?.pick !== picked.pick || Boolean(pick.added) !== (type === "add-picture")) return null;
+    return type === "drop-picture" ? "Picture taken out." : connected ? "Picture added. An agent that asks gets it." : "Picture added. Only you see it.";
+  });
+  clearTimeout(slow);
+  picked.isAdding = false;
+  render();
+}
+
 // ---------- buttons and fields ----------
 // What a button does was decided when it was drawn, together with its label.
 document.addEventListener("click", (e) => {
@@ -485,6 +511,11 @@ document.addEventListener("click", (e) => {
     void quick({ type: "locate", selector: selector!, ...(check ? { check } : {}) }, ({ found }) => ({ shown: done, hidden: "That element is hidden at this window size, so there is nothing to outline.", gone: PREVIEW_SAYS["not found"] })[found]);
   }
   if (action === "preview" && "check" in result && finding?.fix) void preview(result, finding);
+  if ((action === "add-picture" || action === "drop-picture") && result.kind === "element") void askForPicture(result, action);
+});
+// A held key presses a button over and over, and these two take turns in one place.
+document.addEventListener("keydown", (e) => {
+  if (e.repeat && (e.target as Element).closest("[data-key=picture]")) e.preventDefault();
 });
 
 function radio(name: string, onChange: (value: string) => void): void {

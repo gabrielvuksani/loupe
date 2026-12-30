@@ -64,6 +64,14 @@ describe("the popover", () => {
     expect(popoverHtml({ packet: packet({ screenshot: "javascript:alert(1)" }) }, false)).not.toContain("<img");
   });
 
+  it("says why there is no picture and where to add one, and has no button for it, since a page could steal the click", () => {
+    const html = popoverHtml({ packet: packet({ noPicture: "typed" }) }, true);
+    expect(read(html)).toContain("No picture yet. Something is typed on this page, and a picture would show it. You can add one in loupe's side panel, when it is open.");
+    expect(buttons(html)).toEqual(["close", "copy", "preview"]);
+    expect(read(popoverHtml({ packet: packet({ noPicture: "failed" }) }, false))).toContain("No picture yet. Chrome could not take one when this was picked. You can add one");
+    expect(read(popoverHtml({ packet: packet({ screenshot: "data:image/png;base64,AA" }) }, true))).not.toMatch(/picture yet/);
+  });
+
   it("says how serious each problem is in words, and shows a better score after a preview", () => {
     expect(read(popoverHtml({ packet: packet() }, false))).toMatch(/High.*Low text contrast/);
     expect(read(popoverHtml({ packet: packet({ score: 100 }), before: 88 }, false))).toMatch(/88 .* 100/);
@@ -174,6 +182,50 @@ describe("the panel's result", () => {
     expect(read(resultHtml({ kind: "empty" }, offline))).toMatch(/Scan the page/);
     expect(read(resultHtml({ kind: "loading", text: "Checking the page" }, offline))).toBe("Checking the page");
     expect(read(resultHtml({ kind: "problem", title: "loupe can't check this page", detail: "Open a normal website." }, offline))).toMatch(/Open a normal website/);
+  });
+});
+
+describe("the picture in the panel", () => {
+  const PICTURE = "data:image/png;base64,AA";
+  const summary = (over: Partial<ElementPacket>, more: Partial<Extract<Result, { kind: "element" }>> = {}, mode: Mode = online): string =>
+    resultParts({ ...(element(over) as Extract<Result, { kind: "element" }>), ...more }, mode).summary;
+
+  it("asks before it takes one when something is typed, and says so when Chrome could not", () => {
+    for (const mode of [online, offline]) {
+      expect(read(summary({ noPicture: "typed" }, {}, mode))).toContain("No picture yet. Something is typed on this page, and a picture would show it. Add a picture");
+      expect(read(summary({ noPicture: "failed" }, {}, mode))).toContain("No picture yet. Chrome could not take one when this was picked. Add a picture");
+      expect(buttons(summary({ noPicture: "typed" }, {}, mode))).toEqual(["add-picture"]);
+    }
+  });
+
+  it("cannot be asked twice while one is being taken, and keeps the keyboard where it is", () => {
+    const html = summary({ noPicture: "typed" }, { isAdding: true });
+    expect(read(html)).toMatch(/Taking a picture$/);
+    expect(html).toMatch(/data-key="picture" aria-disabled="true"/);
+    expect(html).not.toMatch(/ disabled/);
+  });
+
+  it("shows one that was added, says who gets it, and can take it out", () => {
+    const shared = summary({ screenshot: PICTURE }, { added: true });
+    expect(shared).toContain(`src="${PICTURE}"`);
+    expect(read(shared)).toMatch(/An agent that asks gets this picture, as you see it\. Take it out , the picture$/);
+    expect(buttons(shared)).toEqual(["drop-picture"]);
+    const alone = read(summary({ screenshot: PICTURE }, { added: true }, offline));
+    expect(alone).toContain("Only you see this picture, and copying does not take it along.");
+    expect(alone).not.toContain("An agent that asks gets this picture");
+  });
+
+  it("says nothing about one that came by itself, or about an earlier page", () => {
+    expect(summary({ screenshot: PICTURE })).not.toMatch(/picture|<img/i);
+    for (const more of [{ earlier: true }, { earlier: true, added: true as const }]) {
+      expect(summary({ noPicture: "typed" }, more) + summary({ screenshot: PICTURE }, more)).not.toMatch(/add-picture|drop-picture|<img/);
+    }
+  });
+
+  it("draws nothing but a picture, and escapes its name", () => {
+    expect(summary({ screenshot: "https://x.test/spy.png" }, { added: true })).not.toContain("<img");
+    expect(summary({ screenshot: `${PICTURE}" onerror="alert(1)` }, { added: true })).toContain(`src="${PICTURE}&quot; onerror=&quot;alert(1)"`);
+    expect(summary({ screenshot: PICTURE, label: `"><b id=x>` }, { added: true })).not.toContain("<b id=x>");
   });
 });
 

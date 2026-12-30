@@ -1,4 +1,4 @@
-import type { Audit, ElementPacket, StyleChange } from "@loupe/engine";
+import type { Audit, ElementPacket, NoPicture, StyleChange } from "@loupe/engine";
 import type { PreviewOutcome } from "./preview";
 
 // Each copy of the content script makes up its own id, so a reloaded page has a new one.
@@ -16,6 +16,8 @@ export interface PagePick {
   // The score before a preview changed the element, and what came of that preview.
   before?: number;
   outcome?: PreviewOutcome;
+  // The person asked for the picture in the packet. Otherwise it is there because nothing was typed.
+  added?: true;
 }
 
 // What a page is doing now. The page tells the panel, never the other way round.
@@ -50,7 +52,9 @@ export type ToPage =
   | ({ type: "preview" } & Preview)
   | { type: "overflow" }
   | { type: "focus-order" }
-  | { type: "vision"; cvd: string };
+  | { type: "vision"; cvd: string }
+  // One picture of that pick, whatever is typed on the page. Checking it again drops the picture.
+  | { type: "add-picture" | "drop-picture"; pick: string };
 
 export interface Replies {
   sync: PageState;
@@ -67,23 +71,19 @@ export interface Replies {
   // `unsure` says why the order can be another one.
   "focus-order": PageState & { frames: boolean; unsure: string[] };
   vision: PageState;
+  "add-picture": PageState;
+  "drop-picture": PageState;
 }
 
 // From a page to the background.
 export type ToBackground =
   | { type: "load-checks" }
-  | { type: "picture"; rect: { left: number; top: number; width: number; height: number }; dpr: number }
-  // What to hide for a picture that is being taken now. Asked in every frame.
-  | { type: "cover" }
-  // Nobody waits for the pictures of this page any more. What was hidden for one shows again.
+  // `view` is the size of the window. `byPerson` when somebody asked for this picture, so nothing typed stands in its way.
+  | { type: "picture"; rect: { left: number; top: number; width: number; height: number }; view: { width: number; height: number }; dpr: number; byPerson: boolean }
+  // Nobody waits for the pictures of this page any more.
   | { type: "no-picture" };
 
-export interface Picture {
-  // Null when there is none to be had.
-  image: string | null;
-  // It has gray boxes where a field is filled in, and empty spaces where the page shows a copy of that.
-  fieldsLeftOut: boolean;
-}
+export type Picture = { image: string } | { image: null; why: NoPicture };
 
 export type Reply<T> = { ok: T } | { error: string };
 

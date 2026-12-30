@@ -1,4 +1,4 @@
-import { addressOf, childrenOf, elementPrompt, holdsPage, isFailure, isInside, isShown, nothingSeen, own, rememberOpeners, seenElement, textOf, type ElementPacket, type Seen } from "@loupe/engine";
+import { addressOf, childrenOf, elementPrompt, holdsPage, isFailure, isInside, isShown, nothingSeen, own, rememberOpeners, seenElement, textOf, type ElementPacket, type NoPicture, type Seen } from "@loupe/engine";
 import type { AppliedChange, InPage } from "@loupe/engine/in-page";
 import { simulate } from "./lib/color-vision";
 import { replyWith, type CheckId, type PageState, type Picture, type Preview, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
@@ -9,8 +9,10 @@ import { PREVIEW_SAYS, previewOutcome, verdictOn, type PreviewOutcome, type Trie
 const NOTICE_MS = 1600;
 // Chrome takes two pictures a second and refuses the next.
 const PICTURE_PAUSE_MS = 1100;
+const DRAWN_MS = 200;
+const CHANGED = "This page has changed since loupe checked it. Check it again.";
 const BLOCKED = "This page blocks the mouse and the keyboard here, so these buttons do not work. Use the side panel.";
-const NO_PICTURE: Picture = { image: null, fieldsLeftOut: false };
+const NO_PICTURE: Picture = { image: null, why: "failed" };
 
 // One check, the address it was made at, and the elements it found.
 interface Check {
@@ -30,6 +32,8 @@ interface Picked {
   outcome?: PreviewOutcome;
   // Why the last button did not do what it says.
   refused?: string;
+  // The person asked for the picture that is in the packet now. `why` there was none before.
+  added?: { why: NoPicture };
 }
 // Fixes that were just tried on the picked element.
 interface Attempt {
@@ -78,15 +82,15 @@ export default defineContentScript({
     const isHere = (check: Check): boolean => check.address === addressOf(location.href);
     function checkFor(id: CheckId): Check {
       const check = [scanned, picked?.check].find((c) => c?.id === id);
-      if (!check || !isHere(check)) throw new Error("This page has changed since loupe checked it. Check it again.");
+      if (!check || !isHere(check)) throw new Error(CHANGED);
       return check;
     }
 
     function state(): PageState {
       let pick: PageState["pick"] = null;
       if (picked?.packet && isHere(picked.check)) {
-        const { id, check, packet, before, outcome } = picked;
-        pick = { pick: id, check: check.id, packet, ...(before === undefined ? {} : { before }), ...(outcome ? { outcome } : {}) };
+        const { id, check, packet, before, outcome, added } = picked;
+        pick = { pick: id, check: check.id, packet, ...(before === undefined ? {} : { before }), ...(outcome ? { outcome } : {}), ...(added ? { added: true } : {}) };
       }
       return { type: "page-state", page, url: location.href, inspecting, numbered, vision, pick };
     }
@@ -221,7 +225,7 @@ export default defineContentScript({
       const name = shared.__loupe?.describe(el).label ?? own(el).localName;
       const checking = (): void => draw({ checking: name });
       // Before the popover opens, so it does not come and go.
-      const picture = await pictureOf(el, () => mine === turn, checking);
+      const picture = await pictureOf(el, () => mine === turn, { meanwhile: checking });
       if (mine !== turn) return;
       checking();
       try {
@@ -260,37 +264,48 @@ export default defineContentScript({
       tellPanel();
     }
 
-    const withPicture = (packet: ElementPacket, { image, fieldsLeftOut }: Picture): ElementPacket =>
-      image ? { ...packet, screenshot: image, ...(fieldsLeftOut ? { fieldsLeftOut } : {}) } : packet;
+    const withPicture = ({ screenshot: _before, noPicture: _why, ...packet }: ElementPacket, picture: Picture): ElementPacket =>
+      picture.image === null ? { ...packet, noPicture: picture.why } : { ...packet, screenshot: picture.image };
     const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
     // A pick goes on without a picture when there is none to be had.
-    async function pictureOf(el: Element, wanted: () => boolean, meanwhile = (): void => {}): Promise<Picture> {
-      let picture = await takePicture(el);
+    async function pictureOf(el: Element, wanted: () => boolean, { meanwhile = (): void => {}, byPerson = false } = {}): Promise<Picture> {
+      let picture = await takePicture(el, wanted, byPerson);
       if (picture === "refused" && wanted()) {
         meanwhile();
         await new Promise((r) => setTimeout(r, PICTURE_PAUSE_MS));
-        if (wanted()) picture = await takePicture(el);
+        if (wanted()) picture = await takePicture(el, wanted, byPerson);
       }
       return picture === "refused" ? NO_PICTURE : picture;
     }
 
-    async function takePicture(el: Element): Promise<Picture | "refused"> {
-      const { left, top, width, height } = own(el).getBoundingClientRect();
-      overlay.unseen(true);
-      picturesAsked++;
+    async function takePicture(el: Element, wanted: () => boolean, byPerson: boolean): Promise<Picture | "refused"> {
+      hideOwn(true);
       try {
-        return await background<Picture>({ type: "picture", rect: { left, top, width, height }, dpr: window.devicePixelRatio });
+        await drawn();
+        // Zoomed in with two fingers, the picture would be of another part of the page.
+        if (!wanted() || window.visualViewport?.scale !== 1) return NO_PICTURE;
+        const { left, top, width, height } = own(el).getBoundingClientRect();
+        return await background<Picture>({ type: "picture", rect: { left, top, width, height }, view: { width: window.innerWidth, height: window.innerHeight }, dpr: window.devicePixelRatio, byPerson });
       } catch (e) {
-        if (/MAX_CAPTURE_VISIBLE_TAB/.test(reason(e))) return "refused";
-        // Chrome can end the background halfway, and then the page is still covered.
-        await background({ type: "no-picture" }).catch(() => {});
-        return NO_PICTURE;
+        return /MAX_CAPTURE_VISIBLE_TAB/.test(reason(e)) ? "refused" : NO_PICTURE;
       } finally {
-        picturesAsked--;
-        overlay.unseen(false);
+        hideOwn(false);
       }
     }
+
+    // What loupe itself draws on the page is not in a picture, and neither are the colors of its preview.
+    function hideOwn(on: boolean): void {
+      overlay.unseen(on);
+      picturesAsked += on ? 1 : -1;
+      if (vision) simulate(picturesAsked ? "" : vision);
+    }
+    // Two frames later it is. A page in the background draws none.
+    const drawn = (): Promise<void> =>
+      new Promise((done) => {
+        setTimeout(done, DRAWN_MS);
+        requestAnimationFrame(() => requestAnimationFrame(() => done()));
+      });
 
     function draw(popover: PopoverState): void {
       if (picked) overlay.openPopover(picked.el, picked.packet?.label ?? "checking", popoverHtml(popover, connected));
@@ -396,6 +411,31 @@ export default defineContentScript({
       return { outcome };
     }
 
+    // One picture of that pick, as the screen shows it. A new check of it, or a new pick, comes without.
+    async function addPicture(pick: string): Promise<PageState> {
+      const { el } = picturedPick(pick);
+      const mine = turn;
+      const picture = await pictureOf(el, () => mine === turn, { byPerson: true });
+      // It was checked again meanwhile, and that takes a picture out.
+      if (mine !== turn) return state();
+      const now = picturedPick(pick);
+      if (picture.image === null) throw new Error("The picture could not be taken. Make sure the element is in view on the page, and try again.");
+      picked = { ...now, packet: withPicture(now.packet, picture), added: { why: now.added?.why ?? now.packet.noPicture ?? "failed" } };
+      drawPacket();
+      return state();
+    }
+    function dropPicture(pick: string): PageState {
+      const { added, ...now } = picturedPick(pick);
+      if (added) picked = { ...now, packet: withPicture(now.packet, { image: null, why: added.why }) };
+      drawPacket();
+      return state();
+    }
+    function picturedPick(pick: string): Picked & { packet: ElementPacket } {
+      if (picked?.id !== pick || !picked.packet) throw new Error(CHANGED);
+      checkFor(picked.check.id);
+      return { ...picked, packet: picked.packet };
+    }
+
     async function locate(selector: string, check?: CheckId): Promise<Replies["locate"]> {
       const el = check === undefined ? (await checks()).find(selector) : seenElement(checkFor(check).seen, selector);
       if (!el) return { found: "gone" };
@@ -458,8 +498,12 @@ export default defineContentScript({
           return toggleFocusOrder();
         case "vision":
           vision = message.cvd;
-          simulate(vision);
+          if (!picturesAsked) simulate(vision);
           return state();
+        case "add-picture":
+          return addPicture(message.pick);
+        case "drop-picture":
+          return dropPicture(message.pick);
       }
     }
 

@@ -4,7 +4,7 @@ import { assertWebUrl } from "./address-guard";
 import { isAgent, projectFolder } from "./agents";
 import { createJobs, type Jobs } from "./jobs";
 import { askedLocally } from "./local-only";
-import { createSelectionStore, type SelectionStore } from "./selection-store";
+import { createSelectionStore, type PickPicture, type SelectionStore } from "./selection-store";
 
 const MAX_MESSAGE_BYTES = 16_000_000; // Room for a picture of a large element.
 
@@ -13,6 +13,7 @@ interface Message {
   type?: string;
   id?: unknown;
   packet?: ElementPacket | null;
+  picture?: PickPicture;
   page?: { url?: string; score?: number | null; notChecked?: string[]; findings: Finding[] };
   request?: string;
   // This pick was there before. It was not made just now.
@@ -61,6 +62,10 @@ export function startBridge(port = 8791, store: SelectionStore = createSelection
         return {};
       case "request":
         if (owner === from) store.setRequest(msg.request?.trim() || null);
+        return {};
+      // The person added a picture to that pick, or took it out.
+      case "picture":
+        if (owner === from) store.setPicture(msg.picture ?? {});
         return {};
       case "send": {
         if (!isAgent(msg.agent)) throw new Error(`loupe does not know an agent called "${msg.agent}".`);

@@ -97,16 +97,23 @@ describe("prompts keep page text apart from instructions", () => {
     expect(split(pagePrompt([contrast], "tighten it")).outside).toContain("tighten it");
     expect(split(selectionText(packet, "make it blue")).outside).toContain("User request: make it blue");
   });
-  it("says that filled fields are left out of the picture, only when they are, and only next to the picture", () => {
-    const words = /A gray box in the picture is a field that somebody filled in, and not part of the page's design\. Where the page shows a copy of what was typed, there is an empty space\./;
-    const covered: ElementPacket = { ...packet, screenshot: "data:image/png;base64,AA", fieldsLeftOut: true };
-    expect(split(selectionText(covered, "make it blue")).outside).toMatch(new RegExp(`${words.source}\\n\\nUser request: make it blue$`));
-    expect(split(selectionText(covered, null)).outside).toMatch(words);
-    expect(selectionText({ ...packet, screenshot: "data:image/png;base64,AA" }, null)).not.toMatch(words);
-    // These go without a picture.
-    expect(elementPrompt(covered, "make it blue") + packetToMarkdown(covered)).not.toMatch(words);
-  });
 
+  it("says when there is no picture and why, outside the markers, and only to an agent that asks for the pick", () => {
+    const why = {
+      typed: "There is no picture of it, because something is typed on the page and the user has not added one.",
+      failed: "There is no picture of it, because the browser could not take one.",
+    };
+    for (const noPicture of ["typed", "failed"] as const) {
+      const without: ElementPacket = { ...packet, noPicture };
+      expect(split(selectionText(without, "make it blue")).outside).toContain(`\n\n${why[noPicture]}\n\nUser request: make it blue`);
+      expect(split(selectionText(without, null)).outside).toContain(why[noPicture]);
+      // These never come with a picture, so there is nothing to explain.
+      expect(elementPrompt(without, "make it blue") + packetToMarkdown(without)).not.toMatch(/no picture/i);
+    }
+    expect(selectionText({ ...packet, screenshot: "data:image/png;base64,AA" }, null)).not.toMatch(/no picture/i);
+    // The reason comes over the socket, so it can be anything.
+    expect(selectionText({ ...packet, noPicture: "toString" as "typed" }, null)).not.toMatch(/no picture|native code/i);
+  });
 
   it("leaves out control characters, which no program can be started with, and keeps the rest", () => {
     for (const make of [(s: string) => elementPrompt({ ...packet, text: s, outerHTML: `<p>${s}</p>` }, s), (s: string) => pagePrompt([{ ...contrast, message: s }], s), (s: string) => selectionText({ ...packet, text: s }, s)]) {

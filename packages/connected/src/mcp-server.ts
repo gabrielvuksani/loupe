@@ -32,7 +32,7 @@ export function createServer(store?: SelectionStore): Server {
     {
       name: "loupe_get_selection",
       description:
-        "Get the element the user picked in loupe's browser panel: a selector that matches only it, its text, styles and HTML, its role and name, the problems found with their exact fixes, a picture, the source file when the page says it, and the change the user asked for. Call this first.",
+        "Get the element the user picked in loupe's browser panel: a selector that matches only it, its text, styles and HTML, its role and name, the problems found with their exact fixes, a picture if there is one, the source file when the page says it, and the change the user asked for. Call this first.",
       inputSchema: { type: "object", properties: {} },
     },
     {

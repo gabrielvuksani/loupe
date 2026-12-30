@@ -160,6 +160,10 @@ export class Popover {
     await cdp.send("DOM.getDocument", { depth: -1, pierce: true });
     return async () => (clearInterval(keep), await cdp.detach(), words);
   }
+  picture = async (): Promise<string | undefined> => {
+    const image = await this.find((n) => this.attr(n, "class") === "shot");
+    return image && this.attr(image, "src");
+  };
   has = async (tag: string): Promise<boolean> => (await this.find((n) => n.nodeName.toLowerCase() === tag)) !== undefined;
   // The numbers of the tab order, with the middle of each.
   async numbers(): Promise<Array<{ n: string; x: number; y: number }>> {

@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
 import { PNG } from "pngjs";
+import WebSocket from "ws";
 import { createSelectionStore } from "../src/selection-store";
 import { inPageScript } from "../src/in-page-script";
 import { renderProfiles } from "../src/render";
 import { startBridge } from "../src/ws-bridge";
-import { EXTENSION_ID } from "@loupe/engine";
+import { EXTENSION_ID, selectionText } from "@loupe/engine";
 import { packet, Panel, portOf } from "./helpers/daemon";
 import { connectPanel, openBrowser, openPanel, Popover, scriptOf } from "./helpers/extension";
 import { useFakeAgents, type FakeAgents } from "./helpers/fake-agents";
@@ -25,15 +26,7 @@ const PAGES = {
   "/other": html(`<p id="fine">Nothing wrong here</p>`, "", "other"),
   "/strict": html(`<button class="ghost" style="color:#aeb6c2;background:#fff;border:0;padding:16px 24px">Watch the tour</button>`),
   "/form": html(`<label for="card">Card number</label><input id="card" style="font-size:24px;height:50px;width:300px;color:#c00">`),
-  "/fields": html(
-    `<div id="box" style="width:400px;height:200px"><x-open></x-open><x-closed></x-closed><iframe src="/framed" style="border:0;width:300px;height:60px"></iframe></div>
-     <script>
-       const field = '<style>input{font-size:24px;color:#c00 !important;-webkit-text-fill-color:#c00 !important}</style><input value="4111 1111">';
-       document.querySelector("x-open").attachShadow({ mode: "open" }).innerHTML = field;
-       document.querySelector("x-closed").attachShadow({ mode: "closed" }).innerHTML = field;
-     </script>`,
-  ),
-  "/framed": `<!doctype html><title>f</title><input style="font-size:24px;color:#c00" value="4111 1111">`,
+  "/filled": html(`<p style="color:#bbb">Pale</p><label for="card">Card number</label><input id="card" style="font-size:24px;height:50px;width:300px;color:#c00">`),
   "/plans": html(`<div id="list"><section><p>Basic</p></section><section><p style="color:#bbb">Pro</p></section></div>`),
   "/crowded": html(
     `<button aria-label="a"></button><button aria-label="b"></button><button aria-label="c"></button><p style="color:#bbb">Pale</p>`,
@@ -1730,30 +1723,6 @@ describe("the color blindness preview", () => {
 });
 
 describe("nothing leaks", () => {
-  const reds = (png: Buffer): number => {
-    const { data } = PNG.sync.read(png);
-    let n = 0;
-    for (let i = 0; i < data.length; i += 4) if (data[i]! > 150 && data[i + 1]! < 90 && data[i + 2]! < 90) n++;
-    return n;
-  };
-  const decoded = (picture: string): Buffer => Buffer.from(picture.split(",")[1]!, "base64");
-
-  it("the picture hides what was typed in shadow roots and frames too, and puts it back", async () => {
-    const { page, panel } = await open("/fields");
-    await connectPanel(panel, project);
-    await page.bringToFront();
-    const before = reds(await page.locator("#box").screenshot());
-    expect(before).toBeGreaterThan(300);
-    await inspect(panel);
-    await page.click("#box", { position: { x: 390, y: 190 } });
-    await expect.poll(() => store.get()?.screenshot, { timeout: 10_000 }).toBeTruthy();
-    expect(store.get()!.label).toBe("div#box");
-    expect(reds(decoded(store.get()!.screenshot!))).toBe(0);
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("Escape");
-    await expect.poll(async () => reds(await page.locator("#box").screenshot())).toBe(before);
-  });
-
   it.each(["open", "closed"])("what was typed in a component with an %s root stays out of what it is copied to", async (mode) => {
     const { page, panel, popover } = await open("/other");
     await page.evaluate((mode) => {
@@ -1812,22 +1781,6 @@ describe("nothing leaks", () => {
     expect(await copied(page)).not.toMatch(/4471/);
   });
 
-  it("two pictures at once both hide it, and both put it back", async () => {
-    const { page } = await open("/fields");
-    const before = reds(await page.locator("#box").screenshot());
-    const loupe = await scriptOf(page);
-    await page.waitForTimeout(1100); // Chrome allows two pictures a second, and the last test took one
-    // Ask the way loupe's own script in the page does.
-    const pictures = (await loupe(`(async () => {
-      const ask = () => chrome.runtime.sendMessage({ type: "picture", rect: { left: 0, top: 0, width: 600, height: 400 }, dpr: 1 });
-      const first = ask();
-      await new Promise((r) => setTimeout(r, 30));
-      return (await Promise.all([first, ask()])).map((r) => r.ok?.image);
-    })()`)) as string[];
-    expect(pictures.map((picture) => reds(decoded(picture)))).toEqual([0, 0]);
-    expect(reds(await page.locator("#box").screenshot())).toBe(before);
-  });
-
   it("the panel cannot show a page or a picture from anywhere else", async () => {
     const { panel } = await open("/other");
     const loaded = await panel.evaluate(async (url) => {
@@ -1849,40 +1802,190 @@ describe("nothing leaks", () => {
     const allowed = [site.url, "chrome-extension://", "data:", "blob:"];
     expect(asked.filter((u) => !allowed.some((a) => u.startsWith(a)))).toEqual([]);
   });
+});
 
-  it.each([1, 2])("the picture shows neither loupe's own frame nor what was typed, after %i clicks", async (clicks) => {
-    const { page, panel, popover } = await open("/form");
-    await connectPanel(panel, project);
+describe("a picture of a page with something typed on it", () => {
+  const NONE = "No picture yet. Something is typed on this page, and a picture would show it.";
+  const AGENT = "There is no picture of it, because something is typed on the page and the user has not added one.";
+  const add = (panel: Page) => panel.getByRole("button", { name: "Add a picture" });
+  const takeOut = (panel: Page) => panel.getByRole("button", { name: "Take it out" });
+  const line = (panel: Page): Promise<string> => panel.locator("#status").innerText();
+  const count = (picture: string | undefined, is: (r: number, g: number, b: number) => boolean): number => {
+    const { data } = PNG.sync.read(Buffer.from(picture!.split(",")[1]!, "base64"));
+    let n = 0;
+    for (let i = 0; i < data.length; i += 4) if (is(data[i]!, data[i + 1]!, data[i + 2]!)) n++;
+    return n;
+  };
+  const isRed = (r: number, g: number, b: number): boolean => r > 150 && g < 90 && b < 90;
+  const isGold = (r: number, g: number, b: number): boolean => Math.abs(r - 232) < 12 && Math.abs(g - 181) < 12 && Math.abs(b - 74) < 12;
+  // Something is typed in the only field, and what is around it is picked.
+  async function pickForm(mode: "Connected" | "Standalone", path = "/form", value = "4111 1111", clicks = 1): Promise<Awaited<ReturnType<typeof open>>> {
+    const opened = await open(path);
+    const { page, panel } = opened;
+    if (mode === "Connected") await connectPanel(panel, project);
     await page.bringToFront();
-    await page.fill("#card", "4111 1111 1111");
+    if (value) await page.fill("input", value);
     await page.evaluate(() => (document.activeElement as HTMLElement).blur());
-    await inspect(panel);
     await page.waitForTimeout(1100); // Chrome allows two pictures a second
-    // Of the field alone nothing is left to see. What is around it has a picture.
-    await page.click("#card");
-    await popover.waitFor(/Card number.*Copy for your agent/);
-    await expect.poll(() => store.get()?.label).toBe("input#card");
-    expect(store.get()!.screenshot).toBeUndefined();
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(1100);
-    // Two quick clicks are two picks. The end of the first picture must not show loupe in the second.
+    await inspect(panel);
     const { x, y, width, height } = (await page.locator("main").boundingBox())!;
     await page.mouse.click(x + width - 5, y + height - 5, { clickCount: clicks });
-    await popover.waitFor(/main.*Copy for your agent/);
-    await expect.poll(() => store.get()?.label).toMatch(/^main/);
+    await panel.locator("#summary h3", { hasText: /^main/ }).waitFor();
+    if (mode === "Connected") await expect.poll(() => store.get()?.tag).toBe("main");
+    return opened;
+  }
+  const said = (): string => selectionText(store.get()!, store.getRequest());
+
+  it("is not there by itself, and the panel, the popover and the agent say why", async () => {
+    const { panel, popover } = await pickForm("Connected");
+    await panel.getByText(NONE).waitFor();
+    expect(await popover.waitFor(/Copy for your agent/)).toContain(`${NONE} You can add one in loupe's side panel, when it is open.`);
+    expect(await popover.has("img")).toBe(false);
+    expect([store.get()!.screenshot, store.get()!.noPicture]).toEqual([undefined, "typed"]);
+    expect(said()).toContain(AGENT);
+    expect(JSON.stringify(store.get())).not.toContain("4111");
+  });
+
+  it("comes with one click, as the screen shows it, and goes with another", async () => {
+    const { page, panel, popover } = await pickForm("Connected");
+    store.setTaste({ score: 7, notes: "cramped" });
+    await wish(panel).fill("Make it bigger");
+    await expect.poll(() => store.getRequest()).toBe("Make it bigger");
+    await page.waitForTimeout(1100);
+    await add(panel).click();
     await expect.poll(() => store.get()?.screenshot).toBeTruthy();
-    const packet = store.get()!;
-    expect(JSON.stringify({ ...packet, screenshot: "" })).not.toContain("4111");
-    const { data } = PNG.sync.read(Buffer.from(packet.screenshot!.split(",")[1]!, "base64"));
-    let red = 0;
-    let gold = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      const [r, g, b] = [data[i]!, data[i + 1]!, data[i + 2]!];
-      if (r > 150 && g < 90 && b < 90) red++;
-      if (Math.abs(r - 232) < 12 && Math.abs(g - 181) < 12 && Math.abs(b - 74) < 12) gold++;
-    }
-    expect({ red, gold }).toEqual({ red: 0, gold: 0 });
-    expect(await page.inputValue("#card")).toBe("4111 1111 1111");
+    // What is typed is in it. loupe's own outline and popover are not, and the rest of the packet is as before.
+    const { screenshot, ...rest } = store.get()!;
+    expect([count(screenshot, isRed) > 100, count(screenshot, isGold), rest.noPicture, JSON.stringify(rest).includes("4111")]).toEqual([true, 0, undefined, false]);
+    expect(said()).not.toMatch(/There is no picture/);
+    expect(await panel.locator("#summary img").getAttribute("src")).toBe(screenshot);
+    expect(await panel.locator("#summary img").getAttribute("alt")).toMatch(/^Picture of main/);
+    expect(await panel.locator("#summary").innerText()).toContain("An agent that asks gets this picture, as you see it.");
+    await expect.poll(() => popover.picture()).toBe(screenshot);
+    await expect.poll(() => line(panel)).toBe("Picture added. An agent that asks gets it.");
+    await takeOut(panel).click();
+    await expect.poll(() => store.get()?.screenshot).toBeUndefined();
+    expect(said()).toContain(AGENT);
+    await panel.getByText(NONE).waitFor();
+    expect(await panel.locator("#summary img").count()).toBe(0);
+    await expect.poll(() => popover.has("img")).toBe(false);
+    await expect.poll(() => line(panel)).toBe("Picture taken out.");
+    // The request and the agent's own rating are about the same pick, so they stay.
+    expect([store.getRequest(), store.getTaste()?.score]).toEqual(["Make it bigger", 7]);
+  });
+
+  it("keeps the keyboard where it is, and a key that is held presses once", async () => {
+    const { page, panel } = await pickForm("Standalone");
+    const focused = (): Promise<string> => panel.evaluate(() => (document.activeElement as HTMLElement).innerText.replace(/\s+/g, " "));
+    await page.waitForTimeout(1100);
+    await add(panel).press("Enter");
+    await takeOut(panel).waitFor();
+    expect(await focused()).toMatch(/^Take it out/);
+    await panel.keyboard.down("Enter");
+    await add(panel).waitFor();
+    for (let i = 0; i < 5; i++) await panel.keyboard.down("Enter");
+    await panel.keyboard.up("Enter");
+    await panel.waitForTimeout(600);
+    expect([await focused(), await panel.locator("#summary img").count()]).toEqual(["Add a picture", 0]);
+  });
+
+  it("is only for the person in Standalone, and says so", async () => {
+    const { page, panel } = await pickForm("Standalone");
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await takeOut(panel).waitFor();
+    expect(await panel.locator("#summary").innerText()).toContain("Only you see this picture, and copying does not take it along. In Connected, an agent that asks gets it, as you see it.");
+    await expect.poll(() => line(panel)).toBe("Picture added. Only you see it.");
+    expect(store.get()).toBeNull();
+  });
+
+  it("goes when the pick is checked again, and the word about the preview is not said twice", async () => {
+    const { page, panel, popover } = await pickForm("Connected", "/filled");
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await expect.poll(() => store.get()?.screenshot).toBeTruthy();
+    await popover.press("preview");
+    await expect.poll(() => line(panel)).toMatch(/^Fixed on the page/);
+    await expect.poll(() => store.get()?.noPicture).toBe("typed");
+    expect(store.get()!.screenshot).toBeUndefined();
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await expect.poll(() => line(panel)).toBe("Picture added. An agent that asks gets it.");
+    await takeOut(panel).click();
+    await expect.poll(() => line(panel)).toBe("Picture taken out.");
+  });
+
+  it.each([
+    ["the next pick", async (page: Page, panel: Page) => (await page.click("h1"), await panel.locator("#summary h3", { hasText: "h1" }).waitFor())],
+    ["the same pick again", async (page: Page, panel: Page) => { const box = (await page.locator("main").boundingBox())!; await page.mouse.click(box.x + box.width - 5, box.y + box.height - 5); await add(panel).waitFor(); }],
+  ])("goes with %s, and nothing remembers the click", async (_name, next) => {
+    const { page, panel } = await pickForm("Connected");
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await expect.poll(() => store.get()?.screenshot).toBeTruthy();
+    await page.waitForTimeout(1100);
+    await next(page, panel);
+    await expect.poll(() => [store.get()?.noPicture, store.get()?.screenshot]).toEqual(["typed", undefined]);
+    expect(await panel.getByText(NONE).isVisible()).toBe(true);
+  });
+
+  it.each([
+    ["another page of the app", (page: Page) => page.evaluate(() => history.pushState({}, "", "/form-2"))],
+    ["a reload", (page: Page) => page.reload()],
+  ])("goes with %s, on both sides", async (_name, move) => {
+    const { page, panel } = await pickForm("Connected");
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await expect.poll(() => store.get()?.screenshot).toBeTruthy();
+    await move(page);
+    await expect.poll(() => store.get()).toBeNull();
+    await expect.poll(() => panel.locator("#summary img").count()).toBe(0);
+    expect(await add(panel).count()).toBe(0);
+  });
+
+  it("is refused for a pick that is gone, and says so when it could not be taken", async () => {
+    const { page, panel } = await pickForm("Connected");
+    await page.waitForTimeout(1100);
+    await page.evaluate(() => (document.querySelector("main")!.style.cssText = "position:absolute;top:3000px"));
+    await add(panel).click();
+    await expect.poll(() => line(panel)).toBe("The picture could not be taken. Make sure the element is in view on the page, and try again.");
+    expect([await add(panel).isEnabled(), store.get()!.noPicture]).toEqual([true, "typed"]);
+    await page.evaluate(() => (document.querySelector("main")!.style.cssText = ""));
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await expect.poll(() => store.get()?.screenshot).toBeTruthy();
+    // The app moves on, and the button is pressed as it was.
+    await panel.evaluate(() => { const button = document.querySelector("[data-do=drop-picture]")!.cloneNode(true) as HTMLElement; button.dataset["do"] = "add-picture"; document.body.append(button); });
+    await page.evaluate(() => history.pushState({}, "", "/form-2"));
+    await expect.poll(() => store.get()).toBeNull();
+    await panel.locator("body > [data-do=add-picture]").click();
+    await panel.waitForTimeout(1500);
+    expect(store.get()).toBeNull();
+  });
+
+  it("only the panel whose pick is shared can add it for an agent", async () => {
+    const { page, panel } = await pickForm("Connected");
+    // Another panel shares a pick of its own, as from a second window.
+    const other = new WebSocket(`ws://127.0.0.1:${await portOf(bridge)}`, { origin: `chrome-extension://${EXTENSION_ID}` });
+    onTestFinished(() => other.close());
+    await new Promise((r) => other.once("open", r));
+    other.send(JSON.stringify({ id: 1, type: "select", packet: { selector: "#theirs", tag: "p", styles: {}, findings: [], score: 100, checked: 1, notChecked: [] } }));
+    await expect.poll(() => store.get()?.selector).toBe("#theirs");
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await takeOut(panel).waitFor();
+    await panel.waitForTimeout(500);
+    expect([store.get()!.selector, store.get()!.screenshot]).toEqual(["#theirs", undefined]);
+  });
+
+  // Two quick clicks are two picks. The end of the first picture must not show loupe in the second.
+  it.each([1, 2])("is there without a button when nothing is typed, without loupe in it, after %i clicks on the page", async (clicks) => {
+    const { panel, popover } = await pickForm("Connected", "/form", "", clicks);
+    await popover.waitFor(/Copy for your agent/);
+    await expect.poll(() => store.get()?.screenshot).toBeTruthy();
+    expect([await popover.has("img"), store.get()!.noPicture]).toEqual([true, undefined]);
+    expect(await panel.locator("#summary [data-key=picture], #summary img").count()).toBe(0);
+    expect(count(store.get()!.screenshot, isGold)).toBe(0);
   });
 });
 

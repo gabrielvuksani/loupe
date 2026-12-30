@@ -1,8 +1,6 @@
 // Pure crop geometry for the element screenshot. DOM-free so it is unit-testable
 // without a canvas: the content script keeps drawImage/toDataURL, this owns the math.
 
-import type { Area } from "./area";
-
 export interface CropInput {
   left: number;
   top: number;
@@ -36,9 +34,3 @@ export function cropRect(rect: CropInput, dpr: number, img: CropImage, pad: numb
 // Whether a picture is of the whole window at this scale. When it is not, as with a phone that the developer
 // tools pretend to be, nobody can say where in it anything is.
 export const isOfWindow = (img: CropImage, view: CropImage, dpr: number): boolean => Math.abs(img.width - view.width * dpr) <= 2 * dpr && Math.abs(img.height - view.height * dpr) <= 2 * dpr;
-
-// Where a box in the window is in such a picture, in whole pixels, and never smaller than the box.
-export function boxInCrop({ left, top, right, bottom }: Area, dpr: number, { sx, sy }: CropRect): CropInput {
-  const [x, y] = [Math.floor(left * dpr), Math.floor(top * dpr)];
-  return { left: x - sx, top: y - sy, width: Math.ceil(right * dpr) - x, height: Math.ceil(bottom * dpr) - y };
-}

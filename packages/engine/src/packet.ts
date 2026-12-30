@@ -1,5 +1,5 @@
 import { isFailure } from "./analyze";
-import type { Audit, ComputedFix, ElementPacket, Finding } from "./types";
+import type { Audit, ComputedFix, ElementPacket, Finding, NoPicture } from "./types";
 
 // A prompt goes to a program as one argument, and Linux allows 128 KB for that. This leaves some room.
 export const MAX_PROMPT_BYTES = 120_000;
@@ -165,9 +165,14 @@ export function pagePrompt(findings: readonly Finding[], request?: string, page:
   );
 }
 
+const NO_PICTURE: Record<NoPicture, string> = {
+  typed: "There is no picture of it, because something is typed on the page and the user has not added one.",
+  failed: "There is no picture of it, because the browser could not take one.",
+};
+
 // What an agent gets when it asks what the user picked, together with the picture.
-export function selectionText(packet: ElementPacket, request: string | null): string {
-  const after = [packet.fieldsLeftOut ? "A gray box in the picture is a field that somebody filled in, and not part of the page's design. Where the page shows a copy of what was typed, there is an empty space." : "", request?.trim() ? `User request: ${request.trim()}` : ""];
+export function selectionText({ noPicture, ...packet }: ElementPacket, request: string | null): string {
+  const after = [noPicture && Object.hasOwn(NO_PICTURE, noPicture) ? NO_PICTURE[noPicture] : "", request?.trim() ? `User request: ${request.trim()}` : ""];
   return prompt(packetBlocks(packet), after.filter(Boolean).join("\n\n"), MAX_ANSWER_BYTES, "The user's request is too long to give to you together with the element they picked. Ask them to make it shorter.");
 }
 

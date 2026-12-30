@@ -24,6 +24,8 @@ export interface SourceLocation {
   line?: number;
 }
 
+export type NoPicture = "typed" | "failed";
+
 export interface ElementSnapshot {
   // Matches exactly this element. Use it to act on the element.
   selector: string;
@@ -44,8 +46,8 @@ export interface ElementSnapshot {
   tabIndex?: number;
   source?: SourceLocation;
   screenshot?: string;
-  // In the screenshot, a field with something typed in it is a gray box, and every copy of that is an empty space.
-  fieldsLeftOut?: true;
+  // Why there is none. Something is typed on the page and nobody has asked for a picture, or Chrome gave none.
+  noPicture?: NoPicture;
   // Characters of text directly inside this element, not in its children.
   ownTextLength?: number;
   // Part of a line of text, like a link in a sentence.

@@ -1,7 +1,7 @@
 import { anyShadowRoot, elementsIn, OVERLAY_TAG, own } from "./selector";
 
 // What people typed stays on the page. This is the one place that knows which fields hold it, and how to find
-// the copies a page makes of it. The text, the HTML and the picture all go by it.
+// the copies a page makes of it. The text, the HTML and the names go by that. A picture only asks if there is any.
 
 // Fields for text, dates, numbers and files. What a checkbox, a slider or a color field holds is not
 // text, and a button's words are the page's.
@@ -27,7 +27,7 @@ export function typedIn(el: Element): string[] {
 }
 
 // Some libraries keep a choice in a text field of its own, for the form. What is in it is the site's.
-export const isOutOfReach = (field: Element): boolean =>
+const isOutOfReach = (field: Element): boolean =>
   own(field).matches('[aria-hidden="true"]') && Number.parseInt(own(field).getAttribute("tabindex") ?? "", 10) < 0 && getComputedStyle(field).pointerEvents === "none";
 
 // Everything typed on this page that is long enough to look for, without its spaces.
@@ -38,6 +38,38 @@ export function typedOnPage(): string[] {
     for (const text of typedIn(el)) found.add(squeeze(text));
   }
   return [...found].filter((letters) => letters.length >= FEWEST_LETTERS);
+}
+
+// ---------- whether anything is typed at all ----------
+// Also what is an editor for another reason than that attribute, like a page that is one as a whole. What is in
+// the head of that is not typed.
+const EDITOR = `:is(${TYPED}, :read-write):not(input, textarea, html, head, head *)`;
+// Editors make these for a line without words.
+const EMPTY_LINE = "p, div, span, br";
+
+// This rule has an end: a field that holds something counts, wherever it is and whether it can be seen or not. Half
+// a date has no value yet, and a password that Chrome filled in keeps its value from scripts.
+export function isAnythingTyped(): boolean {
+  for (const el of elementsIn(document.documentElement, anyShadowRoot)) {
+    if (own(el).matches(TYPED_FIELD)) {
+      const { value, validity } = el as HTMLInputElement;
+      if ((value !== "" || validity.badInput || own(el).matches(":autofill")) && !own(el).matches("[type=hidden]") && !isOutOfReach(el) && !isToMeasure(el)) return true;
+    } else if (takesTyping(el) || (own(el).matches(EDITOR) && !isBlank(el))) return true;
+  }
+  return false;
+}
+
+// A text area that grows with its text has a second one to measure with. That one is never empty, and what is in
+// it is in the first one too, or is the site's.
+const isToMeasure = (field: Element): boolean => own(field).matches('textarea[aria-hidden="true"]') && getComputedStyle(field).visibility === "hidden";
+
+// Chrome tells this kind of editor what is typed and leaves the rest to it, so nobody can say what it holds.
+const takesTyping = (el: Element): boolean => Boolean((own(el) as { editContext?: unknown }).editContext);
+
+// Nothing in it but empty lines. Anything else, like a picture or a list, can show something.
+function isBlank(editor: Element): boolean {
+  if (squeeze(own(editor).textContent ?? "")) return false;
+  return Array.from(elementsIn(editor, anyShadowRoot)).every((el) => (el === editor || own(el).matches(EMPTY_LINE)) && !anyShadowRoot(el));
 }
 
 // Where a text holds whole copies, the first one first. "art" is not in "Start".

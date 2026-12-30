@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { boxInCrop, cropRect, isOfWindow } from "../entrypoints/lib/crop";
+import { cropRect, isOfWindow } from "../entrypoints/lib/crop";
 
 const img = { width: 1280, height: 800 };
 
@@ -66,21 +66,5 @@ describe("isOfWindow", () => {
     expect(isOfWindow({ width: 1280, height: 800 }, { width: 1163, height: 727 }, 1.1)).toBe(true);
     expect(isOfWindow({ width: 1280, height: 800 }, { width: 1280, height: 800 }, 2)).toBe(false);
     expect(isOfWindow({ width: 1280, height: 800 }, { width: 390, height: 844 }, 3)).toBe(false);
-  });
-});
-
-describe("boxInCrop", () => {
-  it.each([1, 1.25, 1.5, 2])("covers the whole box, and at most a part of a pixel more, at %d pixels for one of the page's", (dpr) => {
-    const picked = { left: 33.3, top: 41.7, width: 200, height: 90 };
-    const crop = cropRect(picked, dpr, { width: 4000, height: 4000 }, 6);
-    for (const box of [{ left: 50.2, top: 60.9, right: 120.7, bottom: 80.1 }, { left: 0, top: 41.7, right: 33.3, bottom: 90 }]) {
-      const { left, top, width, height } = boxInCrop(box, dpr, crop);
-      const [x, y] = [left + crop.sx, top + crop.sy];
-      expect([x, y, width, height].every(Number.isInteger)).toBe(true);
-      for (const [outer, inner] of [[box.left * dpr, x], [box.top * dpr, y], [x + width, box.right * dpr], [y + height, box.bottom * dpr]] as const) {
-        expect(outer - inner).toBeGreaterThanOrEqual(0);
-        expect(outer - inner).toBeLessThan(1);
-      }
-    }
   });
 });

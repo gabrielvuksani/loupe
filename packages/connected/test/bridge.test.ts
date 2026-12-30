@@ -124,6 +124,32 @@ describe("the selection belongs to the panel that shared it", () => {
   });
 });
 
+describe("a picture that is added to the pick, or taken out", () => {
+  const PICTURE = "data:image/png;base64,AA";
+  const pictureOf = (): unknown[] => [store.get()?.screenshot, store.get()?.noPicture];
+
+  it("changes the picture and nothing else", async () => {
+    const panel = (await Panel.open(port))!;
+    await panel.ask({ id: 1, type: "select", packet: { ...packet, noPicture: "typed" }, request: "make it blue" });
+    store.setTaste({ score: 7, notes: "clean" });
+    expect(pictureOf()).toEqual([undefined, "typed"]);
+    await panel.ask({ id: 2, type: "picture", picture: { screenshot: PICTURE } });
+    expect(pictureOf()).toEqual([PICTURE, undefined]);
+    await panel.ask({ id: 3, type: "picture", picture: { noPicture: "typed" } });
+    expect(pictureOf()).toEqual([undefined, "typed"]);
+    expect([store.get()?.selector, store.getRequest(), store.getTaste()?.score]).toEqual([packet.selector, "make it blue", 7]);
+  });
+
+  it("only comes from the panel that shared the pick, and only while there is one", async () => {
+    const [one, two] = [(await Panel.open(port))!, (await Panel.open(port))!];
+    await one.ask({ id: 1, type: "picture", picture: { screenshot: PICTURE } });
+    expect(store.get()).toBeNull();
+    await one.ask({ id: 2, type: "select", packet: { ...packet, noPicture: "typed" } });
+    await two.ask({ id: 1, type: "picture", picture: { screenshot: PICTURE } });
+    expect(pictureOf()).toEqual([undefined, "typed"]);
+  });
+});
+
 describe("sending work to an agent", () => {
   it("starts one agent in that folder, and tells every panel how it goes", async () => {
     const [one, two] = [(await Panel.open(port))!, (await Panel.open(port))!];

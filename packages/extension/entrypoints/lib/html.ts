@@ -1,4 +1,4 @@
-import type { Finding, Severity } from "@loupe/engine";
+import type { ElementPacket, Finding, NoPicture, Severity } from "@loupe/engine";
 
 const ENTITIES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
@@ -38,6 +38,13 @@ export function scoreHtml(score: number | null, before?: number): string {
   const better = change && score > before! ? " better" : "";
   return `<span class="score${better}"><span class="vh">Accessibility score </span>${change}${score}/100</span>`;
 }
+
+// Only what loupe took itself, and never an address of a page.
+export const pictureIn = ({ screenshot }: ElementPacket): string | null => (screenshot?.startsWith("data:image/") ? escapeHtml(screenshot) : null);
+export const NO_PICTURE: Record<NoPicture, string> = {
+  typed: "No picture yet. Something is typed on this page, and a picture would show it.",
+  failed: "No picture yet. Chrome could not take one when this was picked.",
+};
 
 const drawn = new WeakMap<HTMLElement, string>();
 
