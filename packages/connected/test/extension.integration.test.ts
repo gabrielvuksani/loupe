@@ -917,6 +917,60 @@ describe("the outline", () => {
   });
 });
 
+describe("the outline after the Tab key", () => {
+  const outlined = async (page: Page): Promise<string> => (await Popover.of(page)).size();
+  const sizeOf = (page: Page, selector: string): Promise<string> => page.$eval(selector, (el) => { const r = el.getBoundingClientRect(); return `${Math.round(r.width)} x ${Math.round(r.height)}`; });
+
+  it.each([
+    ["it goes into a frame", async (page: Page) => page.keyboard.press("Tab")],
+    ["the window loses focus with the key down", async (page: Page) => { await page.keyboard.down("Control"); await page.keyboard.down("Tab"); }],
+    ["the page has the key up elsewhere", async (page: Page) => { await page.keyboard.down("Tab"); }],
+  ])("moves once, and not again when the page moves focus after %s", async (_name, press) => {
+    const { page, panel } = await open("/ad");
+    await page.evaluate(() => document.querySelector("main")!.insertAdjacentHTML("beforeend", `<input id="late" aria-label="Late" style="width:319px">`));
+    await inspect(panel);
+    await page.focus("a");
+    await press(page);
+    await page.waitForTimeout(300);
+    const before = await outlined(page);
+    await page.evaluate(() => document.getElementById("late")!.focus());
+    await page.waitForTimeout(100);
+    expect(await outlined(page)).toBe(before);
+    expect(before).not.toBe(await sizeOf(page, "#late"));
+    for (const key of ["Tab", "Control"]) await page.keyboard.up(key);
+  });
+
+  it("ends with inspecting, and still follows Shift and a key that is held", async () => {
+    const { page, panel } = await open("/focusable");
+    await inspect(panel);
+    await page.focus("#field");
+    await page.keyboard.down("Tab");
+    expect(await outlined(page)).toBe(await sizeOf(page, "#next"));
+    // The key is still down, and the page moves focus on.
+    await page.evaluate(() => { document.getElementById("field")!.focus(); document.getElementById("next")!.focus({ preventScroll: true }); document.getElementById("field")!.focus(); });
+    expect(await outlined(page)).toBe(await sizeOf(page, "#next"));
+    await page.focus("#next");
+    await page.keyboard.up("Tab");
+    await page.keyboard.press("Shift+Tab");
+    expect(await outlined(page)).toBe(await sizeOf(page, "#field"));
+    // Held down, it comes again and again.
+    await page.evaluate(() => document.querySelector("main")!.insertAdjacentHTML("beforeend", `<button id="more" style="width:211px">More</button>`));
+    await page.keyboard.down("Tab");
+    await page.keyboard.down("Tab");
+    expect(await outlined(page)).toBe(await sizeOf(page, "#more"));
+    // On a page that keeps the key for itself, focus stays, and the key is still down.
+    await page.keyboard.up("Tab");
+    await page.evaluate(() => document.addEventListener("keydown", (e) => e.preventDefault()));
+    await page.keyboard.down("Tab");
+    await panel.getByRole("button", { name: "Stop inspecting" }).click();
+    await inspect(panel);
+    await page.evaluate(() => document.getElementById("field")!.focus());
+    await page.waitForTimeout(100);
+    expect(await outlined(page)).toBe("");
+    await page.keyboard.up("Tab");
+  });
+});
+
 describe("the popover", () => {
   const move = (page: Page, url: string): Promise<void> => page.evaluate((u) => history.pushState({}, "", u), url);
 

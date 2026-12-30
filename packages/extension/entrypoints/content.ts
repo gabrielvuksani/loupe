@@ -58,7 +58,7 @@ export default defineContentScript({
     const openers = rememberOpeners();
     let inspecting = false;
     let hovered: Element | null = null;
-    // The Tab key is down.
+    // The Tab key was pressed, and focus has not moved since.
     let tabbing = false;
     let picked: Picked | null = null;
     let scanned: Check | null = null;
@@ -116,6 +116,8 @@ export default defineContentScript({
       wire.call(window, "keyup", onRelease, true);
       wire.call(window, "focusin", onFocus as EventListener, true);
       wire.call(window, "pointerdown", onRelease, true);
+      wire.call(window, "blur", onLeave, true);
+      tabbing = false;
       overlay.picking(on);
       if (on) void checks().catch(() => {}); // ready by the first click
       else {
@@ -158,14 +160,19 @@ export default defineContentScript({
     function onFocus(e: FocusEvent): void {
       const el = under(e);
       if (el && e.isTrusted && tabbing) hover(el, nameOf(el));
+      tabbing = false;
     }
     function onRelease(): void {
       tabbing = false;
     }
+    // Focus went into a frame, to the browser's own buttons or to another window. The key comes up there.
+    function onLeave(e: Event): void {
+      if (e.target === window) tabbing = false;
+    }
 
     function onKey(e: KeyboardEvent): void {
       if (!e.isTrusted) return;
-      tabbing = e.key === "Tab";
+      tabbing = e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
