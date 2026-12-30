@@ -32,6 +32,8 @@ export async function openBrowser(bridgePort = 1, pixels = 1): Promise<BrowserCo
     headless: true,
     // Playwright can only pretend another screen, and then a picture of a tab still has the pixels of the real one.
     viewport: pixels === 1 ? { width: 1000, height: 800 } : null,
+    // Playwright switches off what Chrome keeps for the Back button, and people have it.
+    ignoreDefaultArgs: ["--disable-back-forward-cache"],
     args: [`--force-device-scale-factor=${pixels}`, "--window-size=1000,900", `--disable-extensions-except=${dir}`, `--load-extension=${dir}`],
   });
 }

@@ -1,0 +1,163 @@
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import type { BrowserContext, Page } from "playwright";
+import { createSelectionStore } from "../src/selection-store";
+import { startBridge } from "../src/ws-bridge";
+import { portOf } from "./helpers/daemon";
+import { connectPanel, openBrowser, openPanel, Popover } from "./helpers/extension";
+import { page as html, serve, type Site } from "./helpers/serve";
+import { tempFolder } from "./helpers/temp";
+
+// Whatever takes a page away, the panel learns it from Chrome, and what was picked there is gone for an agent too.
+let site: Site;
+let isServed = true;
+let context: BrowserContext;
+let bridge: ReturnType<typeof startBridge>;
+let project: string;
+const store = createSelectionStore();
+beforeAll(async () => {
+  project = tempFolder("gone-project");
+  site = await serve((req, res) => {
+    if (!isServed) return void req.socket.destroy();
+    res.writeHead(200, { "content-type": "text/html" }).end(html(`<input aria-label="Card" value="4111 1111"><p id="one" style="color:#bbb">Some words</p>`));
+  });
+  bridge = startBridge(0, store);
+  context = await openBrowser(await portOf(bridge));
+});
+afterAll(async () => {
+  await context?.close();
+  await new Promise<void>((r) => void bridge?.close(() => r()));
+  await site?.close();
+});
+
+// Also after a test that fails, so the next one starts with nothing. The first tab keeps the browser open.
+afterEach(async () => {
+  for (const page of context.pages().slice(1)) await page.close().catch(() => {});
+});
+
+const cdp = async (page: Page, method: string, params = {}): Promise<unknown> => (await context.newCDPSession(page)).send(method as never, params as never);
+const tabIs = (panel: Page, path: string): Promise<{ id: number } | undefined> => panel.evaluate(`chrome.tabs.query({}).then((all) => all.find((t) => t.url === ${JSON.stringify(site.url + path)}))`);
+let pages = 0;
+// A page with a pick and an added picture that an agent has, and the panel beside it. Inspect is on.
+async function picked(): Promise<{ page: Page; path: string; panel: Page; pick(on: Page): Promise<void> }> {
+  isServed = true;
+  store.set(null);
+  const path = `/app${++pages}`;
+  const page = await context.newPage();
+  await page.goto(site.url + path);
+  const panel = await openPanel(context);
+  await connectPanel(panel, project);
+  await page.bringToFront();
+  const pick = async (on: Page): Promise<void> => {
+    const popover = await Popover.of(on);
+    await panel.getByRole("button", { name: "Inspect element" }).click();
+    await on.click("#one", { position: { x: 5, y: 5 } });
+    await popover.waitFor(/p#one.*Copy for your agent/);
+    await expect.poll(() => store.get()?.label, { timeout: 5000 }).toBe("p#one");
+  };
+  await pick(page);
+  await page.waitForTimeout(1100); // Chrome allows two pictures a second
+  await panel.getByRole("button", { name: "Add a picture" }).click();
+  await expect.poll(() => Boolean(store.get()?.screenshot), { timeout: 10_000 }).toBe(true);
+  return { page, path, panel, pick };
+}
+
+const WAYS: Record<string, (page: Page, panel: Page, path: string) => Promise<unknown>> = {
+  "a reload": (page) => page.reload(),
+  "a reload when the server is off": (page) => ((isServed = false), page.reload().catch(() => {})),
+  "a crash": async (page) => void cdp(page, "Page.crash").catch(() => {}),
+  "Chrome putting it to sleep": async (_page, panel, path) => panel.evaluate(`chrome.tabs.discard(${(await tabIs(panel, path))!.id}).then(() => {})`),
+  "another page": (page) => page.goto(`${site.url}/else`),
+  "one of Chrome's own pages": (page) => page.goto("chrome://version"),
+};
+it.each(Object.keys(WAYS).flatMap((way) => [["in front", way], ["behind another tab", way]] as const))("%s, %s takes the pick and its picture from an agent and from the panel", async (where, way) => {
+  const { page, path, panel } = await picked();
+  await panel.getByRole("button", { name: "Stop inspecting" }).click();
+  const other = await context.newPage();
+  await other.goto(`${site.url}/other`);
+  if (where === "in front") await page.bringToFront();
+  await expect.poll(() => store.get()?.label).toBe("p#one");
+  await WAYS[way]!(page, panel, path);
+  await expect.poll(() => store.get(), { timeout: 5000 }).toBe(null);
+  // For good, and not until the page is asked again.
+  await page.waitForTimeout(500).catch(() => {});
+  if (where !== "in front" && way !== "a crash" && !/sleep/.test(way)) await page.bringToFront();
+  await new Promise((r) => setTimeout(r, 500));
+  expect(store.get()).toBe(null);
+  if (where === "in front") expect(await panel.locator("#summary").innerText()).not.toMatch(/p#one/);
+}, 60_000);
+
+it("a page that comes back fine behind another tab has no pick, and the next one there works", async () => {
+  const { page, panel, pick } = await picked();
+  const other = await context.newPage();
+  await other.goto(`${site.url}/other`);
+  await page.reload();
+  await expect.poll(() => store.get(), { timeout: 5000 }).toBe(null);
+  await page.bringToFront();
+  await pick(page);
+  expect(store.get()?.screenshot).toBeUndefined();
+}, 60_000);
+
+// Chrome keeps the page as it was, with loupe in it.
+it("the Back button does not give an agent the pick again", async () => {
+  const { page, path, panel } = await picked();
+  const wrong: string[] = [];
+  panel.on("console", (m) => m.type() !== "log" && wrong.push(m.text()));
+  await page.goto(`${site.url}/else`);
+  await expect.poll(() => store.get(), { timeout: 5000 }).toBe(null);
+  // Playwright does not see such a page come back, so nobody can wait for it here.
+  void page.goBack({ timeout: 1000 }).catch(() => {});
+  await expect.poll(() => tabIs(panel, path), { timeout: 5000 }).toBeTruthy();
+  await panel.waitForTimeout(1500);
+  expect(store.get()).toBe(null);
+  expect(await panel.locator("#summary").innerText()).not.toMatch(/p#one/);
+  // Chrome lists an extension's errors for everyone to see.
+  expect(wrong).toEqual([]);
+}, 60_000);
+
+// Chrome can say that a page has gone after the next one has answered.
+it("a page that has gone takes nothing from the one after it", async () => {
+  const { page, panel, pick } = await picked();
+  await panel.evaluate(`
+    globalThis.cuts = [];
+    const real = chrome.tabs.connect.bind(chrome.tabs);
+    chrome.tabs.connect = (...asked) => {
+      const line = real(...asked);
+      const add = line.onDisconnect.addListener.bind(line.onDisconnect);
+      line.onDisconnect.addListener = (cut) => (cuts.push(cut), add(cut));
+      return line;
+    };
+  `);
+  for (let i = 0; i < 2; i++) {
+    await page.reload();
+    await expect.poll(() => store.get(), { timeout: 5000 }).toBe(null);
+    await pick(page);
+  }
+  expect(await panel.evaluate("cuts.length")).toBe(2);
+  await panel.evaluate("cuts[0]()");
+  await page.waitForTimeout(500);
+  expect(store.get()?.label).toBe("p#one");
+  await panel.evaluate("cuts[1]()");
+  await expect.poll(() => store.get(), { timeout: 5000 }).toBe(null);
+}, 60_000);
+
+it("a tab that Chrome only stops for a while keeps its pick and its picture", async () => {
+  const { page, panel } = await picked();
+  const other = await context.newPage();
+  await other.goto(`${site.url}/other`);
+  await cdp(page, "Page.setWebLifecycleState", { state: "frozen" });
+  await other.waitForTimeout(1500);
+  expect([store.get()?.label, Boolean(store.get()?.screenshot)]).toEqual(["p#one", true]);
+}, 60_000);
+
+it("picking goes on while one panel is still open, and ends with the last one", async () => {
+  const { page, panel } = await picked();
+  const second = await openPanel(context);
+  await page.bringToFront();
+  await expect.poll(() => second.locator("#summary").innerText(), { timeout: 5000 }).toMatch(/p#one/);
+  const popover = await Popover.of(page);
+  await second.close();
+  await page.waitForTimeout(500);
+  expect(await popover.text()).toMatch(/p#one/);
+  await panel.close();
+  await expect.poll(() => popover.text(), { timeout: 5000 }).toBe("");
+}, 60_000);

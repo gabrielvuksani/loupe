@@ -21,6 +21,8 @@ type Picked = Extract<Result, { kind: "element" }>;
 // What was found belongs to the tab it was found in, to one load of its page, and to one address.
 interface Tab {
   page?: string;
+  // Held open to that page. Chrome cuts it when the page goes.
+  line?: ReturnType<typeof browser.tabs.connect>;
   address?: string;
   inspecting: boolean;
   numbered: boolean;
@@ -38,7 +40,6 @@ interface Tab {
   moves: number;
 }
 const tabs = new Map<number, Tab>();
-const lines = new Map<number, ReturnType<typeof browser.tabs.connect>>();
 const jobs = new Map<string, Job>();
 let windowId = -1;
 let tabId = -1;
@@ -303,7 +304,7 @@ function onPageState(id: number, state: PageState): void {
   else if (tab.page === undefined) pageGone(id);
   movedTo(id, state.url);
   Object.assign(tab, { page: state.page, inspecting: state.inspecting, numbered: state.numbered, vision: state.vision });
-  if (state.inspecting) holdLine(id);
+  if (!tab.line) holdLine(id, tab);
   const { pick } = state;
   // Not seen before, on a load of the page that the panel already knew.
   const isNew = isKnown && pick !== null && pick.pick !== tab.lastPick;
@@ -336,7 +337,7 @@ function onPageState(id: number, state: PageState): void {
 
 // Another load of a page takes what was found with it. A check that is under way is for the new one.
 function startOver(id: number, tab: Tab): void {
-  Object.assign(tab, freshTab(), { page: undefined, address: undefined, lastPick: undefined, turn: tab.turn, moves: tab.moves + 1, ...(tab.result.kind === "loading" ? { result: tab.result } : {}) });
+  Object.assign(tab, freshTab(), { page: undefined, line: undefined, address: undefined, lastPick: undefined, turn: tab.turn, moves: tab.moves + 1, ...(tab.result.kind === "loading" ? { result: tab.result } : {}) });
   forget(id);
   pageGone(id);
   if (id === tabId) happened++;
@@ -359,12 +360,19 @@ function movedTo(id: number, url: string): void {
   tab.address = address;
 }
 
-// While this line is open the page may keep picking. Closing the panel cuts it.
-function holdLine(id: number): void {
-  if (lines.has(id)) return;
+// Chrome cuts this line whenever the page goes: reloaded onto an error page, crashed, put to sleep, or kept for the
+// Back button. Nothing else says so in all of these. While it is open the page may keep picking, and closing the
+// panel cuts it too.
+function holdLine(id: number, tab: Tab): void {
   const line = browser.tabs.connect(id, { name: "loupe-panel" });
-  line.onDisconnect.addListener(() => void lines.delete(id));
-  lines.set(id, line);
+  tab.line = line;
+  line.onDisconnect.addListener(() => {
+    void browser.runtime.lastError; // why it was cut, or Chrome counts it as an error nobody looked at
+    // This was the line to a page before the one that is known now.
+    if (tab.line !== line) return;
+    startOver(id, tab);
+    if (id === tabId) render();
+  });
 }
 
 // Bring the panel in line with the tab on screen, and tell its page the settings.
@@ -383,16 +391,13 @@ async function sync(): Promise<void> {
 }
 async function syncPage(id: number): Promise<void> {
   const asked = askedNow(id);
-  const { tab, moves } = asked;
+  const { tab } = asked;
   try {
     const wanted = requestFor(id, tab.picked);
     const reply = (await browser.tabs.sendMessage(id, { type: "sync", connected, pick: tab.picked?.pick ?? null, request: wanted } satisfies ToPage)) as Reply<PageState>;
     if ("ok" in reply) takeState(id, asked, reply.ok);
   } catch {
-    if (tab.moves !== moves) return;
-    // No loupe in this page yet. If one was there before, the page has gone and so has what was found in it.
-    if (tab.page !== undefined) startOver(id, tab);
-    if (id === tabId) render();
+    // No loupe in this page yet. If one was there before, Chrome cuts the line to it.
   }
 }
 

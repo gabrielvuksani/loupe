@@ -330,14 +330,19 @@ export default defineContentScript({
       if (wasOpen && returnFocus) own(returnFocus).focus({ preventScroll: true });
     }
 
-    // The app moved on, so what was picked is on a page that is no longer there. Chrome tells the panel.
-    navigation.addEventListener("currententrychange", () => {
-      const last = unfinished ?? picked;
-      if (!last || isHere(last.check)) return;
+    // What was picked is on a page that is no longer there. Chrome tells the panel.
+    function letGo(): void {
       turn++;
       picked = null;
       closePopover();
+    }
+    // The app moved on.
+    navigation.addEventListener("currententrychange", () => {
+      const last = unfinished ?? picked;
+      if (last && !isHere(last.check)) letGo();
     });
+    // Another page took the place of this one. Chrome can keep it as it is, for the Back button.
+    window.addEventListener("pagehide", letGo);
 
     // ---------- the popover's buttons ----------
     function onPopoverAction(action: string, button: HTMLElement): void {
@@ -506,9 +511,15 @@ export default defineContentScript({
       return replyWith(answer(message), reply);
     });
 
-    // The panel holds a line open. When it closes, stop picking, so the page is never left stuck.
+    // Every panel that knows this page holds a line open. When the last one closes, stop picking, so the page is
+    // never left stuck.
+    let lines = 0;
     browser.runtime.onConnect.addListener((port) => {
-      if (port.name === "loupe-panel") port.onDisconnect.addListener(() => setInspecting(false));
+      if (port.name !== "loupe-panel") return;
+      lines++;
+      port.onDisconnect.addListener(() => {
+        if (--lines === 0) setInspecting(false);
+      });
     });
 
     tellPanel();
