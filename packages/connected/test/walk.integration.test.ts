@@ -13,7 +13,7 @@ import { tempFolder } from "./helpers/temp";
 // through them at random. A seed gives the same walk again: WALK_SEEDS=7,8 WALK_STEPS=60, and WALK_LOG=file for
 // one line for each seed instead of an end at the first one that fails. WALK_WITHOUT="reload,back" leaves steps out, to
 // see past a fault that is found.
-const SEEDS = (process.env["WALK_SEEDS"] ?? "4,5").split(",").map(Number);
+const SEEDS = (process.env["WALK_SEEDS"] ?? "3,8").split(",").map(Number);
 const STEPS = Number(process.env["WALK_STEPS"] ?? 20);
 const LOG = process.env["WALK_LOG"];
 const WITHOUT = (process.env["WALK_WITHOUT"] ?? "").split(",");
