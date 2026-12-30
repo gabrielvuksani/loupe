@@ -408,16 +408,33 @@ function overflowing(): Element[] {
 // from the right. Measured from where the page starts, because it may be scrolled sideways now.
 function overflowOf(el: Element): number {
   const { left, right } = el.getBoundingClientRect();
-  return getComputedStyle(document.body).direction === "rtl" ? -(left + window.scrollX) : right + window.scrollX - document.documentElement.clientWidth;
+  return readsFromRight() ? -(left + window.scrollX) : right + window.scrollX - document.documentElement.clientWidth;
 }
+const readsFromRight = (): boolean => getComputedStyle(document.body).direction === "rtl";
 
 // True when the page does not scroll because of this element: it is fixed to the window, or
 // something around it cuts it off or scrolls by itself.
 function isHeldBack(el: Element): boolean {
+  let past = overflowOf(el);
   for (let n = boxAround(el); n && n !== document.body; n = boxAround(n)) {
-    if (n === "window" || cutsOff(n)) return true;
+    if (n === "window") return true;
+    if (!cutsOff(n)) continue;
+    past = Math.min(past, overflowOf(n) + clipMargin(n));
+    if (past <= Math.max(1, overflowOf(n))) return true;
   }
   return false;
+}
+
+// How far past its edge a box still shows what is in it, on the side the page scrolls to. A box can leave
+// such a margin for shadows, when it cuts off on every side and does not scroll by itself.
+function clipMargin(el: Element): number {
+  const style = getComputedStyle(el) as CSSStyleDeclaration & { overflowClipMargin?: string };
+  const margin = style.overflowClipMargin ?? "";
+  const isBoth = (overflow: string): boolean => style.overflowX === overflow && style.overflowY === overflow;
+  if (keepsLayoutIn(style) || !(isBoth("clip") || (isBoth("visible") && style.contain.includes("paint")))) return 0;
+  const [border, padding] = readsFromRight() ? [style.borderLeftWidth, style.paddingLeft] : [style.borderRightWidth, style.paddingRight];
+  const from = (margin.includes("border-box") ? 0 : Number.parseFloat(border)) + (margin.includes("content-box") ? Number.parseFloat(padding) : 0);
+  return Number.parseFloat(/[\d.]+px/.exec(margin)?.[0] ?? "0") - from;
 }
 
 // What an element is laid out in. One that is placed by hand skips what is in between, and a fixed one
@@ -426,7 +443,8 @@ function boxAround(el: Element): Element | "window" | null {
   const { position } = getComputedStyle(el);
   if (position !== "absolute" && position !== "fixed") return parentOf(el);
   for (let n = parentOf(el); n && n !== document.documentElement; n = parentOf(n)) {
-    if (holdsFixed(n) || (position === "absolute" && getComputedStyle(n).position !== "static")) return n;
+    const around = getComputedStyle(n);
+    if (around.display !== "contents" && (holdsFixed(n) || (position === "absolute" && around.position !== "static"))) return n;
   }
   return position === "fixed" ? "window" : null;
 }
@@ -434,15 +452,19 @@ function boxAround(el: Element): Element | "window" | null {
 // These do nothing for a piece of a line of text.
 const isBox = ({ display }: CSSStyleDeclaration): boolean => display !== "inline" && display !== "contents";
 
+// What sticks out of such a box can be seen, and the page does not scroll to it.
+const keepsLayoutIn = ({ contain, contentVisibility }: CSSStyleDeclaration): boolean => /layout|content|strict/.test(contain) || contentVisibility !== "visible";
+
+// True when the page does not scroll to what sticks out of an element.
 function cutsOff(el: Element): boolean {
   const style = getComputedStyle(el);
-  return isBox(style) && (style.overflowX !== "visible" || /paint|content|strict/.test(style.contain) || style.contentVisibility !== "visible");
+  return isBox(style) && (style.overflowX !== "visible" || style.contain.includes("paint") || keepsLayoutIn(style));
 }
 
 function holdsFixed(el: Element): boolean {
   const style = getComputedStyle(el);
   const moves = [style.transform, style.translate, style.rotate, style.scale, style.perspective].some((value) => value !== "none");
-  const contains = /paint|layout|content|strict/.test(style.contain) || style.contentVisibility !== "visible";
+  const contains = style.contain.includes("paint") || keepsLayoutIn(style);
   const will = /transform|translate|rotate|scale|perspective|filter/.test(style.willChange);
   return (isBox(style) && (moves || contains)) || will || style.filter !== "none" || style.backdropFilter !== "none";
 }

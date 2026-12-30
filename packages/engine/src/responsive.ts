@@ -21,7 +21,7 @@ export function responsiveFindings(probes: readonly ViewportProbe[]): Finding[] 
     const worst = [...p.overflow].sort((a, b) => b.overflowBy - a.overflowBy).slice(0, 2);
     const culprits = worst.length
       ? ` Worst: ${worst.map((o) => `${o.label} (+${Math.round(o.overflowBy)}px)`).join(", ")}.`
-      : "";
+      : " loupe could not find what sticks out.";
     findings.push({
       ruleId: "responsive-overflow",
       title: "Scrolls sideways",

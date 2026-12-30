@@ -646,11 +646,20 @@ describe("what makes a page scroll sideways", () => {
     ["a page that reads from the right", `<div style="overflow:auto">${far("table")}</div>${wide("banner")}`, "html{direction:rtl}", ["banner"]],
     ["a body that reads from the right", wide("banner"), "body{direction:rtl}", ["banner"]],
     ["something that cannot be seen", wide("ghost", "visibility:hidden"), "", []],
-    ...["contain:paint", "contain:content", "contain:strict;height:30px", "content-visibility:auto"].map((style): [string, string, string, string[]] => [`a box with ${style}`, `<div style="${style};width:300px">${far("inside")}</div>${wide("banner")}`, "", ["banner"]]),
+    ...["contain:paint", "contain:layout", "contain:content", "contain:strict;height:30px", "content-visibility:auto"].map((style): [string, string, string, string[]] => [`a box with ${style}`, `<div style="${style};width:300px">${far("inside")}</div>${wide("banner")}`, "", ["banner"]]),
     ["a part placed by hand in a component that cuts it off", `<x-frame><div id="slide" style="position:absolute;left:1500px;width:200px;height:20px">x</div></x-frame>${wide("banner")}`, "", ["banner"]],
     ["a fixed part of a box that is moved", `<div style="transform:translateZ(0)"><div id="bar" style="position:fixed;left:900px;width:400px;height:20px">x</div></div>`, "", ["bar"]],
     ["a fixed part of a box with a filter", `<div style="filter:drop-shadow(0 0 2px #000)"><div id="bar" style="position:fixed;left:900px;width:400px;height:20px">x</div></div>`, "", ["bar"]],
     ["a fixed part that is cut off by the box it is in", `<div style="contain:paint;height:40px"><div id="bar" style="position:fixed;left:900px;width:3000px;height:20px">x</div></div>${wide("banner")}`, "", ["banner"]],
+    // A box can leave room for shadows past the edge it cuts off at.
+    ...["overflow:clip", "contain:paint", "overflow:clip;border:3px solid", "width:950px;overflow:clip;padding-right:20px;overflow-clip-margin:content-box 110px"].map((style): [string, string, string, string[]] => [
+      `a card that shows a little of what sticks out, with ${style}`, `<div style="width:970px;overflow-clip-margin:90px;${style}">${far("shadow")}</div>`, "", ["shadow"]]),
+    // Where that room does nothing, as in Chrome.
+    ...["overflow:hidden", "overflow-x:clip", "overflow-x:clip;contain:content", "contain:layout paint", "content-visibility:auto"].map((style): [string, string, string, string[]] => [`a card without that room, with ${style}`, `<div style="width:970px;overflow-clip-margin:90px;${style}">${far("shadow")}</div>${wide("banner")}`, "", ["banner"]]),
+    ["a card that shows nothing past the window", `<div style="width:900px;overflow:clip;overflow-clip-margin:40px">${far("shadow")}</div>${wide("banner")}`, "", ["banner"]],
+    ["a card in one that cuts it off", `<div style="width:900px;overflow:hidden"><div style="overflow:clip;overflow-clip-margin:400px">${far("shadow")}</div></div>${wide("banner")}`, "", ["banner"]],
+    ["a menu whose wrapper has no box", `<div style="overflow:hidden;width:140px;height:40px"><div style="display:contents;position:relative;will-change:transform;filter:blur(0)"><div id="menu" style="position:absolute;left:980px;width:120px;height:20px">x</div></div></div>`, "", ["menu"]],
+    ["a menu whose wrapper has one", `<div style="overflow:hidden;width:140px;height:40px"><div style="position:relative"><div id="menu" style="position:absolute;left:980px;width:120px;height:20px">x</div></div></div>${wide("banner")}`, "", ["banner"]],
     ["a word that would cut off, if it were a box", `<span id="line" style="overflow:hidden;contain:paint"><i id="chip" style="display:inline-block;width:1100px;height:20px">x</i></span>`, "", ["line", "chip"]],
   ])("names only the cause, next to %s", async (_name, body, css, expected) => {
     await load(body, css);
@@ -662,7 +671,7 @@ describe("what makes a page scroll sideways", () => {
     expect(found.ids).toEqual(expected);
     // The page does scroll, both ways of asking say so, and it stops when the cause is gone.
     await page.mouse.move(300, 300);
-    await page.mouse.wheel(css ? -600 : 600, 0);
+    await page.mouse.wheel(css.includes("rtl") ? -600 : 600, 0);
     await expect.poll(() => page.evaluate(() => Math.abs(window.scrollX))).toBeGreaterThan(50);
     expect([found.past > 50, found.width > 1050]).toEqual([true, true]);
     // Also from where it has been scrolled to.
