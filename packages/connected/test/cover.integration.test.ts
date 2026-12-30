@@ -328,19 +328,23 @@ describe("a picture says nothing about what was typed, whoever draws it", () => 
     ["a symbol", used("c")],
     ["words that a style puts into something invisible", `<style>.only{visibility:hidden}.only::before{visibility:visible;content:attr(data-text);color:#c00}</style><div class="only" data-text="{v}">x</div><input value="{v}" style="position:absolute;top:150px">`],
     // What lies on top, or seems to.
-    ["a canvas under a header like glass", inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`) + `<header style="position:fixed;inset:0 0 auto;height:60px;background:rgba(255,255,255,.7)"><b style="margin-left:200px">Shop</b></header>`],
-    ["a canvas under a header that is faded a little", inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`) + `<header style="position:fixed;inset:0 0 auto;height:60px;background:#fff;opacity:.9"><b style="margin-left:200px">Shop</b></header>`],
-    ["a canvas behind the round corner of a dialog", inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`) + `<div role="dialog" style="position:fixed;left:2px;top:4px;width:400px;height:200px;border-radius:40px;background:#eef"><p style="margin:80px">Sure?</p></div>`],
-    ["a canvas behind a dialog that is turned", inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`) + `<div role="dialog" style="position:fixed;left:60px;top:-40px;width:300px;height:160px;transform:rotate(20deg);background:#eef"></div>`],
-    ["a canvas over a colored bar that is no part of it", `<div style="position:absolute;inset:0 0 auto;height:60px;background:#def"></div><div style="position:relative;width:260px;height:40px;pointer-events:none">${CANVAS}<input style="${OVER}opacity:0" value="{v}"></div>`],
-    ["the same on a page that is switched off", `<div style="position:fixed;inset:0;z-index:-1;background:#def"></div><div inert>${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`)}</div>`],
-    ["a canvas behind the dim space around a dialog", `<div inert>${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`)}</div><div style="position:fixed;inset:0;background:rgba(0,0,0,.4)"></div><div style="position:fixed;inset:0"><div role="dialog" style="position:absolute;left:180px;top:20px;width:200px;height:120px;background:#fff">Sure?</div></div>`],
-    ["the same with an open dialog of the browser", `${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`)}<dialog style="margin:60px 0 0 120px">Sure?</dialog>`, `document.querySelector("dialog").showModal()`],
+    ["dots under a header like glass", inBox(`${DOTS}<input style="${OVER}opacity:0" value="{v}">`) + `<header style="position:fixed;inset:0 0 auto;height:60px;background:rgba(255,255,255,.7)"><b style="margin-left:200px">Shop</b></header>`],
+    ["dots under a header that is faded a little", inBox(`${DOTS}<input style="${OVER}opacity:0" value="{v}">`) + `<header style="position:fixed;inset:0 0 auto;height:60px;background:#fff;opacity:.9"><b style="margin-left:200px">Shop</b></header>`],
+    ["dots behind the round corner of a dialog", inBox(`${DOTS}<input style="${OVER}opacity:0" value="{v}">`) + `<div role="dialog" style="position:fixed;left:2px;top:4px;width:400px;height:200px;border-radius:40px;background:#eef"><p style="margin:80px">Sure?</p></div>`],
+    ["dots behind a dialog that is turned", inBox(`${DOTS}<input style="${OVER}opacity:0" value="{v}">`) + `<div role="dialog" style="position:fixed;left:60px;top:-40px;width:300px;height:160px;transform:rotate(20deg);background:#eef"></div>`],
+    ["dots over a colored bar that is no part of it", `<div style="position:absolute;inset:0 0 auto;height:60px;background:#def"></div><div style="position:relative;width:260px;height:40px;pointer-events:none">${DOTS}<input style="${OVER}opacity:0" value="{v}"></div>`],
+    ["the same where a page lets nobody press the field, whatever else says so", `<style>.off,.off *{pointer-events:none !important}</style><div style="position:absolute;inset:0 0 auto;height:60px;background:#def"></div><div class="off" style="position:relative;width:260px;height:40px">${DOTS}<input style="${OVER}opacity:0" value="{v}"></div>`],
+    ["dots on a card of their own that is larger than the field under it", inBox(`<input style="position:absolute;left:0;top:0;width:200px;height:30px;border:0;font:inherit" value="{v}"><div style="position:absolute;left:0;top:0;width:260px;height:70px;background:#fff">${DOTS}</div>`)],
+    ["the same under a header like glass", inBox(`<input style="position:absolute;left:0;top:0;width:200px;height:30px;border:0;font:inherit" value="{v}"><div style="position:absolute;left:0;top:0;width:260px;height:70px;background:#fff">${DOTS}</div>`) + `<header style="position:fixed;inset:0 0 auto;height:60px;background:rgba(255,255,255,.7)"><b style="margin-left:200px">Shop</b></header>`],
+    ["dots on a page that is switched off, with a colored bar behind it", `<div style="position:fixed;inset:0 0 auto;height:100px;background:#def"></div><div inert style="position:relative;z-index:1">${inBox(`${DOTS}<input style="${OVER}opacity:0" value="{v}">`)}</div>`],
+    ["the same with a bar that comes after it in the HTML", `<div inert style="position:relative;z-index:1">${inBox(`${DOTS}<input style="${OVER}opacity:0" value="{v}">`)}</div><div style="position:fixed;inset:0 0 auto;height:100px;background:#def"></div>`],
+    ["dots behind the dim space around a dialog", `<div inert>${inBox(`${DOTS}<input style="${OVER}opacity:0" value="{v}">`)}</div><div style="position:fixed;inset:0;background:rgba(0,0,0,.4)"></div><div style="position:fixed;inset:0"><div role="dialog" style="position:absolute;left:180px;top:20px;width:200px;height:120px;background:#fff">Sure?</div></div>`],
+    ["the same with an open dialog of the browser", `${inBox(`${DOTS}<input style="${OVER}opacity:0" value="{v}">`)}<dialog style="margin:60px 0 0 120px">Sure?</dialog>`, `document.querySelector("dialog").showModal()`],
     // What seems to cut it off, and does not.
-    ["a canvas placed by hand outside a box that cuts off", `<div style="height:20px;overflow:hidden"><div style="position:absolute;left:0;top:60px;width:260px;height:40px">${CANVAS}<input style="${OVER}opacity:0" value="{v}"></div></div>`],
-    ["a canvas in the margin that a box leaves", `<div style="height:4px;overflow:clip;overflow-clip-margin:50px">${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`)}</div>`],
-    ["a canvas under a box that only cuts sideways", `<div style="height:4px;overflow-x:clip">${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`)}</div>`],
-    ["a canvas in an open menu inside a box that cuts off", `<div style="height:20px;overflow:hidden;transform:translateX(1px)"><div popover style="margin:0;top:60px;left:0;border:0;padding:0">${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`)}</div></div>`, `document.querySelector("[popover]").showPopover()`],
+    ["dots placed by hand outside a box that cuts off", `<div style="height:20px;overflow:hidden"><div style="position:absolute;left:0;top:60px;width:260px;height:40px">${DOTS}<input style="${OVER}opacity:0" value="{v}"></div></div>`],
+    ["dots in the margin that a box leaves", `<div style="height:4px;overflow:clip;overflow-clip-margin:50px">${inBox(`${DOTS}<input style="${OVER}opacity:0" value="{v}">`)}</div>`],
+    ["dots under a box that only cuts sideways", `<div style="height:4px;overflow-x:clip">${inBox(`${DOTS}<input style="${OVER}opacity:0" value="{v}">`)}</div>`],
+    ["dots in an open menu inside a box that cuts off", `<div style="height:20px;overflow:hidden;transform:translateX(1px)"><div popover style="margin:0;top:60px;left:0;border:0;padding:0">${inBox(`${DOTS}<input style="${OVER}opacity:0" value="{v}">`)}</div></div>`, `document.querySelector("[popover]").showPopover()`],
   ];
   it.each(rows)("%s", async (_name, html, script = "0") => {
     const [seen, taken]: [PNG[], PNG[]] = [[], []];
@@ -464,6 +468,12 @@ describe("what is only in the way", () => {
       taken.push(await picture());
     }
     expect(taken.every(Boolean) && differing(taken[0]!, taken[1]!)).toBe(0);
+  });
+
+  it("an editor without a box in a part that is not shown does not cost the picture", async () => {
+    await show(`<div style="display:none"><x-island style="display:contents" contenteditable="true">Sample 4471</x-island></div><p style="margin:0">Words</p>`);
+    const before = await shoot();
+    expect(differing(before, (await picture())!)).toBe(0);
   });
 
   it("there is no picture when one copy is all there is in it", async () => {

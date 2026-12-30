@@ -385,13 +385,11 @@ function coverAt(place: Place, x: number, y: number): OnTop | null {
 
 // What Chrome says is above it at this point, from the top down. Nothing when nobody can tell.
 function aboveAt({ el, small, isOff }: Place, x: number, y: number): Element[] {
-  const point = { left: x, top: y, right: x, bottom: y };
   const above: Element[] = [];
   for (const n of stackAt(x, y)) {
     if (n === el) return above;
     if (isInside(el, n)) return isOff ? above.filter((one) => isAhead(one, el)) : [];
-    // What is behind an open dialog counts as pressed on that dialog.
-    if (own(n).localName === OVERLAY_TAG || isInside(n, small) || isLikeIt(n, el) || !isWithin(point, areaOf(n))) continue;
+    if (own(n).localName === OVERLAY_TAG || isInside(n, small) || isLikeIt(n, el)) continue;
     above.push(n);
   }
   return [];
@@ -410,12 +408,18 @@ function* stackAt(x: number, y: number, root: Document | ShadowRoot = document):
 
 // Nobody can press what is switched off, so for that Chrome does not say what is above it. Its styles do.
 function isAhead(el: Element, field: Element): boolean {
-  let layer: Element | null = null;
-  for (let n: Element | null = el; n && !isInside(field, n); n = parentOf(n)) if (getComputedStyle(n).position !== "static") layer = n;
+  const layer = layerOf(el, field);
   if (!layer) return false;
   if (own(layer).matches(":modal, :popover-open")) return true;
-  const level = Number.parseInt(getComputedStyle(layer).zIndex, 10) || 0;
-  return level > 0 || (level === 0 && field.compareDocumentPosition(layer) === Node.DOCUMENT_POSITION_FOLLOWING);
+  const [level, other] = [layer, layerOf(field, el)].map((one) => (one && Number.parseInt(getComputedStyle(one).zIndex, 10)) || 0) as [number, number];
+  return level > other || (level === other && field.compareDocumentPosition(layer) === Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
+// The outermost thing around an element that is placed by itself and is not around the other one too.
+function layerOf(el: Element, other: Element): Element | null {
+  let layer: Element | null = null;
+  for (let n: Element | null = el; n && !isInside(other, n); n = parentOf(n)) if (getComputedStyle(n).position !== "static") layer = n;
+  return layer;
 }
 
 // True when nothing at all can be seen through it. Only then does it leave what is under it alone.
