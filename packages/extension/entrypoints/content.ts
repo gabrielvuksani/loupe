@@ -9,6 +9,7 @@ import { PREVIEW_SAYS, previewOutcome, verdictOn, type PreviewOutcome, type Trie
 const NOTICE_MS = 1600;
 // Chrome takes two pictures a second and refuses the next.
 const PICTURE_PAUSE_MS = 1100;
+const BLOCKED = "This page blocks the mouse and the keyboard here, so these buttons do not work. Use the side panel.";
 const NO_PICTURE: Picture = { image: null, fieldsLeftOut: false };
 
 // One check, the address it was made at, and the elements it found.
@@ -48,7 +49,12 @@ export default defineContentScript({
     shared.__loupeLoaded = true;
 
     const page = crypto.getRandomValues(new Uint32Array(2)).join("-");
-    const overlay = createOverlay(onPopoverAction);
+    let blocked = false;
+    const overlay = createOverlay(onPopoverAction, (on) => {
+      if (on === blocked) return;
+      blocked = on;
+      drawPacket();
+    });
     const openers = rememberOpeners();
     let inspecting = false;
     let hovered: Element | null = null;
@@ -284,7 +290,7 @@ export default defineContentScript({
     // Brings the popover up to date. It never opens one that is closed.
     function drawPacket(): void {
       if (!picked?.packet || !overlay.isPopoverOpen()) return;
-      const said = picked.refused ?? (picked.outcome && PREVIEW_SAYS[picked.outcome]);
+      const said = blocked ? BLOCKED : (picked.refused ?? (picked.outcome && PREVIEW_SAYS[picked.outcome]));
       draw({ ...picked, packet: picked.packet, ...(said ? { said } : {}) });
     }
 

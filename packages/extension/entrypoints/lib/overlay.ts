@@ -1,4 +1,4 @@
-import { activeElement, closestAround, isInside, openModal, OVERLAY_TAG } from "@loupe/engine";
+import { activeElement, anyShadowRoot, closestAround, isInside, isUsable, openModal, OVERLAY_TAG } from "@loupe/engine";
 import { betweenGaps } from "./measure";
 import { placePopover } from "./position";
 import { renderInto } from "./html";
@@ -64,9 +64,12 @@ const CSS = `
   .high { color: #ff8f8f; } .medium { color: #ffb454; } .low, .note { color: #aab2c0; }`;
 
 const LAYER = 'dialog:modal, :popover-open, [role="dialog"], [role="alertdialog"]';
+// How often loupe asks whether it is still where it belongs. It only asks while it shows something.
+const LOOK_MS = 250;
 const px = (n: number): string => `${n}px`;
 
-export function createOverlay(onAction: (action: string, button: HTMLElement) => void) {
+// `onBlocked` hears again and again whether the page lets no press through to the popover.
+export function createOverlay(onAction: (action: string, button: HTMLElement) => void, onBlocked: (on: boolean) => void) {
   const host = document.createElement(OVERLAY_TAG);
   // Puts it in the browser's top layer, next to open dialogs and menus. Opening it closes nothing.
   host.popover = "manual";
@@ -132,8 +135,10 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
   // An open dialog covers everything outside it and switches it off, or takes keyboard focus back from
   // it. An open menu closes when something outside it is pressed. So loupe draws inside the dialog on
   // top, and inside the menu or dialog there that holds what this is about.
+  // Never inside one that shows nothing put into it, like a frame.
+  const unfit = new WeakSet<Element>();
   function homeFor(about: Element | null): Element {
-    const isOpen = (el: Element): boolean => el !== host && el.matches(LAYER) && el.checkVisibility({ checkVisibilityCSS: true });
+    const isOpen = (el: Element): boolean => el !== host && el.matches(LAYER) && isUsable(el) && !unfit.has(el);
     const layerOf = (el: Element | null): Element | null => (el ? closestAround(el, isOpen) : null);
     const top = openModal() ?? layerOf(activeElement());
     const near = layerOf(about);
@@ -144,20 +149,60 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
   // there is something to show. A page can see it, and React draws a whole page again, without what a
   // person typed, when it finds an element it does not know.
   let covered = false;
+  let blocker: Element | null = null;
+  let watch = 0;
   function settle(): void {
-    if (!inUse()) return host.remove();
-    const home = homeFor(popover.hidden ? subject : anchor);
-    const into = home.shadowRoot ?? home;
-    if (host.parentNode === into && !covered) return;
+    if (!inUse()) {
+      clearInterval(watch);
+      watch = 0;
+      blocker = null;
+      return host.remove();
+    }
+    watch ||= window.setInterval(look, LOOK_MS);
     const focused = root.activeElement as HTMLElement | null;
-    // Not as the last child, which sites often give other space than the rest.
-    if (host.parentNode !== into) into.insertBefore(host, home === document.documentElement ? null : into.lastElementChild);
-    else if (host.matches(":popover-open")) host.hidePopover();
-    host.showPopover();
+    for (;;) {
+      const home = homeFor(popover.hidden ? subject : anchor);
+      const into = anyShadowRoot(home) ?? home;
+      if (host.parentNode === into && !covered) return;
+      // Not as the last child, which sites often give other space than the rest.
+      if (host.parentNode !== into) into.insertBefore(host, home === document.documentElement ? null : into.lastElementChild);
+      else if (host.matches(":popover-open")) host.hidePopover();
+      host.showPopover();
+      covered = false;
+      if (home === document.documentElement || host.checkVisibility()) break;
+      unfit.add(home);
+    }
     focused?.focus({ preventScroll: true });
-    covered = false;
   }
-  // Something opened, and whatever opened last is on top. Or something closed.
+
+  const reachedAt = (x: number, y: number): Element | null => (host.isConnected ? (host.getRootNode() as Document | ShadowRoot).elementFromPoint(x, y) : null);
+  // What a press on the popover would reach instead of it, or null.
+  function inTheWay(): Element | null {
+    if (popover.hidden) return null;
+    const { left, top, right, bottom } = popover.getBoundingClientRect();
+    const [x, y, inside] = [(left + right) / 2, (top + bottom) / 2, 12];
+    for (const [px, py] of [[x, y], [left + inside, top + inside], [right - inside, top + inside], [left + inside, bottom - inside], [right - inside, bottom - inside]] as const) {
+      if (px < 0 || py < 0 || px >= window.innerWidth || py >= window.innerHeight) continue;
+      const reached = reachedAt(px, py) ?? document.documentElement;
+      if (reached !== host) return reached;
+    }
+    return null;
+  }
+  // A page has more ways to close, hide or cover something than it tells. So loupe asks. Showing it again puts
+  // it on top. When that does not help, once is enough: a dialog that is open and hidden switches off
+  // everything else on its page, until it closes.
+  function look(): void {
+    settle();
+    const now = inTheWay();
+    if (now && now !== blocker) {
+      covered = true;
+      settle();
+    }
+    const still = inTheWay();
+    blocker = still;
+    onBlocked(still !== null);
+  }
+  // These are only sooner. Something opened, and whatever opened last is on top.
   document.addEventListener(
     "toggle",
     (e) => {
@@ -167,10 +212,8 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
     },
     true,
   );
-  // A dialog of a library, or one in a web component, tells nobody that it opens. It does take focus.
+  // A dialog of a library, or one in a web component, takes focus when it opens.
   window.addEventListener("focusin", settle, true);
-  // The dialog or menu loupe was in has closed, or was taken off the page together with it.
-  new ResizeObserver(settle).observe(all);
 
   function box(className: string, r: { left: number; top: number; width: number; height: number }): HTMLElement {
     const el = document.createElement("div");
@@ -187,8 +230,13 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
   }
 
   return {
-    // True for events that come from loupe's own drawing, also when that is inside a web component.
-    owns: (e: Event): boolean => e.composedPath().includes(host),
+    // True for events that come from loupe's own drawing. Inside a closed web component their path does not
+    // say so. What the mouse is on does, and for the keyboard, what has focus.
+    owns(e: Event): boolean {
+      if (e.composedPath().includes(host)) return true;
+      const byMouse = e instanceof MouseEvent && (e.type === "mousemove" || e.detail > 0);
+      return byMouse ? reachedAt(e.clientX, e.clientY) === host : root.activeElement !== null;
+    },
 
     // Ready before the first name is read out, because screen readers miss what a new element says.
     picking(on: boolean): void {

@@ -989,17 +989,24 @@ describe("a page is left as it is", () => {
 
   it("again when loupe is no longer in use there", async () => {
     const { page, panel, popover } = await open("/dialog");
+    // What loupe has going again and again in this page.
+    const loupe = await scriptOf(page);
+    await loupe(`{ const { setInterval: start, clearInterval: stop } = globalThis; const on = (globalThis.running = new Set()); globalThis.setInterval = (...a) => { const id = start(...a); on.add(id); return id; }; globalThis.clearInterval = (id) => { on.delete(id); stop(id); }; }`);
+    const running = (): Promise<unknown> => loupe("running.size");
+    await page.evaluate(() => (document.getElementById("dlg") as HTMLDialogElement).showModal());
+    await page.evaluate(() => (document.getElementById("dlg") as HTMLDialogElement).close());
+    expect(await running()).toBe(0);
     const gone = (): Promise<number> => page.locator("loupe-overlay").count();
     await scan(panel);
     await expect.poll(gone).toBe(0);
     await pick(page, panel, "#behind", "button#behind");
-    expect(await gone()).toBe(1);
+    expect([await gone(), await running()]).toEqual([1, 1]);
     await panel.getByRole("button", { name: "Stop inspecting" }).click();
     await expect.poll(gone).toBe(0);
     expect(await popover.text()).toBe("");
     for (let i = 0; i < 2; i++) await panel.getByRole("button", { name: "Focus order" }).click();
     await panel.locator("#status", { hasText: "Focus order hidden" }).waitFor();
-    expect(await gone()).toBe(0);
+    expect([await gone(), await running()]).toEqual([0, 0]);
     await page.evaluate(() => (document.getElementById("dlg") as HTMLDialogElement).showModal());
     await page.waitForTimeout(200);
     expect(await page.$$eval("#dlg > *", (els) => els.map((el) => el.localName))).toEqual(["h2", "button", "button", "p"]);
@@ -1137,10 +1144,23 @@ describe("while a dialog is open", () => {
     expect([await popover.text(), await page.evaluate(() => (document.getElementById("dlg") as HTMLDialogElement).open)]).toEqual(["", true]);
   });
 
+  // Its buttons can be pressed, and the Tab key reaches them.
+  const works = async (page: Page, popover: Popover): Promise<void> => {
+    await page.waitForTimeout(700); // loupe looks a few times a second
+    for (let i = 0; i < 14 && (await popover.focused()) !== "Copy for your agent"; i++) await page.keyboard.press("Tab");
+    expect(await popover.focused()).toBe("Copy for your agent");
+    await popover.press("copy");
+    await popover.waitFor(/Copied/);
+    await page.waitForTimeout(1700); // the word goes away
+  };
+
   it.each([
     ["taken off the page", `box.remove()`],
     ["hidden", `box.style.display = "none"`],
-  ])("the popover stays when the dialog of a library is %s", async (_name, script) => {
+    ["made invisible and switched off", `Object.assign(box.style, { visibility: "hidden", opacity: "0" }); box.inert = true`],
+    ["switched off", `box.inert = true`],
+    ["switched off with everything around it", `document.querySelector("main").inert = true`],
+  ])("the popover still works when the dialog of a library is %s", async (_name, script) => {
     const { page, panel, popover } = await open("/library");
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
@@ -1148,11 +1168,83 @@ describe("while a dialog is open", () => {
     await page.click("#save");
     await popover.waitFor(/Copy for your agent/);
     await page.evaluate(script);
-    await expect.poll(() => page.evaluate(() => document.querySelector("loupe-overlay")?.checkVisibility())).toBe(true);
-    await popover.press("copy");
-    await popover.waitFor(/Copied/);
+    await works(page, popover);
     await page.keyboard.press("Escape");
     expect([await popover.text(), errors]).toEqual(["", []]);
+  });
+
+  // Chrome switches off everything outside a dialog that is open, also when nobody can see it. The page itself
+  // does not work then either.
+  it("the popover stays and says so when the page hides a dialog without closing it, and works again after", async () => {
+    const { page, panel, popover } = await open("/dialog");
+    await openDialog(page);
+    await inspect(panel);
+    await page.click("#ok");
+    await popover.waitFor(/Copy for your agent/);
+    let shows = 0;
+    await page.exposeFunction("shown", () => shows++);
+    await page.evaluate(() => {
+      document.addEventListener("beforetoggle", (e) => (e.target as Element).localName === "loupe-overlay" && (window as unknown as { shown(): void }).shown(), true);
+      document.getElementById("dlg")!.style.display = "none";
+    });
+    await popover.waitFor(/This page blocks the mouse and the keyboard here, so these buttons do not work\. Use the side panel\./);
+    const r = await popover.rect();
+    expect(r.right - r.left).toBeGreaterThan(250);
+    // It does not go on trying.
+    await page.waitForTimeout(500);
+    const before = shows;
+    await page.waitForTimeout(1500);
+    expect(shows).toBe(before);
+    // What the panel offers goes on.
+    await panel.getByRole("button", { name: "Copy for your agent" }).click();
+    await panel.locator("#status", { hasText: "Copied" }).waitFor();
+    // Nor is there anything the Tab key stops at.
+    await panel.getByRole("button", { name: "Focus order" }).click();
+    await panel.locator("#status", { hasText: "Numbers show the order" }).waitFor();
+    expect(await popover.numbers()).toEqual([]);
+    await panel.getByRole("button", { name: "Focus order" }).click();
+    await page.evaluate(() => (document.getElementById("dlg") as HTMLDialogElement).close());
+    await works(page, popover);
+    expect(await popover.text()).not.toMatch(/blocks/);
+  });
+
+  it.each([
+    ["a closed web component that is a dialog", `<x-c role="dialog" style="position:fixed;left:300px;top:200px;width:300px;height:200px;background:#fff"></x-c>`, `<button id="in" style="padding:20px">Pay</button><p>Total</p>`, "0"],
+    ["a dialog in a closed web component", `<x-c></x-c>`, `<dialog style="width:300px;height:200px"><button id="in" style="padding:20px">Pay</button><p>Total</p></dialog>`, `root.querySelector("dialog").showModal()`],
+  ])("the popover works in %s", async (_name, body, inner, script) => {
+    const { page, panel, popover } = await open("/other");
+    await page.evaluate(`document.querySelector("main").innerHTML = ${JSON.stringify(body)}; { const root = document.querySelector("x-c").attachShadow({ mode: "closed" }); root.innerHTML = ${JSON.stringify(inner)}; ${script}; root.getElementById("in").focus(); globalThis.middle = () => { const r = root.getElementById("in").getBoundingClientRect(); return [r.left + 5, r.top + 5]; }; }`);
+    await inspect(panel);
+    await page.mouse.click(...((await page.evaluate("middle()")) as [number, number]));
+    await popover.waitFor(/x-c.*Copy for your agent/);
+    await works(page, popover);
+  });
+
+  it("the popover is on top of a menu that opens in a web component and takes no focus", async () => {
+    const { page, panel, popover } = await open("/other");
+    await page.evaluate(() => {
+      document.querySelector("main")!.insertAdjacentHTML("beforeend", "<x-m></x-m>");
+      const root = document.querySelector("x-m")!.attachShadow({ mode: "open" });
+      root.innerHTML = `<div popover="manual" id="m" style="inset:0;width:100%;height:100%;margin:0;background:#fff">Menu</div>`;
+      Object.assign(window, { openMenu: () => root.getElementById("m")!.showPopover() });
+    });
+    await inspect(panel);
+    await page.click("#fine");
+    await popover.waitFor(/Copy for your agent/);
+    await page.evaluate("openMenu()");
+    await works(page, popover);
+  });
+
+  it("the popover stays when a frame that calls itself a dialog takes focus", async () => {
+    const { page, panel, popover } = await open("/other");
+    await page.evaluate(() => void document.querySelector("main")!.insertAdjacentHTML("beforeend", `<iframe role="dialog" title="Cookies" srcdoc="<button autofocus>Accept</button>"></iframe>`));
+    await inspect(panel);
+    await page.click("#fine");
+    await popover.waitFor(/Copy for your agent/);
+    await page.evaluate(() => document.querySelector("iframe")!.focus());
+    await page.waitForTimeout(600);
+    expect(await page.evaluate(() => document.querySelector("loupe-overlay")!.checkVisibility())).toBe(true);
+    await works(page, popover);
   });
 
   it("the popover stays when the link it is about goes away", async () => {
