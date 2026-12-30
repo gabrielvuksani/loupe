@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WebSocketServer } from "ws";
 import { startBridge } from "../src/ws-bridge";
 import { createSelectionStore, type SelectionStore } from "../src/selection-store";
 import { EXTENSION_ORIGIN, packet, Panel, portOf } from "./helpers/daemon";
 import { useFakeAgents, type FakeAgents } from "./helpers/fake-agents";
+import { tempFolder } from "./helpers/temp";
 
 let agents: FakeAgents;
 let bridge: WebSocketServer;
@@ -26,7 +25,7 @@ afterEach(async () => {
   await new Promise<void>((r) => void bridge.close(() => r()));
   agents.restore();
 });
-const folder = (): string => realpathSync(mkdtempSync(join(tmpdir(), "loupe-bridge-")));
+const folder = (): string => tempFolder("bridge");
 
 describe("who may connect", () => {
   it("only loupe's own extension: not a web page, another extension, or a program with no origin", async () => {

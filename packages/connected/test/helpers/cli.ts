@@ -1,9 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { tempFolder } from "./temp";
 
 const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -12,7 +12,6 @@ export interface Cli {
   bridgePort: number;
   // Resolves with how long it took to end after `since`.
   ended(since: number): Promise<number>;
-  remove(): void;
 }
 
 async function freePort(): Promise<number> {
@@ -26,7 +25,7 @@ async function freePort(): Promise<number> {
 // The real built CLI in a process of its own. Only the ports are changed, in a copy, so a test never
 // meets a loupe that is running on this computer.
 export async function startServe(): Promise<Cli> {
-  const dir = mkdtempSync(join(tmpdir(), "loupe-cli-"));
+  const dir = tempFolder("cli");
   cpSync(join(PACKAGE, "dist"), join(dir, "dist"), { recursive: true });
   symlinkSync(join(PACKAGE, "node_modules"), join(dir, "node_modules"));
   writeFileSync(join(dir, "package.json"), '{"type":"module"}');
@@ -47,6 +46,5 @@ export async function startServe(): Promise<Cli> {
     process: child,
     bridgePort,
     ended: async (since) => (await exit, over - since),
-    remove: () => rmSync(dir, { recursive: true, force: true }),
   };
 }

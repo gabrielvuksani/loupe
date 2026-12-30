@@ -1,11 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXTENSION_KEY } from "@loupe/engine";
 import { installExtension } from "../src/extension-install";
+import { tempFolder } from "./helpers/temp";
 
-const temp = (): string => mkdtempSync(join(tmpdir(), "loupe-ext-"));
+const temp = (): string => tempFolder("ext");
 
 function builtExtension(): string {
   const dir = temp();

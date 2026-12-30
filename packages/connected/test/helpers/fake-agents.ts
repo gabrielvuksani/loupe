@@ -1,6 +1,6 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tempFolder } from "./temp";
 
 export interface FakeAgents {
   // One entry per start: which agent, in which folder.
@@ -13,7 +13,7 @@ export interface FakeAgents {
 // Stand-ins for every agent loupe can start, first on PATH, so a test can never start a real one.
 // `script` is shell code to run as the agent's work.
 export function useFakeAgents(script = "echo working"): FakeAgents {
-  const dir = mkdtempSync(join(tmpdir(), "loupe-agents-"));
+  const dir = tempFolder("agents");
   const log = join(dir, "starts.log");
   const prompt = join(dir, "prompt.txt");
   for (const name of ["claude", "codex", "opencode"]) {

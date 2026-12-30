@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderAndAnalyze, type UrlReport } from "../src/render";
 import { page, serve, type Site } from "./helpers/serve";
+import { tempFolder } from "./helpers/temp";
 
 const CSS = `
   :root { --text-base: 16px; --text-lg: 24px; --color-ink: #111827; }
@@ -27,7 +27,7 @@ beforeAll(async () => {
 afterAll(() => site?.close());
 
 function project(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "loupe-project-"));
+  const dir = tempFolder("project");
   for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
   return dir;
 }

@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJobs, type JobEvent } from "../src/jobs";
 import { useFakeAgents, type FakeAgents } from "./helpers/fake-agents";
+import { tempFolder } from "./helpers/temp";
 
-const temp = (): string => realpathSync(mkdtempSync(join(tmpdir(), "loupe-jobs-")));
+const temp = (): string => tempFolder("jobs");
 let agents: FakeAgents | undefined;
 let stopAll = async (): Promise<void> => {};
 afterEach(async () => (await stopAll(), agents?.restore(), (agents = undefined)));

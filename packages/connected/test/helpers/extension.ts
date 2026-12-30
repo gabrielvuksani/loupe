@@ -1,16 +1,16 @@
-import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type BrowserContext, type CDPSession, type Page } from "playwright";
 import { EXTENSION_ID } from "@loupe/engine";
+import { tempFolder } from "./temp";
 
 const BUILT = fileURLToPath(new URL("../../../extension/.output/chrome-mv3", import.meta.url));
 
 // The real built extension in a real browser. Only the port is changed, in a copy, so a test never
 // talks to a loupe that is running on this computer.
 export async function openBrowser(bridgePort = 1): Promise<BrowserContext> {
-  const dir = mkdtempSync(join(tmpdir(), "loupe-extension-"));
+  const dir = tempFolder("extension");
   cpSync(BUILT, dir, { recursive: true });
   let changed = 0;
   for (const file of readdirSync(join(dir, "chunks"))) {
@@ -25,7 +25,7 @@ export async function openBrowser(bridgePort = 1): Promise<BrowserContext> {
   const manifest = join(dir, "manifest.json");
   writeFileSync(manifest, readFileSync(manifest, "utf8").replace("127.0.0.1:8791", `127.0.0.1:${bridgePort}`));
   // The full browser: the smaller headless one cannot load extensions.
-  return chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), "loupe-profile-")), {
+  return chromium.launchPersistentContext(tempFolder("profile"), {
     channel: "chromium",
     headless: true,
     viewport: { width: 1000, height: 800 },

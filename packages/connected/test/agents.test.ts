@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { agentCommand, augmentedPath, isAgent, projectFolder, run } from "../src/agents";
 import { changedFiles, snapshotFolder } from "../src/changed-files";
 import { useFakeAgents, type FakeAgents } from "./helpers/fake-agents";
+import { tempFolder } from "./helpers/temp";
 
-const temp = (): string => realpathSync(mkdtempSync(join(tmpdir(), "loupe-agent-test-")));
+const temp = (): string => tempFolder("agent-test");
 let agents: FakeAgents | undefined;
 afterEach(() => (agents?.restore(), (agents = undefined)));
 

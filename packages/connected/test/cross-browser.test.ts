@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { crossBrowserFindings, resolveTargets } from "../src/cross-browser";
+import { tempFolder } from "./helpers/temp";
 
 const flagged = (properties: string[], targets: string[]): string[] => crossBrowserFindings(properties, targets).map((f) => f.message);
 
@@ -39,7 +39,7 @@ describe("crossBrowserFindings", () => {
 
 describe("resolveTargets", () => {
   it("reads the project's own list", () => {
-    const project = mkdtempSync(join(tmpdir(), "loupe-targets-"));
+    const project = tempFolder("targets");
     writeFileSync(join(project, ".browserslistrc"), "chrome 99\n");
     expect(resolveTargets(project)).toEqual({ browsers: ["chrome 99"], problems: [] });
   });
@@ -48,7 +48,7 @@ describe("resolveTargets", () => {
     ["a typing mistake", "last 2 versoins\n", /Unknown browser query/],
     ["a shared list that is not installed", "extends browserslist-config-that-is-not-there\n", /browserslist-config-that-is-not-there/],
   ])("uses the defaults when the list has %s, and says why", (_name, list, why) => {
-    const project = mkdtempSync(join(tmpdir(), "loupe-targets-"));
+    const project = tempFolder("targets");
     writeFileSync(join(project, ".browserslistrc"), list);
     const { browsers, problems } = resolveTargets(project);
     expect(browsers).toEqual(resolveTargets().browsers);
@@ -59,7 +59,7 @@ describe("resolveTargets", () => {
   const TARGETS = { browserslist: ["chrome 99"] };
   const BROKEN = '{ "name": "shop", "browserslist": ["chrome 99",] }';
   const project = (files: Record<string, string>): string => {
-    const dir = mkdtempSync(join(tmpdir(), "loupe-targets-"));
+    const dir = tempFolder("targets");
     for (const [name, text] of Object.entries(files)) {
       mkdirSync(dirname(join(dir, name)), { recursive: true });
       writeFileSync(join(dir, name), text);

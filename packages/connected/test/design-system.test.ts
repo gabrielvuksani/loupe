@@ -1,11 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadDesignSystem } from "../src/design-system";
+import { tempFolder } from "./helpers/temp";
 
 function project(tokens?: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "loupe-tokens-"));
+  const dir = tempFolder("tokens");
   if (tokens) writeFileSync(join(dir, "loupe.tokens.json"), tokens);
   return dir;
 }

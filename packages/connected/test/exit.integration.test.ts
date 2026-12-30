@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { startServe, type Cli } from "./helpers/cli";
 import { packet, Panel } from "./helpers/daemon";
 import { useFakeAgents, type FakeAgents } from "./helpers/fake-agents";
 import { serve, type Site } from "./helpers/serve";
+import { tempFolder } from "./helpers/temp";
 
 // The real CLI, with a stand-in agent that ignores the first signal and keeps editing a file.
 let cli: Cli;
@@ -15,7 +15,7 @@ let site: Site | undefined;
 let folder = "";
 
 async function startWithAgent(): Promise<Panel> {
-  folder = realpathSync(mkdtempSync(join(tmpdir(), "loupe-exit-")));
+  folder = tempFolder("exit");
   agents = useFakeAgents(`trap '' TERM INT HUP; echo $$ > "${folder}/pid"; while true; do echo edit >> "${folder}/work"; sleep 0.1; done`);
   cli = await startServe();
   const panel = (await Panel.open(cli.bridgePort))!;
@@ -27,7 +27,6 @@ afterEach(async () => {
   cli?.process.kill("SIGKILL");
   const pid = existsSync(join(folder, "pid")) ? Number(readFileSync(join(folder, "pid"), "utf8")) : 0;
   if (pid && alive(pid)) process.kill(-pid, "SIGKILL");
-  cli?.remove();
   agents?.restore();
   await site?.close();
   site = undefined;
