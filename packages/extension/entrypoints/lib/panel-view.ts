@@ -29,6 +29,8 @@ interface Found {
 export interface Mode {
   connected: boolean;
   agent: string;
+  // The element that is shown is the one an agent gets when it asks, and not one from another tab.
+  isShared: boolean;
 }
 
 const SHOWN_FIRST = 3;
@@ -87,14 +89,14 @@ function card(title: string, score: string, about: string): string {
 
 // A picture that is there because nothing was typed needs no word. One that a person asked for is shown to them,
 // with what happens to it. Both buttons are the same place for the keyboard, so focus stays when one becomes the other.
-function pictureCard({ packet, added, isAdding }: Extract<Result, { kind: "element" }>, { connected }: Mode): string {
+function pictureCard({ packet, added, isAdding }: Extract<Result, { kind: "element" }>, { connected, isShared }: Mode): string {
   const taken = pictureIn(packet);
   const button = (action: string, words: string, more = ""): string => `<div class="buttons"><button class="act" data-do="${action}" data-key="picture"${more}>${words}</button></div>`;
   if (!taken) return packet.noPicture ? `<div class="card"><p class="sub">${NO_PICTURE[packet.noPicture]}</p>${isAdding ? button("add-picture", "Taking a picture", ` aria-disabled="true"`) : button("add-picture", "Add a picture")}</div>` : "";
   if (!added) return "";
-  const goes = connected
+  const goes = isShared
     ? "An agent that asks gets this picture, as you see it."
-    : "Only you see this picture, and copying leaves it out. In Connected, an agent that asks gets it.";
+    : `Only you see this picture, and copying leaves it out. ${connected ? "To share it with an agent, pick this element again." : "In Connected, an agent that asks gets it."}`;
   return `<div class="card"><img class="shot" alt="Picture of ${escapeHtml(packet.label ?? packet.tag)}" src="${taken}"><p class="sub">${goes}</p>${button("drop-picture", `Take it out<span class="vh">, the picture</span>`)}</div>`;
 }
 

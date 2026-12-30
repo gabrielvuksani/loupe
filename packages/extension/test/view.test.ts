@@ -21,8 +21,8 @@ const packet = (over: Partial<ElementPacket> = {}): ElementPacket => ({ ...audit
 const found = { url: "https://x.test/a?b=1#c", check: "p-1" as const };
 const page = (over: Partial<Audit> = {}, before?: number): Result => ({ kind: "page", audit: audit(over), address: found.url, before, ...found });
 const element = (over: Partial<ElementPacket> = {}): Result => ({ kind: "element", packet: packet(over), pick: "p1", ...found });
-const offline = { connected: false, agent: "Codex" };
-const online = { connected: true, agent: "Codex" };
+const offline = { connected: false, agent: "Codex", isShared: false };
+const online = { connected: true, agent: "Codex", isShared: true };
 const resultHtml = (result: Result, mode: Mode): string => Object.values(resultParts(result, mode)).join(" ");
 // What a person reads: no tags, no hidden markup.
 const read = (html: string): string => html.replace(/<[^>]+>/g, " ").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
@@ -213,6 +213,9 @@ describe("the picture in the panel", () => {
     const alone = read(summary({ screenshot: PICTURE }, { added: true }, offline));
     expect(alone).toContain("Only you see this picture, and copying leaves it out.");
     expect(alone).not.toContain("An agent that asks gets this picture");
+    // Connected, and what an agent gets was picked in another tab since.
+    const unshared = read(summary({ screenshot: PICTURE }, { added: true }, { ...online, isShared: false }));
+    expect(unshared).toContain("Only you see this picture, and copying leaves it out. To share it with an agent, pick this element again.");
   });
 
   it("says nothing about one that came by itself, or about an earlier page", () => {

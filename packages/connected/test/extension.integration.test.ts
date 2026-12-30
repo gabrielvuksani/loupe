@@ -1963,6 +1963,65 @@ describe("a picture of a page with something typed on it", () => {
     expect(store.get()).toBeNull();
   });
 
+  it("does not show loupe itself, also on a page that draws slowly", async () => {
+    const { page, panel } = await pickForm("Connected");
+    await page.evaluate(() => {
+      const slow = (): void => {
+        for (const end = performance.now() + 120; performance.now() < end; );
+        requestAnimationFrame(slow);
+      };
+      slow();
+    });
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await expect.poll(() => store.get()?.screenshot).toBeTruthy();
+    expect([count(store.get()!.screenshot, isRed) > 100, count(store.get()!.screenshot, isGold)]).toEqual([true, 0]);
+  });
+
+  it("does not come with a check that was made while it was taken, nor with a pick made since", async () => {
+    const { page, panel } = await pickForm("Connected", "/filled");
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+    onTestFinished(() => worker.evaluate("chrome.tabs.captureVisibleTab = take"));
+    await worker.evaluate("globalThis.take = chrome.tabs.captureVisibleTab; chrome.tabs.captureVisibleTab = async (...a) => { const image = await take(...a); await new Promise((r) => setTimeout(r, 2000)); return image; }");
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await panel.getByText("Taking a picture").waitFor();
+    await panel.getByRole("button", { name: /^Preview fix/ }).click();
+    await expect.poll(() => line(panel)).toMatch(/^Fixed on the page/);
+    await panel.waitForTimeout(2500);
+    expect([store.get()!.noPicture, store.get()!.screenshot, await line(panel)]).toEqual(["typed", undefined, "Fixed on the page. It is only a preview, so reloading undoes it."]);
+    expect(await add(panel).getAttribute("aria-disabled")).toBeNull();
+    // The button of a pick that is no longer the one in the page.
+    const tell = (message: object): Promise<{ ok?: { pick: { pick: string } }; error?: string }> =>
+      panel.evaluate(async ([address, message]) => {
+        const { tabs } = (globalThis as unknown as { chrome: { tabs: { query(q: object): Promise<Array<{ id: number }>>; sendMessage(id: number, m: unknown): Promise<never> } } }).chrome;
+        return tabs.sendMessage((await tabs.query({ url: address }))[0]!.id, message);
+      }, [`${site.url}/*`, message] as const);
+    const before = (await tell({ type: "vision", cvd: "" })).ok!.pick.pick;
+    await page.click("h1");
+    await expect.poll(() => store.get()?.tag).toBe("h1");
+    expect((await tell({ type: "add-picture", pick: before })).error).toMatch(/has changed since/);
+    expect(store.get()!.screenshot).toBeUndefined();
+  });
+
+  it("stays with the person when an agent has the pick of another tab", async () => {
+    const { panel } = await pickForm("Connected");
+    const other = await context.newPage();
+    await other.goto(`${site.url}/other`);
+    await inspect(panel);
+    await other.click("#fine");
+    await expect.poll(() => store.get()?.tag).toBe("p");
+    const theirs = store.get()!.screenshot;
+    const page = context.pages().find((p) => p.url().endsWith("/form"))!;
+    await page.bringToFront();
+    await add(panel).waitFor();
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await expect.poll(() => line(panel)).toBe("Picture added. Only you see it.");
+    expect(await panel.locator("#summary").innerText()).toContain("Only you see this picture, and copying leaves it out. To share it with an agent, pick this element again.");
+    expect([store.get()!.tag, store.get()!.screenshot === theirs]).toEqual(["p", true]);
+  });
+
   it("only the panel whose pick is shared can add it for an agent", async () => {
     const { page, panel } = await pickForm("Connected");
     // Another panel shares a pick of its own, as from a second window.

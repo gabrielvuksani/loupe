@@ -46,6 +46,7 @@ let link: BridgeState = "off";
 // The last element picked in this window and what to do with it, for agents that ask. It lasts until
 // its page goes away.
 let shared: { tab: number; picked: Picked } | null = null;
+const isShared = (result: Result): boolean => connected && shared?.picked === result;
 
 const freshTab = (): Tab => ({ inspecting: false, numbered: false, vision: "", picked: null, result: { kind: "empty" }, requests: new Map(), turn: 0, moves: 0 });
 function tabFor(id: number): Tab {
@@ -79,7 +80,7 @@ function render(): void {
   $("inspect-help").hidden = !tab.inspecting;
   $("focus-order").setAttribute("aria-pressed", String(tab.numbered));
   $<HTMLSelectElement>("vision").value = tab.vision;
-  const parts = resultParts(tab.result, { connected, agent });
+  const parts = resultParts(tab.result, { connected, agent, isShared: isShared(tab.result) });
   renderInto($("summary"), parts.summary);
   $("request-box").hidden = !parts.action;
   const wanted = requestFor(tabId, tab.result);
@@ -311,7 +312,7 @@ function changePicture(picked: Picked, { packet, added }: PagePick): void {
   if (added) picked.added = added;
   else delete picked.added;
   // loupe on this computer only takes it from the panel whose pick it has.
-  if (shared?.picked !== picked || link !== "connected") return;
+  if (!isShared(picked) || link !== "connected") return;
   const { screenshot, noPicture } = packet;
   void bridge.ask({ type: "picture", picture: { screenshot, noPicture } }).catch(() => {}); // sent again on reconnect
 }
@@ -486,7 +487,7 @@ async function askForPicture(picked: Picked, type: "add-picture" | "drop-picture
   const slow = setTimeout(render, PICTURE_WORD_MS);
   await quick({ type, pick: picked.pick }, ({ pick }) => {
     if (pick?.pick !== picked.pick || Boolean(pick.added) !== (type === "add-picture")) return null;
-    return type === "drop-picture" ? "Picture taken out." : connected ? "Picture added. An agent that asks gets it." : "Picture added. Only you see it.";
+    return type === "drop-picture" ? "Picture taken out." : isShared(picked) ? "Picture added. An agent that asks gets it." : "Picture added. Only you see it.";
   });
   clearTimeout(slow);
   picked.isAdding = false;
