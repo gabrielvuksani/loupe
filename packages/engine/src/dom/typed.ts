@@ -226,7 +226,7 @@ export function copyWithoutFields(el: Element, { inside }: Typed): Element {
     if (live !== el && inside.has(live)) typed.push(its);
     if (!(live instanceof Element)) continue;
     originals.set(its as Element, live);
-    if (own(live).matches(TYPED) || (live === el && inside.has(el))) fields.push(its as Element);
+    if (own(live).matches(TYPED)) fields.push(its as Element);
   } while (these.nextNode() && those.nextNode());
   for (const field of fields) {
     own(field).removeAttribute("value");

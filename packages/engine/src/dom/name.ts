@@ -42,7 +42,7 @@ export function nameWithoutTyped(accessibleText: (el: Element) => string, el: El
     words: (node, words) => give(node !== el && typed.inside.has(node) ? "" : withoutCopies(words, typed.words)),
     // axe makes a number of it, and that has no room for an edge.
     number(value) {
-      if (withoutCopies(value, typed.words) === value) given.add(String(Number(value) || 0));
+      given.add(String(Number(value) || 0));
       return value;
     },
   };

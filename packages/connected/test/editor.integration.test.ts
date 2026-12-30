@@ -23,21 +23,24 @@ afterAll(async () => {
   await site?.close();
 });
 
-const WORDS = "Secret 4471";
+const LONG = ["Secret", "4471"] as const;
+// Too short to be looked for anywhere else on the page. Only the editor itself says that they are typed.
+const SHORT = ["\u0416", "\u0429"] as const;
+type Words = readonly [string, string];
 const ON = `contenteditable="true"`;
 // The HTML on the page, and by name what is in the shadow root of each component. `edit` is what makes it an editor.
-type Built = (edit: string) => { body: string; roots: Record<string, string> };
+type Built = (edit: string, words: Words) => { body: string; roots: Record<string, string> };
 const BUILT: Record<string, Built> = {
-  "the words directly in the component": (edit) => ({ body: `<x-note id="it">${WORDS}</x-note>`, roots: { "x-note": `<div ${edit}><slot></slot></div>` } }),
-  "the words in an element in it": (edit) => ({ body: `<x-note id="it"><b id="piece" title="${WORDS}">${WORDS}</b></x-note>`, roots: { "x-note": `<div ${edit}><slot></slot></div>` } }),
-  "a named slot": (edit) => ({ body: `<x-note id="it"><p slot="text" id="piece">${WORDS}</p></x-note>`, roots: { "x-note": `<slot></slot><div ${edit}><slot name="text"></slot></div>` } }),
-  "two components": (edit) => ({ body: `<x-card id="it"><b id="piece">${WORDS}</b></x-card>`, roots: { "x-card": `<x-note><slot></slot></x-note>`, "x-note": `<div ${edit}><slot></slot></div>` } }),
-  "the shadow root of something in the editor": (edit) => ({ body: `<div id="it" ${edit}><x-said></x-said></div>`, roots: { "x-said": `<style>i { color: red }</style><i>${WORDS}</i>` } }),
-  "the component itself": (edit) => ({ body: `<x-note id="it" ${edit}><b id="piece">${WORDS}</b></x-note>`, roots: { "x-note": `<section><slot></slot></section>` } }),
-  "words of the component beside them": (edit) => ({ body: `<x-note id="it">${WORDS}</x-note>`, roots: { "x-note": `<div ${edit}><i>Note</i><slot></slot></div>` } }),
-  "a component between the words": (edit) => ({ body: `<div id="it" ${edit}>Secret <x-said></x-said>4471</div>`, roots: { "x-said": `<i>so</i>` } }),
-  "a component that does not show them": (edit) => ({ body: `<div id="it" ${edit}><x-said><b id="piece">${WORDS}</b></x-said></div>`, roots: { "x-said": `<i>so</i>` } }),
-  "words over several pieces": (edit) => ({ body: `<x-note id="it"><b>Secret</b> <i id="piece">4471</i></x-note>`, roots: { "x-note": `<div ${edit}><slot></slot></div>` } }),
+  "the words directly in the component": (edit, w) => ({ body: `<x-note id="it">${w.join(" ")}</x-note>`, roots: { "x-note": `<div ${edit}><slot></slot></div>` } }),
+  "the words in an element in it": (edit, w) => ({ body: `<x-note id="it"><b id="piece" title="Bold">${w.join(" ")}</b></x-note>`, roots: { "x-note": `<div ${edit}><slot></slot></div>` } }),
+  "a named slot": (edit, w) => ({ body: `<x-note id="it"><p slot="text" id="piece">${w.join(" ")}</p></x-note>`, roots: { "x-note": `<slot></slot><div ${edit}><slot name="text"></slot></div>` } }),
+  "two components": (edit, w) => ({ body: `<x-card id="it"><b id="piece">${w.join(" ")}</b></x-card>`, roots: { "x-card": `<x-note><slot></slot></x-note>`, "x-note": `<div ${edit}><slot></slot></div>` } }),
+  "the shadow root of something in the editor": (edit, w) => ({ body: `<div id="it" ${edit}><x-said></x-said></div>`, roots: { "x-said": `<style>i { color: red }</style><i>${w.join(" ")}</i>` } }),
+  "the component itself": (edit, w) => ({ body: `<x-note id="it" ${edit}><b id="piece">${w.join(" ")}</b></x-note>`, roots: { "x-note": `<section><slot></slot></section>` } }),
+  "words of the component beside them": (edit, w) => ({ body: `<x-note id="it">${w.join(" ")}</x-note>`, roots: { "x-note": `<div ${edit}><i>Note</i><slot></slot></div>` } }),
+  "a component between the words": (edit, w) => ({ body: `<div id="it" ${edit}>${w[0]} <x-said></x-said>${w[1]}</div>`, roots: { "x-said": `<i>so</i>` } }),
+  "a component that does not show them": (edit, w) => ({ body: `<div id="it" ${edit}><x-said><b id="piece">${w.join(" ")}</b></x-said></div>`, roots: { "x-said": `<i>so</i>` } }),
+  "words over several pieces": (edit, w) => ({ body: `<x-note id="it"><b>${w[0]}</b> <i id="piece">${w[1]}</i></x-note>`, roots: { "x-note": `<div ${edit}><slot></slot></div>` } }),
 };
 const PICKED: Record<string, string> = {
   "the piece": "#piece",
@@ -50,9 +53,9 @@ const PICKED: Record<string, string> = {
 };
 
 // Everything that leaves the page for this pick, and then for a check of the page as a whole.
-async function saidOf(built: ReturnType<Built>, mode: "open" | "closed"): Promise<Record<string, string>> {
+async function saidOf(built: ReturnType<Built>, mode: "open" | "closed", again: string): Promise<Record<string, string>> {
   await page.evaluate(
-    ({ body, roots, mode, words }) => {
+    ({ body, roots, mode, again }) => {
       const open = (scope: ParentNode): void => {
         for (const [name, inner] of Object.entries(roots)) {
           for (const el of scope.querySelectorAll(name)) {
@@ -64,11 +67,11 @@ async function saidOf(built: ReturnType<Built>, mode: "open" | "closed"): Promis
       };
       const at = document.getElementById("at")!;
       at.innerHTML = `<form id="around">To ${body} now</form>
-        <p id="again-Secret4471" title="${words}" style="color:#bbb">You wrote ${words} today</p>
+        <p id="again-Secret4471" title="${again}" style="color:#bbb">You wrote ${again} today</p>
         <button id="by-it" aria-labelledby="it">x</button><button id="by-around" aria-labelledby="around">x</button>`;
       open(at);
     },
-    { ...built, mode, words: WORDS },
+    { ...built, mode, again },
   );
   const said: Record<string, string> = {};
   for (const [name, selector] of Object.entries(PICKED)) {
@@ -78,8 +81,7 @@ async function saidOf(built: ReturnType<Built>, mode: "open" | "closed"): Promis
   said["a check of the page"] = (await loupe(`__loupe.audit().then(JSON.stringify)`)) as string;
   return said;
 }
-const HELD = /secret|4471/i;
-const heldIn = (said: Record<string, string>): string[] => Object.entries(said).filter(([, text]) => HELD.test(text)).map(([name]) => name);
+const heldIn = (said: Record<string, string>, words: Words): string[] => Object.entries(said).filter(([, text]) => words.some((word) => text.includes(word))).map(([name]) => name);
 
 // What does not have the words either when it is no editor. HTML has nothing of a shadow root, and nothing is named
 // by words that are not shown, as far as axe can see that.
@@ -91,12 +93,14 @@ const NEVER: Record<string, Record<"open" | "closed", string[]>> = {
 
 describe.each(["open", "closed"] as const)("what is typed in an editor leaves the page nowhere, with an %s shadow root", (mode) => {
   it.each(Object.keys(BUILT))("%s", async (name) => {
-    const said = await saidOf(BUILT[name]!(ON), mode);
-    expect(heldIn(said)).toEqual([]);
+    const again = LONG.join(" ");
+    const said = await saidOf(BUILT[name]!(ON, LONG), mode, again);
+    expect(heldIn(said, LONG)).toEqual([]);
     // What the site wrote around it is still there.
     expect(said["what is around it"]).toContain("To now");
     // Without an editor these are the site's own words, and every pick has them.
-    const plain = await saidOf(BUILT[name]!(""), mode);
-    expect(heldIn(plain)).toEqual(Object.keys(plain).filter((pick) => !NEVER[name]?.[mode].includes(pick)));
+    const plain = await saidOf(BUILT[name]!("", LONG), mode, again);
+    expect(heldIn(plain, LONG)).toEqual(Object.keys(plain).filter((pick) => !NEVER[name]?.[mode].includes(pick)));
+    expect(heldIn(await saidOf(BUILT[name]!(ON, SHORT), mode, "nothing"), SHORT)).toEqual([]);
   });
 });
