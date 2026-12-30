@@ -62,6 +62,7 @@ export function createInPage(axe: Axe) {
   let top: HTMLElement | null = null;
   // The control that focus was on when it was last asked for.
   let current: Element | null = null;
+  let scrolled = false;
   // axe can only do one thing at a time.
   let last: Promise<unknown> = Promise.resolve();
   const inTurn = <T>(job: () => Promise<T>): Promise<T> => {
@@ -137,6 +138,14 @@ export function createInPage(axe: Axe) {
       top.style.cssText = "all: initial; position: fixed;";
       (openModal() ?? document.body).prepend(top);
       top.focus({ preventScroll: true });
+      // Also of a part of the page that scrolls by itself.
+      document.addEventListener("scroll", () => void (scrolled = true), { capture: true, passive: true });
+    },
+    // Whether anything has scrolled since this was last asked.
+    hasScrolled: (): boolean => {
+      const has = scrolled;
+      scrolled = false;
+      return has;
     },
     // The control with keyboard focus, or null when nothing has it.
     focused: () => {

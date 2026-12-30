@@ -159,7 +159,7 @@ async function probeWithClock(body: string, at: (picture: number) => string, cha
   await page.setContent(html(body, CSS));
   const beside = await loadChecks(page);
   const take = page.screenshot.bind(page);
-  let taken = 0;
+  let taken = -1; // The very first one is from before anything has focus.
   page.screenshot = async (options) => {
     await page.$eval("#clock", change, at(taken++));
     return take(options);
@@ -203,6 +203,25 @@ it("does not call a ring missing when it is still there for a moment after focus
   // The page takes the ring off by itself, a little later. The second picture still shows it.
   const { order, unchanged, notChecked } = await probeWithClock(`<button id="a" style="outline:5px solid #2563eb">a</button><p id="clock"></p>`, (n) => String(n), (_el, n) => void (document.getElementById("a")!.style.outlineColor = Number(n) < 2 ? "#2563eb" : "transparent"));
   expect({ order, unchanged, notChecked }).toEqual({ order: [], unchanged: [], notChecked: [MOVES] });
+});
+
+// Each of these gives its button a ring by a script, and takes it off some time after focus has gone.
+const RING = `const on = (el) => (el.style.outline = "5px solid #2563eb"), off = (el) => (el.style.outline = "");`;
+it.each([
+  ["five seconds later", `${RING} a.onfocus = () => on(a); a.onblur = () => setTimeout(off, 5000, a)`],
+  ["once something else has focus", `${RING} a.onfocus = () => on(a); document.addEventListener("focusin", (e) => e.target !== a && off(a))`],
+])("does not call a ring missing that the page takes away %s, and still finds the one that is", async (_name, script) => {
+  expect(await probe(`<button id="a">a</button>`, script)).toEqual({ order: [], unchanged: [], notChecked: [MOVES] });
+  expect(await probe(`<button id="a">a</button><button id="none">None</button><input id="mail" aria-label="Email"><button id="last">Last</button>`, script)).toEqual({ order: ["#none", "#mail", "#last"], unchanged: ["#none", "#last"], notChecked: [MOVES] });
+});
+
+it("nor one further down, where the page had to scroll first", async () => {
+  const far = `<button id="top">Top</button><h2 style="margin-top:1500px">Part</h2><button id="a">a</button><button id="ring">Ring</button><button id="none">None</button><style>#ring:focus-visible{outline:3px solid #2563eb}</style>`;
+  const script = `${RING} a.onfocus = () => on(a); document.addEventListener("focusin", (e) => e.target !== a && off(a))`;
+  expect(await probe(far, script)).toEqual({ order: ["#top", "#ring", "#none"], unchanged: ["#top", "#none"], notChecked: [MOVES] });
+  // Also when it is a part of the page that scrolls.
+  const pane = `<button id="top">Top</button><div style="height:500px;overflow:auto"><h2 style="margin-top:900px">Part</h2><button id="a">a</button><button id="ring">Ring</button><button id="none">None</button></div><style>#ring:focus-visible{outline:3px solid #2563eb}</style>`;
+  expect(await probe(pane, script)).toEqual({ order: ["#top", "#ring", "#none"], unchanged: ["#top", "#none"], notChecked: [MOVES] });
 });
 
 it("says so when loupe itself cannot give a control focus again", async () => {
