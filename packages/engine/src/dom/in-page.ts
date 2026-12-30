@@ -5,8 +5,9 @@ import { systemFindings, systemPageFindings, type DesignSystem } from "../system
 import type { AnimationProbe } from "../motion";
 import type { A11yNode, Audit, ElementPacket, ElementSnapshot, Finding, Severity } from "../types";
 import { boxAround, isBox, keepsLayoutIn } from "./boxes";
-import { captureElement, capturePage, nameWithoutTyped } from "./capture";
+import { captureElement, capturePage } from "./capture";
 import { handOver, wordsOf } from "./hand-over";
+import { nameWithoutTyped, type AxeNode } from "./name";
 import { describe, find, findAll, type Place } from "./place";
 import { activeElement, elementsIn, isClear, isShown, letterColor, openModal, OVERLAY_TAG, own, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Seen } from "./selector";
 import { CONTROLS, holdsPage, tabOrder } from "./tab-order";
@@ -20,7 +21,7 @@ const TEXT_INPUTS = new Set(["text", "search", "url", "tel", "password", "email"
 
 // The parts of axe-core used here. Its own types leave out `commons`.
 export interface Axe {
-  setup(node: Element): unknown;
+  setup(node: Element): AxeNode;
   teardown(): void;
   run(context: object, options: object): Promise<{ violations: AxeResult[]; incomplete: AxeResult[]; passes: AxeResult[] }>;
   commons: {
@@ -203,7 +204,7 @@ function lookThrough(axe: Axe, scope: Element, typed: readonly string[], locate:
   for (const el of elementsIn(document.documentElement)) {
     if (el instanceof HTMLFormElement && el.parentNode !== own(el).parentNode) throw new Error("a form on this page has a field called parentNode");
   }
-  axe.setup(document.documentElement);
+  const tree = axe.setup(document.documentElement);
   try {
     for (const el of elementsIn(scope)) {
       if (!isShown(el)) continue;
@@ -228,7 +229,7 @@ function lookThrough(axe: Axe, scope: Element, typed: readonly string[], locate:
       notes.push(places === 1 ? finding : { ...finding, message: `${finding.message} Used in ${places} places.` });
     }
     const role = axe.commons.aria.getRole(scope);
-    const name = role ? nameWithoutTyped(axe.commons.text.accessibleText(scope), scope, typed) : "";
+    const name = role ? nameWithoutTyped(() => axe.commons.text.accessibleText(scope), tree, typed) : "";
     return { notes, checked, frames, ...(role ? { a11y: { role, name } } : {}) };
   } finally {
     axe.teardown();

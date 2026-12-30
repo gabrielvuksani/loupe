@@ -555,6 +555,128 @@ describe("everything that leaves the page goes through one door", () => {
     expect(names).toEqual(["Start", "Start", "Start now", "Start now"]);
   });
 
+  const UNDER = "mail";
+  // Every source axe names from. Each is a piece of a line, with what somebody typed or a word of the site in it.
+  const SOURCES: Record<string, (v: string) => string> = {
+    "its text": (v) => `<b>${v}</b>`,
+    "a label": (v) => `<span role="img" aria-label="${v}"></span>`,
+    "a label over other words": (v) => `<span role="img" aria-label="${v}">${UNDER}</span>`,
+    "what another element says": (v) => `<span role="img" aria-labelledby="who"></span><template data-away><b id="who">${v}</b></template>`,
+    "a title": (v) => `<span title="${v}"></span>`,
+    "a picture": (v) => `<img src="data:," alt="${v}">`,
+    "a drawing": (v) => `<svg role="img" width="9" height="9"><title>${v}</title></svg>`,
+    "a button's value": (v) => `<input type="button" value="${v}">`,
+    "an image button": (v) => `<input type="image" src="data:," alt="${v}">`,
+    "an image button without a picture": (v) => `<input type="image" src="data:," value="${v}">`,
+    "a placeholder": (v) => `<input placeholder="${v}">`,
+    "a caption": (v) => `<figure style="display:inline"><figcaption style="display:inline">${v}</figcaption></figure>`,
+    "a legend": (v) => `<fieldset style="display:inline"><legend>${v}</legend></fieldset>`,
+    "the caption of a table": (v) => `<table style="display:inline-table"><caption>${v}</caption><tr><td></td></tr></table>`,
+    "the summary of a table": (v) => `<table style="display:inline-table" summary="${v}"><tr><td></td></tr></table>`,
+    "a list to choose from": (v) => `<select><option>${v}</option></select>`,
+    "a style": (v) => `<style>.said::before { content: "${v}" }</style><span class="said"></span>`,
+    "a style that shows an attribute": (v) => `<style>.said::before { content: attr(data-v) }</style><span class="said" data-v="${v}"></span>`,
+    "a web component": (v) => `<x-said data-v="${v}"></x-said>`,
+  };
+  // Who has the name: the element with the piece in it, one that points to that, or a field with that as its label.
+  const NAMED: Record<string, (inner: string) => string> = {
+    "from what is in it": (inner) => `<div role="button" tabindex="0" id="t">${inner}</div>`,
+    "from another element": (inner) => `<div id="of">${inner}</div><button id="t" aria-labelledby="of"></button>`,
+    "from its label": (inner) => `<label for="t">${inner}</label><input type="checkbox" id="t">`,
+  };
+  interface Named { typed: string[]; body: string }
+  // The names loupe gives each of these, on one page, without their spaces.
+  const namesOf = async (all: Named[]): Promise<string[]> => {
+    await visit(`<div id="fields"></div><div id="at"></div>`);
+    return page.evaluate(async (all) => {
+      customElements.define("x-said", class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: "open" }).innerHTML = `<i>${this.dataset["v"]}</i>`; } });
+      const [fields, at] = [document.getElementById("fields")!, document.getElementById("at")!];
+      const names: string[] = [];
+      for (const { typed, body } of all) {
+        fields.replaceChildren(...typed.map((value) => Object.assign(document.createElement("input"), { value })));
+        at.innerHTML = body;
+        for (const away of at.querySelectorAll<HTMLTemplateElement>("[data-away]")) at.append(away.content);
+        names.push((await __loupe.inspect(document.getElementById("t")!)).a11y!.name.replace(/\s/g, ""));
+      }
+      return names;
+    }, all);
+  };
+  // Each name has to be what the other page gives, on which nothing is typed.
+  const wrongIn = async (all: Array<Named & { as: string }>): Promise<string[]> => {
+    const names = await namesOf([...all, ...all.map(({ as }) => ({ typed: [], body: as }))]);
+    return all.flatMap(({ typed, body }, i) => (names[i] === names[all.length + i] ? [] : [`${typed.join(" + ")}: ${body} is "${names[i]}" and not "${names[all.length + i]}"`]));
+  };
+
+  // The other value is in the word beside it, and in the one under it: "Mai" is in "mail".
+  it.each(Object.keys(NAMED))("nothing typed is in a name %s, whichever source it comes from and whatever touches it", async (named) => {
+    const all = Object.values(SOURCES).flatMap((source) =>
+      [["lee@example.test", "Mai"], ["Mai", "lee@example.test"], ["Jane Doe", "Demo4471"]].flatMap((typed) =>
+        [["", ""], ["Contact", ""], ["", "mail"], ["Contact", "mail"]].map(([before, after]) => ({ typed, body: NAMED[named]!(before + source(typed[0]!) + after), as: NAMED[named]!(before + source("") + after) })),
+      ),
+    );
+    expect(await wrongIn(all)).toEqual([]);
+  });
+
+  it.each(Object.keys(NAMED))("a name %s keeps a word that only has the same letters in it, whichever source it comes from", async (named) => {
+    const all = Object.values(SOURCES).flatMap((source) =>
+      [["men", "menu"], ["art", "Start"], ["car", "Shopping cart"], ["sea", "Search"], ["set", "Settings"], ["Mai", "Contact mail"]].flatMap(([typed, word]) =>
+        [["", ""], ["Now", ""], ["", "Reset all"]].map(([before, after]) => {
+          const body = NAMED[named]!(before + source(word!) + after);
+          return { typed: [typed!, "lee@example.test"], body, as: body };
+        }),
+      ),
+    );
+    expect(await wrongIn(all)).toEqual([]);
+    // axe reads neither what a style adds nor, from inside such an element, what that points to.
+    const said = await namesOf(Object.values(SOURCES).map((source) => ({ typed: ["men"], body: NAMED[named]!(source("menu")) })));
+    expect(Object.keys(SOURCES).filter((_, i) => !said[i]!.includes("menu"))).toEqual([...(named === "from what is in it" ? [] : ["what another element says"]), "a style", "a style that shows an attribute"]);
+  });
+
+  // axe reads the first two past the texts and attributes of its own tree. loupe cannot say where they come from,
+  // so nothing with typed letters in it stays, also inside a word.
+  it("nothing typed is in a name that has it from a place loupe does not know", async () => {
+    const hidden = `<div id="of" hidden>Contact<span role="textbox"><b>Jane</b>Doe</span>now</div><button id="t" aria-labelledby="of"></button>`;
+    const slider = `<label for="t">Volume<span role="slider" aria-valuenow="4471"></span>now</label><input type="checkbox" id="t">`;
+    const all = [{ typed: ["Jane"], body: hidden }, { typed: ["Joan"], body: hidden }, { typed: ["4471"], body: slider }, { typed: ["4472"], body: slider }];
+    expect(await namesOf(all)).toEqual(["Contactnow", "ContactJaneDoenow", "Volumenow", "Volume4471now"]);
+    // These are axe's own words, for a button without any.
+    expect(await namesOf(["submit", "reset"].map((type) => ({ typed: ["sub", "set"], body: `<input type="${type}" id="t">` })))).toEqual(["Submit", "Reset"]);
+  });
+
+  it("a copy that is spread over several pieces is in no name, and what else could name the element does", async () => {
+    const all = [
+      `<button id="t" title="Account"><b>Jane</b> <i>Doe</i></button>`,
+      `<button id="t" title="Account" aria-label="Jane Doe"><b>Jane</b><i>Doe</i></button>`,
+      `<button id="t" aria-label="Jane Doe">Account</button>`,
+      `<button id="t">Hi<b>Jane</b><i>Doe</i>now</button>`,
+      `<button id="t">Hi<img src="data:," alt="Jane"><i>Doe</i>now</button>`,
+      `<button id="t"><b>Jane</b><i>Smith</i></button>`,
+    ];
+    expect(await namesOf(all.map((body) => ({ typed: ["Jane Doe"], body })))).toEqual(["Account", "Account", "Account", "Hinow", "Hinow", "JaneSmith"]);
+  });
+
+  // loupe marks what axe reads while it works out a name. Nobody may see that in the name.
+  it("a name with nothing typed in it is letter by letter the one axe gives", async () => {
+    const contents = `import axe from "axe-core"; globalThis.axeName = (el) => { axe.setup(document.documentElement); try { return axe.commons.text.accessibleText(el); } finally { axe.teardown(); } };`;
+    const { outputFiles } = buildSync({ stdin: { contents, resolveDir: fileURLToPath(new URL("../../extension", import.meta.url)), loader: "ts" }, bundle: true, format: "iife", write: false });
+    const odd = [`<button id="t">  a\n\n b<b> c </b>&nbsp;<i>d</i>\t</button>`, `<button id="t" aria-label="  "> x <b></b> y</button>`, `<button id="t" title=" &nbsp; a  b "></button>`, `<button id="t"><span role="img" aria-label=" "></span><p> a</p><p>b </p>c</button>`, `<input id="t" type="image" alt="" value=" ">`, `<img id="t" src="data:," alt=" " title="x">`];
+    const all = [...odd, ...Object.values(SOURCES).flatMap((source) => Object.values(NAMED).map((named) => named(`Now ${source(" a  b ")} then`)))];
+    await visit(`<input aria-label="Name" value="art"><div id="at"></div>`);
+    await page.evaluate(outputFiles[0]!.text);
+    const pairs = await page.evaluate(async (all) => {
+      const out: string[][] = [];
+      for (const body of all) {
+        document.getElementById("at")!.innerHTML = body;
+        const el = document.getElementById("t")!;
+        const name = (globalThis as unknown as { axeName: (el: Element) => string }).axeName(el);
+        out.push([(await __loupe.inspect(el)).a11y?.name ?? name, name.replace(/\s+/g, " ").trim()]);
+      }
+      return out;
+    }, all);
+    expect(pairs.map(([ours]) => ours)).toEqual(pairs.map(([, axes]) => axes));
+    expect(pairs.filter(([ours]) => ours).length).toBeGreaterThan(50);
+  });
+
   it("a message does not say it either when the page made the name of an attribute of it", async () => {
     await visit(`${TYPED}<p aria-${MARK}="x">y</p>`);
     expect((await page.evaluate(() => __loupe.audit())).findings.map((f) => f.message)).toContain("Invalid ARIA attribute name: aria-.");

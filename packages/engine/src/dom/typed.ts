@@ -84,11 +84,25 @@ function apart(ranges: Array<[number, number]>): Array<[number, number]> {
   return out;
 }
 
-// How often a text has these letters in it, also inside a word.
-export const timesIn = (text: string, typed: readonly string[]): number => typed.reduce((n, letters) => n + squeeze(text).split(letters).length - 1, 0);
+// Whether a text has the letters of something typed in it, also inside a word.
+export function hasLettersOf(text: string, typed: readonly string[]): boolean {
+  const letters = squeeze(text);
+  return typed.some((wanted) => letters.includes(wanted));
+}
 
 // ---------- taking copies out of what leaves the page ----------
 export const withoutCopies = (text: string, typed: readonly string[]): string => cut(text, 0, writtenCopiesIn(text, typed));
+
+// The same for texts that follow each other. A copy can be spread over several, so they are searched as a whole.
+export function withoutCopiesAcross(texts: readonly string[], typed: readonly string[]): string[] {
+  const found = writtenCopiesIn(texts.join(EDGE), typed);
+  let at = 0;
+  return texts.map((text) => {
+    const left = cut(text, at, found);
+    at += text.length + EDGE.length;
+    return left;
+  });
+}
 
 // `start` is where this text begins in the one the ranges are about.
 function cut(text: string, start: number, ranges: ReadonlyArray<[number, number]>): string {
@@ -197,18 +211,12 @@ function standsApart(el: Element): boolean {
   return !/^(inline|contents|ruby|math)$/.test(display);
 }
 
-// Takes them out of every text and attribute in such a copy. One can be spread over several elements, so the
-// text is searched as a whole.
+// Takes them out of every text and attribute in such a copy.
 export function removeCopies(root: Element, typed: readonly string[]): void {
   if (!typed.length) return;
   const nodes = nodesIn<Text>(root, NodeFilter.SHOW_TEXT);
-  const found = writtenCopiesIn(nodes.map((n) => n.data).join(EDGE), typed);
-  let at = 0;
-  for (const node of nodes) {
-    const { length } = node.data;
-    node.data = cut(node.data, at, found);
-    at += length + EDGE.length;
-  }
+  const left = withoutCopiesAcross(nodes.map((n) => n.data), typed);
+  nodes.forEach((node, i) => (node.data = left[i]!));
   for (const el of [root, ...own(root).querySelectorAll("*")]) {
     for (const attribute of own(el).attributes) attribute.value = cleanAttribute(attribute.name, attribute.value, typed);
   }
