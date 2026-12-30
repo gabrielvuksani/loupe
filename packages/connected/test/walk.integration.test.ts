@@ -61,7 +61,7 @@ function dice(seed: number): () => number {
 }
 
 type State = { pick: { pick: string; packet: { label: string } } | null };
-const TRIED = /^(Fixed|Changed|Tried) on the page|^The change did nothing/;
+const FIXED = /^Fixed on the page/;
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 async function walk(seed: number): Promise<void> {
@@ -272,7 +272,7 @@ async function walk(seed: number): Promise<void> {
       do: async () => {
         await button(/^Preview fix/).first().click();
         now.added = false;
-        if (!hurry) await promise(TRIED);
+        if (!hurry) await promise(FIXED);
       },
     },
     "preview in the page": {
@@ -282,7 +282,7 @@ async function walk(seed: number): Promise<void> {
       do: async () => {
         await popover.press("preview");
         now.added = false;
-        if (!hurry) await promise(TRIED);
+        if (!hurry) await promise(FIXED);
       },
     },
     "type a request": {
@@ -358,10 +358,14 @@ async function walk(seed: number): Promise<void> {
       },
     },
     "look at another tab": {
+      often: 2,
       notAfter: ["add a picture"],
       do: async () => {
         await other.bringToFront();
-        await wait(300);
+        await wait(400);
+        // An agent still has the last pick, with its picture.
+        const { label, screenshot } = store.get() ?? {};
+        if (now.connected && (label !== (now.pick ? `p#${now.pick}` : undefined) || Boolean(screenshot) !== now.added)) throw new Error(`behind another tab an agent gets ${label ?? "no pick"}, ${screenshot ? "with" : "without"} a picture`);
         await page.bringToFront();
       },
     },
