@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ServerResponse } from "node:http";
 import type { BrowserContext, Frame, Page } from "playwright";
 import { PNG } from "pngjs";
@@ -61,6 +61,33 @@ const PAINTED: Record<string, string> = {
   "a code in boxes under a field in a box that is faded out": `<div style="position:relative;width:300px;height:40px;font:26px Arial"><div style="display:flex">{boxes}</div><div style="position:absolute;inset:0;opacity:0"><input style="width:100%;height:100%;box-sizing:border-box" value="{v}"></div></div>`,
   "an item of a list that can be edited": `<ul style="margin:0;padding:0;list-style:none"><li contenteditable="true" style="${BOX}color:#c00">{v}</li></ul>`,
 };
+// Where the page shows what was typed outside the field, and what each is built like. Three letters or more.
+const OVER = "position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;border:0;margin:0;padding:0;font:inherit;";
+const inPlace = (inner: string, style = ""): string => `<div style="position:relative;width:300px;height:40px;font:26px Arial;${style}">${inner}</div>`;
+const boxes = `<div style="display:flex">{boxes}</div>`;
+const COPIED: Record<string, string> = {
+  "a field that is faded out two boxes up": inPlace(`${boxes}<div style="position:absolute;inset:0;opacity:0"><div style="height:100%"><input style="${OVER}" value="{v}"></div></div>`),
+  // The way a well known library builds its text field.
+  "a text field that is faded out as a whole": inPlace(`${boxes}<div class="root" style="position:absolute;inset:0;opacity:0;display:inline-flex;flex-direction:column"><div style="position:relative;display:inline-flex;height:100%"><input style="flex:1;border:0;font:inherit;padding:0 14px" value="{v}"><fieldset style="position:absolute;inset:-5px 0 0;margin:0"><legend><span>x</span></legend></fieldset></div></div>`),
+  "a web component that is faded out": inPlace(`${boxes}<x-field style="position:absolute;inset:0;opacity:0"></x-field>`),
+  "a field in a slot of one that is faded out": inPlace(`${boxes}<x-slot style="position:absolute;inset:0"><input style="${OVER}" value="{v}"></x-slot>`),
+  "words with a background of their own over a normal field": inPlace(`<textarea style="${OVER}resize:none">{v}</textarea><pre style="position:absolute;inset:0;margin:0;font:inherit;color:#c00;background:#fff;pointer-events:none">{v}</pre>`),
+  "a clear field with a shadow that is clear too": inPlace(`<pre style="position:absolute;inset:0;margin:0;font:inherit;color:#c00">{v}</pre><textarea style="${OVER}color:transparent;background:none;text-shadow:0 0 1px transparent">{v}</textarea>`),
+  "a field that cannot be seen under what it says": inPlace(`<pre style="margin:0;font:inherit;color:#c00">{v}</pre><textarea style="${OVER}visibility:hidden">{v}</textarea>`),
+  "a tab with a preview, while the field is on another tab": `<div style="display:none"><textarea>{v}</textarea></div><article style="font:26px Arial"><p style="margin:0;color:#c00">{v}</p></article>`,
+  "a greeting beside a normal field": `<div style="font:20px Arial"><input style="width:120px" value="{v}"> Hello <b style="color:#c00">{v}</b></div>`,
+  "a word before it, far from its field": `<div style="font:26px Arial;color:#c00">Code: {v}</div><input style="position:absolute;left:-9999px;opacity:0" value="{v}">`,
+  "a character that nobody sees in the middle": inPlace(`<pre style="margin:0;font:inherit;color:#c00">{split}</pre><textarea style="${OVER}color:transparent;background:none">{v}</textarea>`),
+  "a wrapper without a box": inPlace(`${boxes}<x-island style="display:contents"><input style="${OVER}opacity:0" value="{v}"></x-island>`),
+  "a suggestion after it": inPlace(`<span>{v}<i style="color:#999"> Main Street</i></span><input style="${OVER}color:transparent;background:none" value="{v}">`),
+  "boxes far from the field": `<div style="font:26px Arial"><b>{boxes}</b></div><input style="position:absolute;left:-9999px;opacity:0" value="{v}">`,
+  "room around it": inPlace(`<pre style="margin:0;font:inherit">{v}</pre><textarea style="position:absolute;left:8px;top:4px;width:200px;height:30px;border:0;font:inherit;color:transparent;background:none">{v}</textarea>`, "padding:0 8px;"),
+  "a canvas": inPlace(`<canvas data-text="{v}" width="300" height="40"></canvas><input style="${OVER}color:transparent;background:none" value="{v}">`),
+  "a card number in a form of its own": inPlace(`<span style="color:#c00">{dots}</span><input style="${OVER}opacity:0" value="{v}">`),
+  "text that a style puts there": `<div class="grow" data-replicated="{v}" style="font:26px Arial;color:#c00"></div><input style="position:absolute;left:-9999px" value="{v}">`,
+  "the name of a button": `<input type="button" value="Add {v}" style="font:20px Arial"><input style="position:absolute;left:-9999px" value="{v}">`,
+  "an entry of a list": `<select style="font:20px Arial"><option>{v}</option></select><input style="position:absolute;left:-9999px" value="{v}">`,
+};
 const ROW = 46; // All of them have to fit in the window.
 const CSS = `
   body{margin:0} .row{position:absolute;width:320px;height:${ROW}px;overflow:hidden}
@@ -74,11 +101,23 @@ const VALUES = [
   { v: "4111 1111", n: "4111", d: "2026-12-29", t: "11:41", p: "41" },
   { v: "WQ", n: "7", d: "1987-03-05", t: "08:20", p: "7" },
 ];
+// Each kind of page has two, as wide as each other, because nothing beside them may move.
+const CODES = ["4829", "7153"];
+function rowsOf(looks: Record<string, string>, values: { v: string }, other: string): string {
+  const { v } = values;
+  const all = { ...values, other, boxes: [...v].map((c) => `<span style="display:inline-block;width:30px;color:#c00">${c}</span>`).join(""), dots: [...v].join("\u00b7"), split: `${v.slice(0, 2)}\u200b${v.slice(2)}` };
+  const fill = (html: string): string => Object.entries(all).reduce((s, [k, value]) => s.replaceAll(`{${k}}`, value), html);
+  return Object.values(looks).map((html, i) => `<div class="row" style="left:${(i % 3) * 330}px;top:${Math.floor(i / 3) * ROW}px">${fill(html)}</div>`).join("");
+}
+function copied(which: number): string {
+  return `<!doctype html><meta charset="utf-8"><style>${CSS} .grow::after{content:attr(data-replicated) " "}</style>${rowsOf(COPIED, { v: CODES[which]! }, "")}<script>
+    document.querySelector("x-field").attachShadow({ mode: "closed" }).innerHTML = '<div style="height:100%"><input style="${OVER}" value="${CODES[which]!}"></div>';
+    document.querySelector("x-slot").attachShadow({ mode: "open" }).innerHTML = '<div style="position:absolute;inset:0;opacity:0"><slot></slot></div>';
+    const pen = document.querySelector("canvas").getContext("2d"); pen.font = "26px Arial"; pen.fillStyle = "#c00"; pen.fillText("${CODES[which]!}", 4, 30);
+  </script>`;
+}
 function painted(which: number, other: string): string {
-  const boxes = [...VALUES[which]!.v].map((c) => `<span style="width:30px;color:#c00">${c}</span>`).join("");
-  const fill = (html: string): string => Object.entries({ ...VALUES[which]!, other, boxes }).reduce((s, [k, value]) => s.replaceAll(`{${k}}`, value), html);
-  const rows = Object.values(PAINTED).map((html, i) => `<div class="row" style="left:${(i % 3) * 330}px;top:${Math.floor(i / 3) * ROW}px">${fill(html)}</div>`);
-  return `<!doctype html><meta charset="utf-8"><style>${CSS}</style>${rows.join("")}<script>
+  return `<!doctype html><meta charset="utf-8"><style>${CSS}</style>${rowsOf(PAINTED, VALUES[which]!, other)}<script>
     for (const mode of ["open", "closed"]) for (const host of document.querySelectorAll("x-" + mode)) {
       const hard = host.className === "hard" ? "color:#c00 !important;-webkit-text-fill-color:#c00 !important" : "color:#c00";
       host.attachShadow({ mode }).innerHTML = "<style>.slow{transition:all .6s}</style>" + (host.className === "editor"
@@ -113,6 +152,8 @@ const waiting = new Set<ServerResponse>();
 const typed = `<input id="card" style="font-size:26px;color:#c00" value="4111 1111">`;
 const CLEAR = "position:absolute;left:0;top:0;height:40px;box-sizing:border-box;border:0;color:transparent;background:none;";
 const button = `<button id="go" style="padding:20px">Go</button>`;
+const canvas = (style: string, field: string): string => `<div style="position:relative;width:300px;height:40px;${style}"><canvas width="300" height="40"></canvas>${field}</div><script>const c = document.querySelector("canvas").getContext("2d"); c.font = "26px Arial"; c.fillText("4111 1111", 4, 30)</script>`;
+const searchPage = `<!doctype html><style>body{font:16px Arial;margin:20px;width:600px}h2{font-size:18px;margin:16px 0 4px;color:#1a0dab}p{margin:0}</style><input value="blue lamp" style="font:18px Arial;width:300px;padding:8px"><p style="margin-top:12px">3 results for <b>blue lamp</b></p>${["A <em>blue lamp</em> for the desk", "Lamps in every color", "How to mend a <em>blue lamp</em>"].map((t) => `<div class="hit"><h2>${t}</h2><p class="about">Sold since 1998. The shade is made of steel, and the cable is two meters long.</p></div>`).join("")}`;
 
 beforeAll(async () => {
   site = await serve((req, res) => {
@@ -121,6 +162,7 @@ beforeAll(async () => {
     const html = (body: string): void => void res.writeHead(200, { "content-type": "text/html" }).end(body);
     switch (url.pathname) {
       case "/painted": return html(painted(Number(url.searchParams.get("which")), other));
+      case "/copied": return html(copied(Number(url.searchParams.get("which"))));
       case "/framed": return html(framed(url.searchParams.get("v")!));
       case "/designed": return html(`<!doctype html><body style="font:26px Arial;color:#c00;margin:0">${url.searchParams.get("v")}<script>document.designMode="on"</script>`);
       case "/private": return html(`<!doctype html><body style="background:#c00"><input value="4111 1111">`);
@@ -138,17 +180,23 @@ beforeAll(async () => {
       case "/boxless": return html(`<!doctype html>${typed}${button}<div contenteditable="true" style="display:contents">4111 1111</div>`);
       case "/on-top": return html(`<!doctype html>${typed}${button}<div contenteditable="true">4111 1111<div popover id="note">4111 1111</div></div><script>document.getElementById("note").showPopover()</script>`);
       case "/framed-insists": return html(`<!doctype html>${typed}${button}<iframe src="${other}/insists"></iframe>`);
-      // A clear field whose letters the page shows in a place that is not only the field's: next to a
-      // suggestion, far from it, in one with room around it, or in a form that no script can read.
-      case "/suggests": return html(`<!doctype html>${button}<div style="position:relative;width:500px;font:20px Arial"><span>4111 1111<i style="color:#999"> Main Street</i></span><input style="${CLEAR}width:300px" value="4111 1111"></div>`);
-      case "/far-boxes": return html(`<!doctype html>${button}<div style="font:26px Arial;margin-top:60px"><b>4</b><b>8</b><b>3</b><b>9</b></div><input style="position:absolute;left:-9999px;opacity:0" value="4839">`);
-      case "/roomy": return html(`<!doctype html>${button}<div style="position:relative;width:360px;padding:30px;font:20px Arial"><pre style="margin:0">4111 1111</pre><textarea style="${CLEAR}left:30px;top:30px;width:300px">4111 1111</textarea></div>`);
-      case "/drawn": return html(`<!doctype html>${button}<div style="position:relative;width:300px;height:40px"><canvas width="300" height="40"></canvas><input style="${CLEAR}width:300px" value="4111 1111"></div><script>const c = document.querySelector("canvas").getContext("2d"); c.font = "26px Arial"; c.fillText("4111 1111", 4, 30)</script>`);
+      // A clear field over something that is no text, in a box with more in it, and one without any size.
+      case "/drawn-in-more": return html(`<!doctype html>${button}${canvas("padding:30px;", `<input style="${CLEAR}left:30px;top:30px;width:300px" value="4111 1111">`)}`);
+      case "/drawn-small": return html(`<!doctype html>${button}${canvas("", `<input style="${CLEAR}width:0;height:0;opacity:0" value="4111 1111">`)}`);
+      case "/one-letter": return html(`<!doctype html>${button}<div style="position:relative;width:360px;padding:30px;font:20px Arial"><b>7</b><input style="${CLEAR}left:30px;top:30px;width:40px" value="7"></div>`);
+      // Everything there is to see is what was typed.
+      case "/only-a-copy": return html(`<!doctype html><input value="4111 1111" style="position:absolute;top:820px"><div style="font:26px Arial;position:absolute;inset:0">4111 1111</div>`);
+      // A page made with a tool that puts a wrapper without a box around each part, with a code typed into one.
+      case "/islands": return html(`<!doctype html>${button}<x-island style="display:contents"><form style="display:contents"><div style="position:absolute;top:300px;width:300px;height:40px;font:26px Arial"><b>4</b><b>8</b><input style="${CLEAR}width:300px" value="48"></div></form></x-island>`);
+      case "/search": return html(searchPage);
+      // Another page in a frame, with a list to choose from. Nobody can say what shows the choice.
+      case "/framed-list": return html(`<!doctype html>${button}<input value="x" style="display:none"><iframe src="/list" style="position:absolute;top:300px;left:0;width:400px;height:200px"></iframe>`);
+      case "/list": return html(`<!doctype html><div style="position:relative;width:300px;height:56px;padding:16px;box-sizing:border-box"><span>Florida</span><input style="position:absolute;inset:16px;opacity:0" value="FL"></div>`);
       // How a well known list to choose from is made. The clear field holds what the choice is called in code.
       case "/chooser": return html(`<!doctype html>${button}<p id="words">Some words</p><div id="chooser" style="position:absolute;top:300px;left:0;width:300px;height:56px;padding:16px;box-sizing:border-box"><span>Florida</span><input role="combobox" style="position:absolute;inset:16px;opacity:0;pointer-events:none" value="FL"></div><p id="part" style="position:absolute;top:500px">FL</p>`);
       // Filled in, and not to be seen. Many sites keep their sign-in form like this.
       case "/unseen": return html(`<!doctype html>${typed}${button}<form style="display:none"><input value="jane@site.test"></form><input type="hidden" value="tok"><div style="content-visibility:hidden"><input value="x"></div>`);
-      case "/form": return html(`<!doctype html><style>input,textarea{display:block;margin:10px;width:300px;height:40px;box-sizing:border-box;border:4px solid #0a0;background:#fff}</style><div id="box" style="width:340px"><input id="full" value="Jane Doe"><input id="empty" placeholder="City"><input id="filled-in"><input type="checkbox" checked><input type="range"><button id="go">Go</button></div><nav id="next" style="position:absolute;left:500px;top:20px;width:200px;height:60px;background:#0a0">Jane Doe and others</nav>`);
+      case "/form": return html(`<!doctype html><style>input,textarea{display:block;margin:10px;width:300px;height:40px;box-sizing:border-box;border:4px solid #0a0;background:#fff}</style><div id="box" style="width:340px"><input id="full" value="Jane Doe"><input id="empty" placeholder="City"><input id="filled-in"><input type="checkbox" checked><input type="range"><button id="go">Go</button></div><nav id="next" style="position:absolute;left:500px;top:20px;width:200px;height:60px;background:#0a0">Jane Doe and others</nav><nav id="other" style="position:absolute;left:500px;top:100px;width:200px;height:60px;background:#0a0">Jane and others</nav>`);
       case "/busy": return html(`<!doctype html><input id="card" value="4111"><script>setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end; ); }, 300)</script>`);
       case "/never-ends": return void (waiting.add(res), res.writeHead(200, { "content-type": "text/html" }).write("<!doctype html><p>And then nothing"));
       default: return void waiting.add(res);
@@ -162,6 +210,11 @@ afterAll(async () => {
   await site?.close();
 });
 
+// Also when a test failed: a page that is left open holds up every one after it.
+afterEach(async () => {
+  for (const open of context.pages().slice(1)) await open.close();
+});
+
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 // Chrome takes two pictures a second.
 const quota = (): Promise<void> => wait(1100);
@@ -169,7 +222,7 @@ const quota = (): Promise<void> => wait(1100);
 async function visit(path: string): Promise<Page> {
   const page = await context.newPage();
   await page.goto(site.url + path, { waitUntil: "commit" });
-  await page.locator("input, textarea").first().waitFor();
+  await page.locator("input, textarea").first().waitFor({ state: "attached" });
   // Its frame shares a process with the one of the test before, which can still be busy.
   if (path === "/hangs") await expect.poll(() => page.frames().some((f) => f.url().endsWith("/busy")), { timeout: 10_000 }).toBe(true);
   await wait(700);
@@ -177,11 +230,12 @@ async function visit(path: string): Promise<Page> {
 }
 
 const ASK = `chrome.runtime.sendMessage({ type: "picture", rect: { left: 0, top: 0, width: 990, height: 790 }, dpr: 1 }).then((r) => r.ok?.image ?? "")`;
+const ASK_ALL = `chrome.runtime.sendMessage({ type: "picture", rect: { left: 0, top: 0, width: 990, height: 790 }, dpr: 1 })`;
 const read = (picture: string): PNG => PNG.sync.read(Buffer.from(picture.split(",")[1]!, "base64"));
 
 // The rows of the page above that differ between two pictures, by more than `step` in any color.
-function different(a: PNG, b: PNG, step = 0): string[] {
-  return Object.keys(PAINTED).filter((_, i) => {
+function different(a: PNG, b: PNG, step = 0, looks = PAINTED): string[] {
+  return Object.keys(looks).filter((_, i) => {
     const [left, top] = [(i % 3) * 330, Math.floor(i / 3) * ROW];
     for (let y = top; y < top + ROW; y++) {
       const [from, to] = [(y * a.width + left) * 4, (y * a.width + left + 320) * 4];
@@ -211,6 +265,43 @@ describe("what a person typed is not in the picture", () => {
     // On the page itself every one of them shows what was typed.
     expect(different(seen[0]!, seen[1]!)).toEqual(Object.keys(PAINTED));
     expect(different(taken[0]!, taken[1]!)).toEqual([]);
+  });
+});
+
+describe("a copy of it that the page shows is not in the picture either", () => {
+  it("wherever the page shows it, and however its field looks", async () => {
+    const [seen, taken]: [PNG[], PNG[]] = [[], []];
+    for (const which of [0, 1]) {
+      const page = await visit(`/copied?which=${which}`);
+      const now = async (): Promise<PNG> => PNG.sync.read(await page.screenshot());
+      seen.push(await now());
+      const loupe = await scriptOf(page);
+      await quota();
+      const reply = (await loupe(ASK_ALL)) as { ok: { image: string | null; fieldsLeftOut: boolean } };
+      expect(reply.ok).toEqual({ image: expect.stringContaining("data:image/png"), fieldsLeftOut: true });
+      taken.push(read(reply.ok.image!));
+      await wait(700);
+      expect(different(seen[which]!, await now(), 1, COPIED)).toEqual([]);
+      await page.close();
+    }
+    expect(different(seen[0]!, seen[1]!, 0, COPIED)).toEqual(Object.keys(COPIED));
+    expect(different(taken[0]!, taken[1]!, 0, COPIED)).toEqual([]);
+  });
+
+  it("and what is around it still is", async () => {
+    const page = await visit("/search");
+    await quota();
+    const taken = read((await (await scriptOf(page))(ASK)) as string);
+    const seen = PNG.sync.read(await page.screenshot());
+    const inks = async (selector: string, png: PNG): Promise<number[]> => (await page.$$eval(selector, (els) => els.map((el) => el.getBoundingClientRect().toJSON() as { x: number; y: number; width: number; height: number }))).map((box) => {
+      let n = 0;
+      for (let y = Math.ceil(box.y); y < box.y + box.height; y++) for (let x = Math.ceil(box.x); x < box.x + box.width; x++) if (png.data[(y * png.width + x) * 4]! < 160) n++;
+      return n;
+    });
+    // The words around it are there to the last pixel, and only the copies have gone.
+    expect(await inks(".about", taken)).toEqual(await inks(".about", seen));
+    expect((await inks("h2", taken)).every((n) => n > 100)).toBe(true);
+    expect(await inks("em, b", taken)).toEqual([0, 0, 0]);
   });
 });
 
@@ -251,8 +342,6 @@ describe("a pick does not depend on its picture", () => {
     // Another tab is not held up either.
     const other = await pickOn("/plain");
     expect(other.ms).toBeLessThan(4000);
-    await page.close();
-    await other.page.close();
   });
 
   it("a picture that Chrome refused, because two came just before, is taken a moment later", async () => {
@@ -268,8 +357,6 @@ describe("a pick does not depend on its picture", () => {
     await page.mouse.click(...(await middle(page)));
     await popover.waitFor(/Copy for your agent/);
     expect(await popover.has("img")).toBe(true);
-    await panel.close();
-    await page.close();
   });
 
   it("the page looks as before by the time the check starts", async () => {
@@ -277,26 +364,33 @@ describe("a pick does not depend on its picture", () => {
     const loupe = await scriptOf(page);
     await quota();
     expect(await loupe(`${ASK}.then((image) => [image.length > 100, getComputedStyle(document.querySelector("#card")).clipPath, document.getAnimations().length].join())`)).toBe("true,none,0");
-    await page.close();
   });
+
+  // loupe's own time limit is not what this is about, and on a busy computer everything takes longer.
+  const withTime = `
+      const { setTimeout, Date: { now } } = globalThis;
+      Date.now = () => now() + 9000;
+      globalThis.setTimeout = (work, ms) => setTimeout(work, ms === 1000 ? 10_000 : ms);
+      globalThis.asBefore = () => { Date.now = now; globalThis.setTimeout = setTimeout; };`;
 
   it("frames that keep reloading do not cost the picture", async () => {
     const page = await visit("/reloads");
     const loupe = await scriptOf(page);
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+    await worker.evaluate(`{ ${withTime} }`);
     let taken = 0;
     for (let i = 0; i < 4; i++) {
       await quota();
       if (await loupe(ASK)) taken++;
     }
+    await worker.evaluate("asBefore()");
     expect(taken).toBe(4);
-    await page.close();
   });
 
-  it.each(["/insists", "/boxless", "/on-top", "/framed-insists", "/suggests", "/far-boxes", "/roomy", "/drawn"])("there is no picture when something typed could still be seen in it (%s)", async (path) => {
+  it.each(["/insists", "/boxless", "/on-top", "/framed-insists", "/drawn-in-more", "/drawn-small", "/one-letter", "/only-a-copy"])("there is no picture when something typed could still be seen in it (%s)", async (path) => {
     const page = await visit(path);
     await quota();
     expect(await (await scriptOf(page))(ASK)).toBe("");
-    await page.close();
   });
 
   it("a clear field costs the picture only when it is in it", async () => {
@@ -307,16 +401,38 @@ describe("a pick does not depend on its picture", () => {
       const { x, y, width, height } = (await page.locator(selector).boundingBox())!;
       return (await loupe(`chrome.runtime.sendMessage({ type: "picture", rect: { left: ${x}, top: ${y}, width: ${width}, height: ${height} }, dpr: 1 }).then((r) => r.ok.image !== null)`)) as boolean;
     };
-    // The last one is a text far away that reads the same, and could be what shows it.
-    expect([await of("#go"), await of("#words"), await of("#chooser"), await of("#part")]).toEqual([true, true, false, false]);
-    await page.close();
+    // The last one is a text of two letters far away. Those are in nearly every word, so they are not looked for.
+    expect([await of("#go"), await of("#words"), await of("#chooser"), await of("#part")]).toEqual([true, true, false, true]);
+  });
+
+  it("a clear field in a frame costs the picture only when a frame is in it", async () => {
+    const page = await visit("/framed-list");
+    const loupe = await scriptOf(page);
+    const upTo = (bottom: number) => loupe(`chrome.runtime.sendMessage({ type: "picture", rect: { left: 0, top: 0, width: 300, height: ${bottom} }, dpr: 1 }).then((r) => r.ok.image !== null)`);
+    await quota();
+    expect(await upTo(100)).toBe(true);
+    await quota();
+    expect(await upTo(400)).toBe(false);
+  });
+
+  it("a wrapper without a box costs the picture only of what is in it", async () => {
+    const page = await visit("/islands");
+    const loupe = await scriptOf(page);
+    await quota();
+    const { x, y, width, height } = (await page.locator("#go").boundingBox())!;
+    expect(await loupe(`chrome.runtime.sendMessage({ type: "picture", rect: { left: ${x}, top: ${y}, width: ${width}, height: ${height} }, dpr: 1 }).then((r) => r.ok.image !== null)`)).toBe(true);
+    // With the code itself in it, there is a picture without the code.
+    await quota();
+    const png = read((await loupe(ASK)) as string);
+    let ink = 0;
+    for (let at = (300 * png.width) * 4; at < 340 * png.width * 4; at += 4) if (png.data[at]! < 160) ink++;
+    expect(ink).toBe(0);
   });
 
   it("filled fields that nobody sees do not cost the picture", async () => {
     const page = await visit("/unseen");
     await quota();
     expect(((await (await scriptOf(page))(ASK)) as string).length).toBeGreaterThan(100);
-    await page.close();
   });
 
   it("there is no picture when something is filled in while it is taken", async () => {
@@ -333,7 +449,6 @@ describe("a pick does not depend on its picture", () => {
       }, 5);
     });
     expect(await loupe(ASK)).toBe("");
-    await page.close();
   });
 
   it("what was typed shows again when Chrome ends loupe's background halfway", async () => {
@@ -352,8 +467,6 @@ describe("a pick does not depend on its picture", () => {
     // What loupe's script in the page asks for then.
     await loupe(`chrome.runtime.sendMessage({ type: "no-picture" })`);
     expect(await fill()).toBe("none");
-    await panel.close();
-    await page.close();
   });
 
   it("there is no picture when something is filled in at the very moment it is taken", async () => {
@@ -377,7 +490,6 @@ describe("a pick does not depend on its picture", () => {
     await quota();
     // Filled in before, it is hidden like the others.
     expect(((await loupe(ASK)) as string).length).toBeGreaterThan(100);
-    await page.close();
   });
 
   it("picks that nobody waits for any more take no picture, and the last one does not wait for them", async () => {
@@ -395,8 +507,6 @@ describe("a pick does not depend on its picture", () => {
     await popover.waitFor(/#card|html|body/);
     await popover.waitFor(/Copy for your agent/);
     expect(Date.now() - from).toBeLessThan(2500);
-    await panel.close();
-    await page.close();
   });
 
   // What can happen to the window at the very moment Chrome takes its picture. It runs in loupe's own background.
@@ -417,11 +527,7 @@ describe("a pick does not depend on its picture", () => {
       const all = await chrome.tabs.query({});
       const mine = all.find((t) => t.url.endsWith("/plain")).id, other = all.find((t) => t.url.endsWith("/private")).id;
       const take = chrome.tabs.captureVisibleTab;
-      // It takes a while on a busy computer, and loupe's own time limit is not what this is about.
-      const { setTimeout, Date: { now } } = globalThis;
-      Date.now = () => now() + 9000;
-      globalThis.setTimeout = (work, ms) => setTimeout(work, ms === 1000 ? 10_000 : ms);
-      globalThis.asBefore = () => { Date.now = now; globalThis.setTimeout = setTimeout; };
+      ${withTime}
       globalThis.taken = 0;
       chrome.tabs.captureVisibleTab = async (...a) => { taken++; chrome.tabs.captureVisibleTab = take; ${script ?? "return take(...a);"} };
       ${script ? "" : `const { executeScript } = chrome.scripting;
@@ -435,8 +541,6 @@ describe("a pick does not depend on its picture", () => {
     await quota();
     const next = read((await loupe(ASK)) as string);
     expect([...next.data.subarray(next.data.length - 4)]).toEqual([255, 255, 255, 255]);
-        await page.close();
-    await other.close();
   });
 
   it("there is no picture when the page itself gives no answer", async () => {
@@ -447,7 +551,6 @@ describe("a pick does not depend on its picture", () => {
     // What Chrome says when the page goes away under the script.
     await worker.evaluate(`{ const { executeScript } = chrome.scripting; let left = 2; chrome.scripting.executeScript = async (...a) => { const found = await executeScript(...a); if (!--left) chrome.scripting.executeScript = executeScript; return found.map((f) => (f.frameId === 0 ? { ...f, result: null } : f)); }; }`);
     expect(await loupe(ASK)).toBe("");
-    await page.close();
   });
 
   // Counts the pictures Chrome is asked for, in loupe's own background. `slow` makes it take that long
@@ -481,8 +584,6 @@ describe("a pick does not depend on its picture", () => {
     await wait(1500);
     // The last one, and at most one that was as good as taken.
     expect(await shots()).toBeLessThanOrEqual(3);
-    await panel.close();
-    await page.close();
   });
 
   it("no picture is taken late when Chrome itself is slow", async () => {
@@ -493,7 +594,6 @@ describe("a pick does not depend on its picture", () => {
     expect(await loupe(ASK)).toBe("");
     await wait(1800);
     expect(await shots()).toBe(0);
-    await page.close();
   });
 
   it("nothing happens any more once its time is up", async () => {
@@ -516,7 +616,6 @@ describe("a pick does not depend on its picture", () => {
     const frame = page.frames().find((f) => f.url().endsWith("/busy"))!;
     expect(await Promise.all([looks(page), looks(frame)])).toEqual([new Set(["none"]), new Set(["none"])]);
     expect(await shots()).toBe(0);
-    await page.close();
   });
 });
 
@@ -548,8 +647,10 @@ describe("what the picture does show", () => {
     const boxes = await page.$$eval("#full, #empty, #filled-in", (els) => els.map((el) => { const { x, y, width, height } = el.getBoundingClientRect(); return { x, y, width, height }; }));
     expect(boxes.map((box) => colors(seen, box) > 1000)).toEqual([true, true, true]);
     expect(boxes.map((box) => colors(png, box) > 1000)).toEqual([false, true, false]);
-    // What only mentions the same words is the page's own.
-    expect(colors(png, { x: 510, y: 60, width: 100, height: 15 })).toBeGreaterThan(1000);
+    // A copy of it goes too, and a text that only shares a word with it stays.
+    const texts = [{ x: 510, y: 60, width: 100, height: 15 }, { x: 510, y: 140, width: 100, height: 15 }];
+    expect(texts.map((box) => colors(seen, box) > 1000)).toEqual([true, true]);
+    expect(texts.map((box) => colors(png, box) > 1000)).toEqual([false, true]);
     // Everything below the fields is the same, to the last pixel.
     const below = Math.ceil(boxes[2]!.y + boxes[2]!.height) * png.width * 4;
     expect(png.data.subarray(below, 700 * png.width * 4).equals(seen.data.subarray(below, 700 * png.width * 4))).toBe(true);
@@ -558,7 +659,6 @@ describe("what the picture does show", () => {
     const button = (await page.locator("#go").boundingBox())!;
     const small = (await loupe(`chrome.runtime.sendMessage({ type: "picture", rect: { left: ${button.x}, top: ${button.y}, width: ${button.width}, height: ${button.height} }, dpr: 1 })`)) as { ok: { image: string; fieldsLeftOut: boolean } };
     expect([small.ok.image.length > 100, small.ok.fieldsLeftOut]).toEqual([true, false]);
-    await page.close();
   });
 
   it("the page in its own colors while the color blindness preview is on", async () => {
@@ -572,7 +672,5 @@ describe("what the picture does show", () => {
     const png = read((await (await scriptOf(page))(ASK)) as string);
     expect([...png.data.subarray(0, 3)].map((v) => Math.round(v / 10))).toEqual([20, 0, 0]);
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).filter)).toMatch(/loupe-color-vision/);
-    await panel.close();
-    await page.close();
   });
 });

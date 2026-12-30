@@ -1,5 +1,4 @@
-import { TYPED_FIELD, VISION_FILTER_ID } from "@loupe/engine";
-import { coverTyped, type Cover, type CoverOptions } from "./lib/cover";
+import type { Cover, CoverOptions } from "./lib/cover";
 import { cropRect } from "./lib/crop";
 import { replyWith, type Picture, type ToBackground } from "./lib/messages";
 
@@ -17,6 +16,7 @@ export default defineBackground(() => {
     if (tab?.id === undefined) return undefined;
     if (message.type === "load-checks") return replyWith(browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["/in-page.js"] }).then(() => ({})), reply);
     if (message.type === "picture") return replyWith(picture(tab.id, tab.windowId, message), reply);
+    if (message.type === "cover") return void reply({ ok: looks.get(tab.id) ?? null });
     if (message.type === "no-picture") return replyWith(callOff(tab.id), reply);
     return undefined;
   });
@@ -36,6 +36,9 @@ function inTurn<T>(tabId: number, job: () => Promise<T>): Promise<T> {
   last.set(tabId, settled);
   return next;
 }
+
+// What the script in the frames of a tab is to do now. Nothing, once a look at them is over.
+const looks = new Map<number, CoverOptions>();
 
 // How to end the pictures that are waiting or being taken, by tab.
 const underWay = new Map<number, Set<() => void>>();
@@ -67,6 +70,7 @@ async function picture(tabId: number, windowId: number, asked: Asked): Promise<P
     try {
       return await Promise.race([take(tabId, windowId, asked, until, () => over), ended]);
     } finally {
+      looks.delete(tabId);
       // The check that follows reads the page's styles, so nothing may be hidden by then.
       await uncover(tabId);
     }
@@ -83,39 +87,45 @@ async function picture(tabId: number, windowId: number, asked: Asked): Promise<P
 }
 
 async function take(tabId: number, windowId: number, { rect, dpr }: Asked, until: number, isOver: () => boolean): Promise<Picture | null> {
-  const area = { left: rect.left - PICTURE_MARGIN, top: rect.top - PICTURE_MARGIN, right: rect.left + rect.width + PICTURE_MARGIN, bottom: rect.top + rect.height + PICTURE_MARGIN };
+  const around = (room: number): CoverOptions["area"] => ({ left: rect.left - room, top: rect.top - room, right: rect.left + rect.width + room, bottom: rect.top + rect.height + room });
   // The picture is of whatever is in front in the window. While it is taken, another tab can come to the
   // front, also for a moment, and this one can be dragged out.
   let moved = false;
   const onActivated = (now: { tabId: number; windowId: number }): void => void (moved ||= now.windowId === windowId && now.tabId !== tabId);
   const onDetached = (id: number): void => void (moved ||= id === tabId);
   const isInFront = async (): Promise<boolean> => (await browser.tabs.query({ active: true, windowId }))[0]?.id === tabId && !moved;
-  // Null when a frame said no, or the page itself said nothing. Another frame without an answer has gone, or
-  // is loading another page, as advertising often does.
-  const look = async (hide: boolean): Promise<Cover[] | null> => {
-    const options: CoverOptions = { typedField: TYPED_FIELD, visionFilter: VISION_FILTER_ID, hide, until, grace: UNCOVER_LIMIT_MS, area };
-    // Now, and not when a frame has loaded: some never do.
-    const frames = await browser.scripting.executeScript({ target: everyFrame(tabId), injectImmediately: true, func: coverTyped, args: [options] });
-    const covers = frames.flatMap((f) => (f.result as Cover | null | undefined) || []);
-    return frames.some((f) => f.result === false) || !covers.some((c) => c.isTop) ? null : covers;
+  // Null when a frame said no, when something typed could be in the picture, or when the page itself said
+  // nothing. Another frame without an answer has gone, or is loading another page, as advertising often does.
+  const look = async (hide: boolean): Promise<{ fieldsLeftOut: boolean } | null> => {
+    const options: CoverOptions = { hide, until, grace: UNCOVER_LIMIT_MS, picked: around(0), area: around(PICTURE_MARGIN) };
+    looks.set(tabId, options);
+    try {
+      // Now, and not when a frame has loaded: some never do.
+      const frames = await browser.scripting.executeScript({ target: everyFrame(tabId), injectImmediately: true, files: ["/cover.js"] });
+      const covers = frames.flatMap((f) => (f.result as Cover | null | undefined) || []);
+      const page = covers.find((c) => c.isTop);
+      if (!page || frames.some((f) => f.result === false)) return null;
+      const inPicture = covers.filter((c) => c.isTop || page.frameInArea);
+      return inPicture.some((c) => c.unsure) ? null : { fieldsLeftOut: inPicture.some((c) => c.inArea) };
+    } finally {
+      if (looks.get(tabId) === options) looks.delete(tabId);
+    }
   };
   browser.tabs.onActivated.addListener(onActivated);
   browser.tabs.onDetached.addListener(onDetached);
   let screen: string;
-  let covers: Cover[] | null;
+  let after: Awaited<ReturnType<typeof look>>;
   try {
     if (!(await look(true)) || !(await isInFront()) || isOver()) return null;
     screen = await browser.tabs.captureVisibleTab(windowId, { format: "png" });
     // Again, because something can be typed or filled in at any moment.
-    covers = isOver() ? null : await look(false);
-    if (!covers || !(await isInFront()) || isOver()) return null;
+    after = isOver() ? null : await look(false);
+    if (!after || !(await isInFront()) || isOver()) return null;
   } finally {
     browser.tabs.onActivated.removeListener(onActivated);
     browser.tabs.onDetached.removeListener(onDetached);
   }
-  const image = await crop(screen, rect, dpr);
-  const frameInArea = covers.some((c) => c.isTop && c.frameInArea);
-  return { image, fieldsLeftOut: covers.some((c) => c.inArea && (c.isTop || frameInArea)) };
+  return { image: await crop(screen, rect, dpr), ...after };
 }
 
 // Fields for a card number are often in a frame of their own.

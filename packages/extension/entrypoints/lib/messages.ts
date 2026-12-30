@@ -73,13 +73,15 @@ export interface Replies {
 export type ToBackground =
   | { type: "load-checks" }
   | { type: "picture"; rect: { left: number; top: number; width: number; height: number }; dpr: number }
+  // What to hide for a picture that is being taken now. Asked in every frame.
+  | { type: "cover" }
   // Nobody waits for the pictures of this page any more. What was hidden for one shows again.
   | { type: "no-picture" };
 
 export interface Picture {
   // Null when there is none to be had.
   image: string | null;
-  // It has empty spaces where filled fields are.
+  // It has empty spaces where something was typed, or where the page shows a copy of it.
   fieldsLeftOut: boolean;
 }
 
