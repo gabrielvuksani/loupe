@@ -1,7 +1,13 @@
-import { isFailure, type ElementPacket } from "@loupe/engine";
-import { cautionHtml, count, escapeHtml, fixHtml, NO_PICTURE, nothingFailed, pictureIn, scoreHtml, severityHtml } from "./html";
+import { isFailure, type ElementPacket, type NoPicture } from "@loupe/engine";
+import { cautionHtml, count, escapeHtml, fixHtml, nothingFailed, pictureIn, scoreHtml, severityHtml } from "./html";
 
 export type PopoverState = { checking: string; problem?: string } | { packet: ElementPacket; before?: number; said?: string };
+
+// Also true once the person has added one. That one is only in the panel.
+const NO_PICTURE: Record<NoPicture, string> = {
+  typed: "Something is typed on this page, so loupe took no picture by itself.",
+  failed: "Chrome could not take a picture when this was picked.",
+};
 
 // The popover never sends anything to an agent. A page can move it or cover it to steal a click,
 // so the most it can do is copy, or try a fix on the page. Sending is in the side panel, and so is adding a
@@ -16,8 +22,8 @@ export function popoverHtml(state: PopoverState, connected: boolean): string {
   const role = p.a11y && p.a11y.role !== p.tag ? `<span class="role">${escapeHtml(p.a11y.role)}</span>` : "";
   const size = p.box ? `<p class="meta">${Math.round(p.box.width)} x ${Math.round(p.box.height)}px</p>` : "";
   const text = p.a11y?.name || p.text;
-  const taken = pictureIn(p);
-  const picture = taken ? `<img class="shot" alt="" src="${taken}">` : p.noPicture ? `<p class="hint">${NO_PICTURE[p.noPicture]} You can add one in loupe's side panel, when it is open.</p>` : "";
+  const taken = pictureIn(p.screenshot);
+  const picture = taken ? `<img class="shot" alt="" src="${taken}">` : p.noPicture ? `<p class="hint">${NO_PICTURE[p.noPicture]} The side panel can add one, when it is open.</p>` : "";
   const canPreview = p.findings.some((f) => isFailure(f) && f.fix);
   const failures = p.findings.filter(isFailure).length;
   const notes = p.findings.length - failures;

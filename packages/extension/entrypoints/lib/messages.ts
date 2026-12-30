@@ -16,11 +16,15 @@ export interface PagePick {
   // The score before a preview changed the element, and what came of that preview.
   before?: number;
   outcome?: PreviewOutcome;
-  // The person asked for the picture in the packet. Otherwise it is there because nothing was typed.
-  added?: true;
 }
 
-// What a page is doing now. The page tells the panel, never the other way round.
+// Something changed on a page. It does not say what: this can come late, when the page has moved on, so the panel
+// asks and goes by the answer.
+export interface PageNews {
+  type: "page-news";
+}
+
+// What a page is doing now. It only says so when the panel asks.
 export interface PageState {
   type: "page-state";
   page: PageId;
@@ -31,8 +35,6 @@ export interface PageState {
   // The kind of color blindness being shown, or "".
   vision: string;
   pick: PagePick | null;
-  // The person picked it just now. Otherwise it was there before.
-  justPicked?: true;
 }
 
 export interface Preview {
@@ -44,7 +46,8 @@ export interface Preview {
 
 // From the panel to a page. Every one gets a Reply.
 export type ToPage =
-  | { type: "sync"; connected: boolean; request: string }
+  // The request is for that one pick, which is the last the panel has heard of.
+  | { type: "sync"; connected: boolean; pick: string | null; request: string }
   | { type: "inspect"; on: boolean }
   | { type: "scan" }
   // Without a check it is something loupe's own browser found, and only the selector is known.
@@ -53,8 +56,8 @@ export type ToPage =
   | { type: "overflow" }
   | { type: "focus-order" }
   | { type: "vision"; cvd: string }
-  // One picture of that pick, whatever is typed on the page. Checking it again drops the picture.
-  | { type: "add-picture" | "drop-picture"; pick: string };
+  // One picture of that pick, whatever is typed on the page. Only the panel keeps it.
+  | { type: "add-picture"; pick: string };
 
 export interface Replies {
   sync: PageState;
@@ -71,8 +74,8 @@ export interface Replies {
   // `unsure` says why the order can be another one.
   "focus-order": PageState & { frames: boolean; unsure: string[] };
   vision: PageState;
-  "add-picture": PageState;
-  "drop-picture": PageState;
+  // Null when that pick was checked again meanwhile, or another one was made.
+  "add-picture": { image: string | null };
 }
 
 // From a page to the background.

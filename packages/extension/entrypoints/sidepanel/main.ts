@@ -1,7 +1,7 @@
-import { addressOf, elementPrompt, isFailure, pagePrompt, RequestTooLong, type Finding } from "@loupe/engine";
+import { addressOf, elementPrompt, isFailure, pagePrompt, RequestTooLong, type ElementPacket, type Finding } from "@loupe/engine";
 import { AnswerError, createBridgeClient, type BridgeState } from "../lib/bridge-client";
 import { count, renderInto } from "../lib/html";
-import { pageOf, type CheckId, type PagePick, type PageState, type Replies, type Reply, type ToPage } from "../lib/messages";
+import { pageOf, type CheckId, type PageNews, type PageState, type Replies, type Reply, type ToPage } from "../lib/messages";
 import { jobHtml, resultParts, type Job, type ResponsiveReport, type Result } from "../lib/panel-view";
 import { PREVIEW_SAYS, type PreviewOutcome } from "../lib/preview";
 
@@ -22,13 +22,13 @@ type Picked = Extract<Result, { kind: "element" }>;
 interface Tab {
   page?: string;
   address?: string;
-  // The one before that, on the same load of the page.
-  left?: string;
   inspecting: boolean;
   numbered: boolean;
   vision: string;
   // The last pick on this page. The panel may be showing something else.
   picked: Picked | null;
+  // The id of the last pick the page has told of, also when it is gone. Another one was made just now.
+  lastPick?: string;
   result: Result;
   // What the person wants done, by what it is for. Results come and go while a request stays.
   requests: Map<string, string>;
@@ -49,6 +49,12 @@ let link: BridgeState = "off";
 // its page goes away.
 let shared: { tab: number; picked: Picked } | null = null;
 const isShared = (result: Result): boolean => connected && shared?.picked === result;
+// What an agent gets of it: what the page has found, with the picture that the person added.
+function forAgent({ packet, added }: Picked): ElementPacket {
+  if (!added) return packet;
+  const { noPicture: _why, ...rest } = packet;
+  return { ...rest, screenshot: added };
+}
 
 const freshTab = (): Tab => ({ inspecting: false, numbered: false, vision: "", picked: null, result: { kind: "empty" }, requests: new Map(), turn: 0, moves: 0 });
 function tabFor(id: number): Tab {
@@ -89,6 +95,22 @@ function render(): void {
   if (request.value !== wanted) request.value = wanted;
   renderInto($("action"), parts.action, title);
   renderInto($("findings"), parts.findings, title);
+}
+
+// The one place where the panel comes to show something else. An added picture is out of sight then.
+function show(tab: Tab, result: Result): void {
+  if (tab.result.kind === "element" && tab.result !== result) setPicture(tab.result, null);
+  tab.result = result;
+}
+
+// The one place where an added picture comes and goes. Only the panel has it, so no page has to be asked.
+function setPicture(picked: Picked, image: string | null): void {
+  if (image) picked.added = image;
+  else if (picked.added) delete picked.added;
+  else return;
+  if (!isShared(picked) || link !== "connected") return;
+  const { screenshot, noPicture } = forAgent(picked);
+  void bridge.ask({ type: "picture", picture: { screenshot, noPicture } }).catch(() => {}); // sent again on reconnect
 }
 
 // On a narrow panel the results can start below what is on screen. Bring them up when they change.
@@ -200,9 +222,7 @@ async function check(loading: string, failed: string, work: (id: number, tab: Ta
   const [id, tab] = [tabId, tabFor(tabId)];
   const turn = ++tab.turn;
   const last = tab.result;
-  tab.result = { kind: "loading", text: loading };
-  // A picture that somebody added is out of sight now, so an agent does not get it any more.
-  if (last.kind === "element" && (last.added || last.isAdding)) void ask(id, { type: "drop-picture", pick: last.pick }).catch(() => {});
+  show(tab, { kind: "loading", text: loading });
   clearErrors();
   render();
   showResults();
@@ -210,7 +230,7 @@ async function check(loading: string, failed: string, work: (id: number, tab: Ta
   const result = await work(id, tab).catch((e: unknown) => problem(failed, e));
   if (turn !== tab.turn || tabs.get(id) !== tab) return;
   const words = finish(result, last);
-  tab.result = result;
+  show(tab, result);
   if ("url" in result && tab.address !== undefined && addressOf(result.url) !== tab.address) result.earlier = true;
   if (id !== tabId) return;
   render();
@@ -275,15 +295,9 @@ async function quick<M extends ToPage>(message: M, then: (reply: Replies[M["type
 }
 
 // ---------- the page says what it is doing ----------
-// It also does so by itself. When that is about the address the tab has just left, it comes too late, and the page
-// is asked again.
-function takeNews(id: number, state: PageState): void {
-  const { page, left } = tabFor(id);
-  if (page === state.page && left === addressOf(state.url)) void syncPage(id);
-  else onPageState(id, state);
-}
 function onPageState(id: number, state: PageState): void {
   const tab = tabFor(id);
+  const isKnown = tab.page === state.page;
   // A page that could not be checked had no loupe in it. This is another one, or that one at last.
   if ((tab.page !== undefined && tab.page !== state.page) || (tab.page === undefined && tab.result.kind === "problem")) startOver(id, tab);
   else if (tab.page === undefined) pageGone(id);
@@ -291,46 +305,40 @@ function onPageState(id: number, state: PageState): void {
   Object.assign(tab, { page: state.page, inspecting: state.inspecting, numbered: state.numbered, vision: state.vision });
   if (state.inspecting) holdLine(id);
   const { pick } = state;
+  // The app went somewhere else and came back at once, and the page has forgotten the pick.
+  if (!pick && tab.picked) hasMoved(id, tab);
+  // Not seen before, on a load of the page that the panel already knew.
+  const isNew = isKnown && pick !== null && pick.pick !== tab.lastPick;
+  if (pick) tab.lastPick = pick.pick;
   const news = pick !== null && pick.check !== tab.picked?.check;
   // A preview in the page's list checks the pick again too. The list stays then.
-  const takesOver = news && (state.justPicked || pick.outcome !== undefined || tab.result.kind === "empty" || tab.result.kind === "element");
+  const takesOver = news && (isNew || pick.outcome !== undefined || tab.result.kind === "empty" || tab.result.kind === "element");
   if (news) {
     const picked: Picked = { kind: "element", url: state.url, ...pick };
     tab.picked = picked;
     if (takesOver) {
       tab.turn++;
-      tab.result = picked;
+      show(tab, picked);
     }
     // Only a pick made just now takes over from another one.
-    if (state.justPicked || !shared || shared.tab === id) {
+    if (isNew || !shared || shared.tab === id) {
       shared = { tab: id, picked };
-      publish({ again: !state.justPicked });
+      publish({ again: !isNew });
     }
-  } else if (pick && tab.picked && pick.added !== tab.picked.added) changePicture(tab.picked, pick);
+  }
   if (id !== tabId) return;
   render();
   if (!takesOver) return;
   clearErrors();
   showResults();
-  if (state.justPicked) say(`Picked ${pick.packet.label ?? pick.packet.tag}.`);
+  if (isNew) say(`Picked ${pick.packet.label ?? pick.packet.tag}.`);
   else if (pick.outcome) say(PREVIEW_SAYS[pick.outcome]);
   void sync(); // so Copy in the page has the request too
 }
 
-// The same check of the same pick, with a picture that the person added or took out.
-function changePicture(picked: Picked, { packet, added }: PagePick): void {
-  picked.packet = packet;
-  if (added) picked.added = added;
-  else delete picked.added;
-  // loupe on this computer only takes it from the panel whose pick it has.
-  if (!isShared(picked) || link !== "connected") return;
-  const { screenshot, noPicture } = packet;
-  void bridge.ask({ type: "picture", picture: { screenshot, noPicture } }).catch(() => {}); // sent again on reconnect
-}
-
 // Another load of a page takes what was found with it. A check that is under way is for the new one.
 function startOver(id: number, tab: Tab): void {
-  Object.assign(tab, freshTab(), { page: undefined, address: undefined, left: undefined, turn: tab.turn, moves: tab.moves + 1, ...(tab.result.kind === "loading" ? { result: tab.result } : {}) });
+  Object.assign(tab, freshTab(), { page: undefined, address: undefined, lastPick: undefined, turn: tab.turn, moves: tab.moves + 1, ...(tab.result.kind === "loading" ? { result: tab.result } : {}) });
   forget(id);
   pageGone(id);
   if (id === tabId) happened++;
@@ -342,16 +350,17 @@ function movedTo(id: number, url: string): void {
   const tab = tabFor(id);
   const address = addressOf(url);
   if (tab.address === address) return;
-  if (tab.address !== undefined) {
-    tab.moves++;
-    if ("url" in tab.result) tab.result.earlier = true;
-    tab.picked = null;
-    forget(id);
-    pageGone(id);
-    if (id === tabId) happened++;
-    tab.left = tab.address;
-  }
+  if (tab.address !== undefined) hasMoved(id, tab);
   tab.address = address;
+}
+function hasMoved(id: number, tab: Tab): void {
+  tab.moves++;
+  if (tab.result.kind === "element") setPicture(tab.result, null);
+  if ("url" in tab.result) tab.result.earlier = true;
+  tab.picked = null;
+  forget(id);
+  pageGone(id);
+  if (id === tabId) happened++;
 }
 
 // While this line is open the page may keep picking. Closing the panel cuts it.
@@ -381,7 +390,7 @@ async function syncPage(id: number): Promise<void> {
   const { tab, moves } = asked;
   try {
     const wanted = requestFor(id, tab.picked);
-    const reply = (await browser.tabs.sendMessage(id, { type: "sync", connected, request: wanted } satisfies ToPage)) as Reply<PageState>;
+    const reply = (await browser.tabs.sendMessage(id, { type: "sync", connected, pick: tab.picked?.pick ?? null, request: wanted } satisfies ToPage)) as Reply<PageState>;
     if ("ok" in reply) takeState(id, asked, reply.ok);
   } catch {
     if (tab.moves !== moves) return;
@@ -439,7 +448,7 @@ function forget(id: number): void {
 // `again` is for a pick that was there before: loupe keeps what another panel may have shared since.
 function publish({ again = false } = {}): void {
   if (link !== "connected" || (again && !shared)) return;
-  void bridge.ask({ type: "select", packet: shared?.picked.packet ?? null, request: shared ? requestFor(shared.tab, shared.picked) : undefined, again }).catch(() => {}); // sent again on reconnect
+  void bridge.ask({ type: "select", packet: shared && forAgent(shared.picked), request: shared ? requestFor(shared.tab, shared.picked) : undefined, again }).catch(() => {}); // sent again on reconnect
 }
 
 function clearErrors(): void {
@@ -493,13 +502,16 @@ async function preview(result: Extract<Result, { check: CheckId }>, { selector, 
   if (result.kind === "page" && outcome && outcome !== "not found" && id === tabId && tab.result === result) await scan(outcome);
 }
 
-async function askForPicture(picked: Picked, type: "add-picture" | "drop-picture"): Promise<void> {
+async function addPicture(picked: Picked): Promise<void> {
   if (picked.isAdding) return;
-  picked.isAdding = type === "add-picture";
+  const tab = tabFor(tabId);
+  picked.isAdding = true;
   const slow = setTimeout(render, PICTURE_WORD_MS);
-  await quick({ type, pick: picked.pick }, ({ pick }) => {
-    if (pick?.pick !== picked.pick || Boolean(pick.added) !== (type === "add-picture")) return null;
-    return type === "drop-picture" ? "Picture taken out." : isShared(picked) ? "Picture added. An agent that asks gets it." : "Picture added. Only you see it.";
+  await quick({ type: "add-picture", pick: picked.pick }, ({ image }) => {
+    // The panel shows something else by now, or the app has moved on. Then nobody would see what an agent gets.
+    if (!image || tab.result !== picked || picked.earlier) return null;
+    setPicture(picked, image);
+    return isShared(picked) ? "Picture added. An agent that asks gets it." : "Picture added. Only you see it.";
   });
   clearTimeout(slow);
   picked.isAdding = false;
@@ -524,7 +536,12 @@ document.addEventListener("click", (e) => {
     void quick({ type: "locate", selector: selector!, ...(check ? { check } : {}) }, ({ found }) => ({ shown: done, hidden: "That element is hidden at this window size, so there is nothing to outline.", gone: PREVIEW_SAYS["not found"] })[found]);
   }
   if (action === "preview" && "check" in result && finding?.fix) void preview(result, finding);
-  if ((action === "add-picture" || action === "drop-picture") && result.kind === "element") void askForPicture(result, action);
+  if (action === "add-picture" && result.kind === "element") void addPicture(result);
+  if (action === "drop-picture" && result.kind === "element") {
+    setPicture(result, null);
+    render();
+    say("Picture taken out.");
+  }
 });
 // A held key presses a button over and over, and these two take turns in one place.
 document.addEventListener("keydown", (e) => {
@@ -610,9 +627,10 @@ if (savedAgent) {
   agent = savedAgent.value;
 }
 
-browser.runtime.onMessage.addListener((message: PageState, sender) => {
-  // Other windows have their own panel.
-  if (message.type === "page-state" && sender.tab?.id !== undefined && sender.tab.windowId === windowId) takeNews(sender.tab.id, message);
+// What a page says by itself can come late, so nothing in it counts. The page is asked, and an answer from before a
+// move is known by takeState. Other windows have their own panel.
+browser.runtime.onMessage.addListener((message: PageNews, sender) => {
+  if (message.type === "page-news" && sender.tab?.id !== undefined && sender.tab.windowId === windowId) void syncPage(sender.tab.id);
   return undefined;
 });
 browser.tabs.onActivated.addListener((info) => {

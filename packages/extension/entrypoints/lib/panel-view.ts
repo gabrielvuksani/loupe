@@ -1,5 +1,5 @@
-import { addressOf, isFailure, type Audit, type Finding, type ProfileDelta } from "@loupe/engine";
-import { cautionHtml, count, escapeHtml, fixHtml, NO_PICTURE, nothingFailed, pictureIn, scoreHtml, severityHtml } from "./html";
+import { addressOf, isFailure, type Audit, type Finding, type NoPicture, type ProfileDelta } from "@loupe/engine";
+import { cautionHtml, count, escapeHtml, fixHtml, nothingFailed, pictureIn, scoreHtml, severityHtml } from "./html";
 import type { CheckId, PagePick } from "./messages";
 
 export interface ResponsiveReport {
@@ -15,8 +15,8 @@ export type Result =
   | { kind: "loading"; text: string }
   | { kind: "problem"; title: string; detail: string }
   | ({ kind: "page"; audit: Audit; address: string; before?: number } & Found)
-  // `isAdding` while the picture that somebody asked for is being taken.
-  | ({ kind: "element"; isAdding?: boolean } & PagePick & Found)
+  // `added` is the picture that the person asked for, and `isAdding` while it is being taken.
+  | ({ kind: "element"; added?: string; isAdding?: boolean } & PagePick & Found)
   | { kind: "responsive"; report: ResponsiveReport; url: string; earlier?: boolean };
 
 interface Found {
@@ -34,6 +34,10 @@ export interface Mode {
 }
 
 const SHOWN_FIRST = 3;
+const NO_PICTURE: Record<NoPicture, string> = {
+  typed: "No picture yet. Something is typed on this page, and a picture would show it.",
+  failed: "No picture yet. Chrome could not take one when this was picked.",
+};
 
 // What is under "Results", in the order it is read. The request box sits between summary and action.
 export interface ResultParts {
@@ -90,10 +94,9 @@ function card(title: string, score: string, about: string): string {
 // A picture that is there because nothing was typed needs no word. One that a person asked for is shown to them,
 // with what happens to it. Both buttons are the same place for the keyboard, so focus stays when one becomes the other.
 function pictureCard({ packet, added, isAdding }: Extract<Result, { kind: "element" }>, { connected, isShared }: Mode): string {
-  const taken = pictureIn(packet);
+  const taken = pictureIn(added);
   const button = (action: string, words: string, more = ""): string => `<div class="buttons"><button class="act" data-do="${action}" data-key="picture"${more}>${words}</button></div>`;
   if (!taken) return packet.noPicture ? `<div class="card"><p class="sub">${NO_PICTURE[packet.noPicture]}</p>${isAdding ? button("add-picture", "Taking a picture", ` aria-disabled="true"`) : button("add-picture", "Add a picture")}</div>` : "";
-  if (!added) return "";
   const goes = isShared
     ? "An agent that asks gets this picture, as you see it."
     : `Only you see this picture, and copying leaves it out. ${connected ? "To share it with an agent, pick this element again." : "In Connected, an agent that asks gets it."}`;

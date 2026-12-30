@@ -1,7 +1,7 @@
-import { addressOf, childrenOf, elementPrompt, holdsPage, isFailure, isInside, isShown, nothingSeen, own, rememberOpeners, seenElement, textOf, type ElementPacket, type NoPicture, type Seen } from "@loupe/engine";
+import { addressOf, childrenOf, elementPrompt, holdsPage, isFailure, isInside, isShown, nothingSeen, own, rememberOpeners, seenElement, textOf, type ElementPacket, type Seen } from "@loupe/engine";
 import type { AppliedChange, InPage } from "@loupe/engine/in-page";
 import { simulate } from "./lib/color-vision";
-import { replyWith, type CheckId, type PageState, type Picture, type Preview, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
+import { replyWith, type CheckId, type PageNews, type PageState, type Picture, type Preview, type Replies, type Reply, type ToBackground, type ToPage } from "./lib/messages";
 import { createOverlay } from "./lib/overlay";
 import { popoverHtml, type PopoverState } from "./lib/popover-view";
 import { PREVIEW_SAYS, previewOutcome, verdictOn, type PreviewOutcome, type Tried } from "./lib/preview";
@@ -25,15 +25,14 @@ interface Picked {
   id: string;
   el: Element;
   check: Check;
-  // Null until the check is done.
-  packet: ElementPacket | null;
+  packet: ElementPacket;
+  // What the person typed for it in the panel. Copy takes it along.
+  request: string;
   // After a preview: the score before it, and what came of it.
   before?: number;
   outcome?: PreviewOutcome;
   // Why the last button did not do what it says.
   refused?: string;
-  // The person asked for the picture that is in the packet now. `why` there was none before.
-  added?: { why: NoPicture };
 }
 // Fixes that were just tried on the picked element.
 interface Attempt {
@@ -64,18 +63,18 @@ export default defineContentScript({
     let hovered: Element | null = null;
     // The Tab key was pressed, and focus has not moved since.
     let tabbing = false;
+    // The last pick that was finished. It stays until another one is, or until the app moves on.
     let picked: Picked | null = null;
+    // The one that is being checked, or that could not be. Only the popover is about it.
+    let unfinished: Pick<Picked, "el" | "check"> | null = null;
     let scanned: Check | null = null;
     let checksMade = 0;
-    // Counts picks, so a slow answer about an earlier one is dropped.
+    // Counts what happened to the finished pick, so a slow answer about how it was before is dropped.
     let turn = 0;
-    // The same for pictures the person asks for.
-    let pictureTurn = 0;
     let picturesAsked = 0;
     let returnFocus: HTMLElement | null = null;
     let previewing = false;
     let connected = false;
-    let request = "";
     let numbered = false;
     let vision = "";
 
@@ -90,13 +89,13 @@ export default defineContentScript({
 
     function state(): PageState {
       let pick: PageState["pick"] = null;
-      if (picked?.packet && isHere(picked.check)) {
-        const { id, check, packet, before, outcome, added } = picked;
-        pick = { pick: id, check: check.id, packet, ...(before === undefined ? {} : { before }), ...(outcome ? { outcome } : {}), ...(added ? { added: true } : {}) };
+      if (picked) {
+        const { id, check, packet, before, outcome } = picked;
+        pick = { pick: id, check: check.id, packet, ...(before === undefined ? {} : { before }), ...(outcome ? { outcome } : {}) };
       }
       return { type: "page-state", page, url: location.href, inspecting, numbered, vision, pick };
     }
-    const tellPanel = (more: Pick<PageState, "justPicked"> = {}): void => void browser.runtime.sendMessage({ ...state(), ...more }).catch(() => {}); // no panel is open
+    const tellPanel = (): void => void browser.runtime.sendMessage({ type: "page-news" } satisfies PageNews).catch(() => {}); // no panel is open
 
     async function background<T>(message: ToBackground): Promise<T> {
       const reply = (await browser.runtime.sendMessage(message)) as Reply<T>;
@@ -215,25 +214,28 @@ export default defineContentScript({
     async function pick(el: Element): Promise<void> {
       if (!overlay.isPopoverOpen()) returnFocus = document.activeElement as HTMLElement | null;
       overlay.closePopover();
-      request = ""; // it was about the pick before
-      const mine = ++turn;
       const check = newCheck();
-      picked = { id: check.id, el, check, packet: null };
+      const mine = (unfinished = { el, check });
+      const isWanted = (): boolean => unfinished === mine;
       const name = shared.__loupe?.describe(el).label ?? own(el).localName;
       const checking = (): void => draw({ checking: name });
       // Before the popover opens, so it does not come and go.
-      const picture = await pictureOf(el, () => mine === turn, { meanwhile: checking });
-      if (mine !== turn) return;
+      const picture = await pictureOf(el, isWanted, { meanwhile: checking });
+      if (!isWanted()) return;
       checking();
+      let packet: ElementPacket;
       try {
-        const packet = await (await checks()).inspect(el, check.seen);
-        if (mine !== turn) return;
-        picked = { ...picked, packet: withPicture(packet, picture) };
-        drawPacket();
-        tellPanel({ justPicked: true });
+        packet = await (await checks()).inspect(el, check.seen);
       } catch (e) {
-        if (mine === turn) draw({ checking: name, problem: `This could not be checked. ${reason(e)}` });
+        if (isWanted()) draw({ checking: name, problem: `This could not be checked. ${reason(e)}` });
+        return;
       }
+      if (!isWanted()) return;
+      unfinished = null;
+      turn++;
+      picked = { id: check.id, el, check, packet: withPicture(packet, picture), request: "" };
+      drawPacket();
+      tellPanel();
     }
 
     // The same pick, after fixes were tried on it. The popover shows it when it is open.
@@ -252,6 +254,7 @@ export default defineContentScript({
         el,
         check,
         packet: withPicture(packet, picture),
+        request: picked.request,
         // A higher score means nothing when the check could not decide.
         ...(before === undefined || outcome === "not checked" ? {} : { before }),
         ...(outcome ? { outcome } : {}),
@@ -261,7 +264,7 @@ export default defineContentScript({
       tellPanel();
     }
 
-    const withPicture = ({ screenshot: _before, noPicture: _why, ...packet }: ElementPacket, picture: Picture): ElementPacket =>
+    const withPicture = (packet: ElementPacket, picture: Picture): ElementPacket =>
       picture.image === null ? { ...packet, noPicture: picture.why } : { ...packet, screenshot: picture.image };
     const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -305,40 +308,41 @@ export default defineContentScript({
       });
 
     function draw(popover: PopoverState): void {
-      if (picked) overlay.openPopover(picked.el, picked.packet?.label ?? "checking", popoverHtml(popover, connected));
+      const about = unfinished ?? picked;
+      if (about) overlay.openPopover(about.el, "packet" in popover ? (popover.packet.label ?? popover.packet.tag) : "checking", popoverHtml(popover, connected));
     }
-    // Brings the popover up to date. It never opens one that is closed.
+    // Brings the popover up to date. It never opens one that is closed, or one that is about another pick by now.
     function drawPacket(): void {
-      if (!picked?.packet || !overlay.isPopoverOpen()) return;
+      if (unfinished || !picked || !overlay.isPopoverOpen()) return;
       const said = blocked ? BLOCKED : (picked.refused ?? (picked.outcome && PREVIEW_SAYS[picked.outcome]));
-      draw({ ...picked, packet: picked.packet, ...(said ? { said } : {}) });
+      draw({ ...picked, ...(said ? { said } : {}) });
     }
 
+    // A pick that is still being checked is called off with it. The one before stays picked.
     function closePopover(): void {
+      unfinished = null;
       const wasOpen = overlay.isPopoverOpen();
       overlay.closePopover();
       overlay.measure(null);
       if (wasOpen && returnFocus) own(returnFocus).focus({ preventScroll: true });
-      // A pick that is still being checked is called off. One that is checked stays picked.
-      if (picked && !picked.packet) forgetPick();
-    }
-    function forgetPick(): void {
-      turn++;
-      picked = null;
     }
 
-    // The app moved on, so what was picked is on a page that is no longer there.
+    // The app moved on, so what was picked is on a page that is no longer there. It can come back to that address at
+    // once, and Chrome does not say so. So the page does.
     navigation.addEventListener("currententrychange", () => {
-      if (!picked || isHere(picked.check)) return;
-      forgetPick();
+      const last = unfinished ?? picked;
+      if (!last || isHere(last.check)) return;
+      turn++;
+      picked = null;
       closePopover();
+      tellPanel();
     });
 
     // ---------- the popover's buttons ----------
     function onPopoverAction(action: string, button: HTMLElement): void {
       if (action === "close") return closePopover();
-      const packet = picked?.packet;
-      if (!packet) return;
+      if (unfinished || !picked) return;
+      const { id, packet, request } = picked;
       if (action === "copy") {
         try {
           void copy(elementPrompt(packet, request)).then((ok) => flash(button, ok ? "Copied" : "Could not copy"));
@@ -350,7 +354,9 @@ export default defineContentScript({
       if (action !== "preview" || previewing) return;
       previewing = true;
       void previewAll(packet)
-        .catch(refuse)
+        .catch((e: unknown) => {
+          if (picked?.id === id) refuse(e);
+        })
         .finally(() => (previewing = false));
     }
 
@@ -404,35 +410,18 @@ export default defineContentScript({
       const after = nothingSeen();
       const outcome = previewOutcome(applied, await (await checks()).inspect(el, after), verdictOn(tried, after));
       checkFor(fix.check); // the change can have made the app move on
-      if (picked?.packet && isInside(el, picked.el)) await checkAgain({ before: outcome === "not checked" ? undefined : (picked.packet.score ?? undefined), applied: [], tried: [] });
+      if (picked && isInside(el, picked.el)) await checkAgain({ before: outcome === "not checked" ? undefined : (picked.packet.score ?? undefined), applied: [], tried: [] });
       return { outcome };
     }
 
-    // One picture of that pick, as the screen shows it. A new check of it, or a new pick, comes without.
-    async function addPicture(pick: string): Promise<PageState> {
-      const { el } = picturedPick(pick);
-      const [mine, asked] = [turn, ++pictureTurn];
-      const isWanted = (): boolean => mine === turn && asked === pictureTurn;
-      const picture = await pictureOf(el, isWanted, { byPerson: true });
-      // It was checked again or taken out meanwhile.
-      if (!isWanted()) return state();
-      const now = picturedPick(pick);
+    // One picture of that pick, as the screen shows it, for the panel to keep. The page has nothing to take back.
+    async function pictureFor(pick: string): Promise<Replies["add-picture"]> {
+      if (picked?.id !== pick) throw new Error(CHANGED);
+      const mine = turn;
+      const picture = await pictureOf(picked.el, () => mine === turn, { byPerson: true });
+      if (mine !== turn) return { image: null };
       if (picture.image === null) throw new Error("The picture could not be taken. Make sure the element is in view on the page, and try again.");
-      picked = { ...now, packet: withPicture(now.packet, picture), added: { why: now.added?.why ?? now.packet.noPicture ?? "failed" } };
-      drawPacket();
-      return state();
-    }
-    function dropPicture(pick: string): PageState {
-      const { added, ...now } = picturedPick(pick);
-      pictureTurn++; // also one that is being taken
-      if (added) picked = { ...now, packet: withPicture(now.packet, { image: null, why: added.why }) };
-      drawPacket();
-      return state();
-    }
-    function picturedPick(pick: string): Picked & { packet: ElementPacket } {
-      if (picked?.id !== pick || !picked.packet) throw new Error(CHANGED);
-      checkFor(picked.check.id);
-      return { ...picked, packet: picked.packet };
+      return picture;
     }
 
     async function locate(selector: string, check?: CheckId): Promise<Replies["locate"]> {
@@ -474,8 +463,11 @@ export default defineContentScript({
     async function answer(message: ToPage): Promise<unknown> {
       switch (message.type) {
         case "sync":
-          if (picked && message.request !== request) delete picked.refused;
-          ({ connected, request } = message);
+          connected = message.connected;
+          if (picked?.id === message.pick && picked.request !== message.request) {
+            picked.request = message.request;
+            delete picked.refused;
+          }
           drawPacket();
           return state();
         case "inspect":
@@ -500,9 +492,7 @@ export default defineContentScript({
           if (!picturesAsked) simulate(vision);
           return state();
         case "add-picture":
-          return addPicture(message.pick);
-        case "drop-picture":
-          return dropPicture(message.pick);
+          return pictureFor(message.pick);
       }
     }
 

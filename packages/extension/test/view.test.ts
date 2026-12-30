@@ -66,10 +66,10 @@ describe("the popover", () => {
 
   it("says why there is no picture and where to add one, and has no button for it, since a page could steal the click", () => {
     const html = popoverHtml({ packet: packet({ noPicture: "typed" }) }, true);
-    expect(read(html)).toContain("No picture yet. Something is typed on this page, and a picture would show it. You can add one in loupe's side panel, when it is open.");
+    expect(read(html)).toContain("Something is typed on this page, so loupe took no picture by itself. The side panel can add one, when it is open.");
     expect(buttons(html)).toEqual(["close", "copy", "preview"]);
-    expect(read(popoverHtml({ packet: packet({ noPicture: "failed" }) }, false))).toContain("No picture yet. Chrome could not take one when this was picked. You can add one");
-    expect(read(popoverHtml({ packet: packet({ screenshot: "data:image/png;base64,AA" }) }, true))).not.toMatch(/picture yet/);
+    expect(read(popoverHtml({ packet: packet({ noPicture: "failed" }) }, false))).toContain("Chrome could not take a picture when this was picked. The side panel can add one, when it is open.");
+    expect(read(popoverHtml({ packet: packet({ screenshot: "data:image/png;base64,AA" }) }, true))).not.toMatch(/took no picture|could not take/);
   });
 
   it("says how serious each problem is in words, and shows a better score after a preview", () => {
@@ -206,29 +206,29 @@ describe("the picture in the panel", () => {
   });
 
   it("shows one that was added, says who gets it, and can take it out", () => {
-    const shared = summary({ screenshot: PICTURE }, { added: true });
+    const shared = summary({ noPicture: "typed" }, { added: PICTURE });
     expect(shared).toContain(`src="${PICTURE}"`);
     expect(read(shared)).toMatch(/An agent that asks gets this picture, as you see it\. Take it out , the picture$/);
     expect(buttons(shared)).toEqual(["drop-picture"]);
-    const alone = read(summary({ screenshot: PICTURE }, { added: true }, offline));
+    const alone = read(summary({ noPicture: "typed" }, { added: PICTURE }, offline));
     expect(alone).toContain("Only you see this picture, and copying leaves it out.");
     expect(alone).not.toContain("An agent that asks gets this picture");
     // Connected, and what an agent gets was picked in another tab since.
-    const unshared = read(summary({ screenshot: PICTURE }, { added: true }, { ...online, isShared: false }));
+    const unshared = read(summary({ noPicture: "typed" }, { added: PICTURE }, { ...online, isShared: false }));
     expect(unshared).toContain("Only you see this picture, and copying leaves it out. To share it with an agent, pick this element again.");
   });
 
   it("says nothing about one that came by itself, or about an earlier page", () => {
     expect(summary({ screenshot: PICTURE })).not.toMatch(/picture|<img/i);
-    for (const more of [{ earlier: true }, { earlier: true, added: true as const }]) {
+    for (const more of [{ earlier: true }, { earlier: true, added: PICTURE }]) {
       expect(summary({ noPicture: "typed" }, more) + summary({ screenshot: PICTURE }, more)).not.toMatch(/add-picture|drop-picture|<img/);
     }
   });
 
   it("draws nothing but a picture, and escapes its name", () => {
-    expect(summary({ screenshot: "https://x.test/spy.png" }, { added: true })).not.toContain("<img");
-    expect(summary({ screenshot: `${PICTURE}" onerror="alert(1)` }, { added: true })).toContain(`src="${PICTURE}&quot; onerror=&quot;alert(1)"`);
-    expect(summary({ screenshot: PICTURE, label: `"><b id=x>` }, { added: true })).not.toContain("<b id=x>");
+    expect(summary({ noPicture: "typed" }, { added: "https://x.test/spy.png" })).not.toContain("<img");
+    expect(summary({ noPicture: "typed" }, { added: `${PICTURE}" onerror="alert(1)` })).toContain(`src="${PICTURE}&quot; onerror=&quot;alert(1)"`);
+    expect(summary({ noPicture: "typed", label: `"><b id=x>` }, { added: PICTURE })).not.toContain("<b id=x>");
   });
 });
 

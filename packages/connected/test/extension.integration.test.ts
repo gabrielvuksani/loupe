@@ -180,6 +180,12 @@ const pick = async (page: Page, panel: Page, selector: string, label: string | R
 const wish = (panel: Page) => panel.getByLabel("What do you want changed?");
 // Everything the daemon was given, in order.
 const shared = (): [string | undefined, string | null] => [store.get()?.selector, store.getRequest()];
+// Asks the page of the test something, as the panel does.
+const askPage = (panel: Page, message: object): Promise<{ ok?: { pick: { pick: string } | null }; error?: string }> =>
+  panel.evaluate(async ([address, message]) => {
+    const { tabs } = (globalThis as unknown as { chrome: { tabs: { query(q: object): Promise<Array<{ id: number }>>; sendMessage(id: number, m: unknown): Promise<never> } } }).chrome;
+    return tabs.sendMessage((await tabs.query({ url: address }))[0]!.id, message);
+  }, [`${site.url}/*`, message] as const);
 const copied = (page: Page): Promise<string> => page.evaluate(() => navigator.clipboard.readText());
 
 describe("a page can never start an agent", () => {
@@ -1804,37 +1810,170 @@ describe("nothing leaks", () => {
   });
 });
 
-// A page says by itself when something changes there. Here that comes after Chrome has said that the app moved on.
-it.each(["the pick", "a scan"])("late news from the page before does not bring its pick back to an agent, with %s in the panel", async (shown) => {
+// A page only rings when something changes there. That can come after Chrome has said that the app moved on, once or
+// more often, and here it brings along everything the page has ever said. Nobody may go by that.
+const MOVES: Record<string, string> = {
+  "went on": `history.pushState({}, "", "/form-2")`,
+  "went on twice": `history.pushState({}, "", "/form-2"); setTimeout(() => history.replaceState({}, "", "/form-2?tab=1"), 200)`,
+  "came back at once": `history.pushState({}, "", "/form-2"); history.replaceState({}, "", "/form")`,
+};
+it.each(Object.keys(MOVES).flatMap((move) => ["the pick", "a scan"].map((shown) => [move, shown] as const)))("late news from before the app %s does not bring its pick back to an agent, with %s in the panel", async (move, shown) => {
   const { page, panel } = await open("/form");
   await connectPanel(panel, project);
-  await panel.evaluate(`chrome.runtime.onMessage.addListener((m) => void (m.type === "page-state" && m.pick && (globalThis.heard = m)))`);
   await page.bringToFront();
   await inspect(panel);
   await page.click("h1");
   await expect.poll(() => store.get()?.tag).toBe("h1");
-  const old = await panel.evaluate<string>("JSON.stringify(heard)");
+  const old = JSON.stringify({ ...(await askPage(panel, { type: "vision", cvd: "" })).ok, justPicked: true, type: "page-news" });
+  expect(old).toContain('"tag":"h1"');
   if (shown === "a scan") {
     await panel.getByRole("button", { name: "Scan page" }).click();
     await expect.poll(() => panel.locator("#status").innerText()).toMatch(/^Checked/);
   }
-  await page.evaluate(() => history.pushState({}, "", "/form-2"));
+  await page.evaluate(MOVES[move]!);
   await expect.poll(() => store.get()).toBeNull();
+  await page.waitForTimeout(400);
   const shared: unknown[] = [];
   const real = store.set;
   store.set = (packet) => (shared.push(packet?.tag), real(packet));
   onTestFinished(() => void (store.set = real));
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
-  await worker.evaluate(`chrome.tabs.query({ url: "*://*/form-2" }).then(([tab]) => chrome.scripting.executeScript({ target: { tabId: tab.id }, func: (m) => chrome.runtime.sendMessage(JSON.parse(m)).catch(() => {}), args: [${JSON.stringify(old)}] }))`);
+  await worker.evaluate(`chrome.tabs.query({ url: "*://*/form*" }).then(([tab]) => chrome.scripting.executeScript({ target: { tabId: tab.id }, func: (m) => chrome.runtime.sendMessage(JSON.parse(m)).catch(() => {}), args: [${JSON.stringify(old)}] }))`);
   await panel.waitForTimeout(800);
   expect([shared, store.get()]).toEqual([[], null]);
   // The page is asked instead, and the next pick works as always.
   await page.click("h1");
   await expect.poll(() => store.get()?.tag).toBe("h1");
+  await expect.poll(() => panel.locator("#status").innerText()).toBe("Picked h1.");
+});
+
+it("two picks right after each other are both a new pick, and take over from a scan", async () => {
+  const { page, panel } = await open("/filled");
+  await connectPanel(panel, project);
+  await page.bringToFront();
+  await scan(panel);
+  await inspect(panel);
+  const said: string[] = [];
+  await panel.exposeFunction("saying", (text: string) => void said.push(text));
+  await panel.evaluate(`new MutationObserver(() => saying(document.getElementById("status").textContent)).observe(document.getElementById("status"), { childList: true, characterData: true, subtree: true })`);
+  // The popover opens under what was picked, so the upper one comes second.
+  await page.click("p");
+  await expect.poll(() => said).toContain("Picked p.");
+  await page.click("h1");
+  await expect.poll(() => said).toContain("Picked h1.");
+  expect([await panel.locator("#summary h3").innerText(), store.get()?.tag]).toEqual(["h1", "h1"]);
+});
+
+// Has loupe's next check of an element wait, or do something else, in the page.
+async function nextCheck(page: Page, how: string): Promise<void> {
+  const loupe = await scriptOf(page);
+  await loupe(`(async () => { while (!globalThis.__loupe) await new Promise((r) => setTimeout(r, 20)); const real = __loupe.inspect; __loupe.inspect = async (...a) => { __loupe.inspect = real; ${how} return real(...a); }; })()`);
+}
+const HELD = "await new Promise((r) => (globalThis.goOn = r));";
+const goOn = async (page: Page): Promise<unknown> => (await scriptOf(page))("goOn()");
+
+describe("a pick that is not finished takes nothing away", () => {
+  const line = (panel: Page): Promise<string> => panel.locator("#status").innerText();
+  // The one before is finished, with a request and a picture that the person added.
+  async function begin(): Promise<Awaited<ReturnType<typeof open>>> {
+    const opened = await open("/filled");
+    const { page, panel } = opened;
+    await page.fill("input", "4111 1111");
+    await connectPanel(panel, project);
+    await pick(page, panel, "p", "p");
+    await wish(panel).fill("Make it darker");
+    await expect.poll(() => store.getRequest()).toBe("Make it darker");
+    await page.waitForTimeout(1100);
+    await panel.getByRole("button", { name: "Add a picture" }).click();
+    await expect.poll(() => store.get()?.screenshot).toBeTruthy();
+    return opened;
+  }
+
+  it.each([
+    ["is called off with Escape", HELD, (page: Page) => page.keyboard.press("Escape")],
+    ["is called off with Close", HELD, (_page: Page, _panel: Page, popover: Popover) => popover.press("close")],
+    ["is called off with Stop inspecting", HELD, (_page: Page, panel: Page) => panel.locator("#inspect").click()],
+    ["fails", `throw new Error("not now");`, (_page: Page, _panel: Page, popover: Popover) => popover.waitFor(/could not be checked\. not now/)],
+  ])("when it %s, the one before stays, with its request, its picture and its buttons", async (_name, how, end) => {
+    const { page, panel, popover } = await begin();
+    const before = store.get();
+    await nextCheck(page, how);
+    await page.click("h1");
+    await popover.waitFor(/Checking|could not be checked/);
+    await end(page, panel, popover);
+    if (how === HELD) {
+      await expect.poll(() => popover.text()).toBe("");
+      await goOn(page);
+      await page.waitForTimeout(400);
+      // The earlier one does not open again by itself either.
+      expect(await popover.text()).toBe("");
+    } else {
+      // Typing for the earlier one must not draw it into the popover that is about this one.
+      await wish(panel).fill("Make it black");
+      await page.waitForTimeout(500);
+      expect(await popover.text()).toMatch(/^h1 .*could not be checked/);
+      await wish(panel).fill("Make it darker");
+      await expect.poll(() => store.getRequest()).toBe("Make it darker");
+    }
+    expect([store.get(), store.getRequest(), await panel.locator("#summary h3").innerText(), await wish(panel).inputValue()]).toEqual([before, "Make it darker", "p", "Make it darker"]);
+    await panel.locator("#findings [data-do=locate]").click();
+    await expect.poll(() => line(panel)).toBe("Outlined on the page.");
+    await panel.getByRole("button", { name: "Take it out" }).click();
+    await expect.poll(() => [store.get()?.screenshot, store.get()?.noPicture]).toEqual([undefined, "typed"]);
+    await panel.locator("#findings [data-do=preview]").click();
+    await expect.poll(() => line(panel)).toMatch(/^Fixed on the page/);
+    expect(store.getRequest()).toBe("Make it darker");
+  });
+
+  it.each([true, false])("a preview and a picture of the one before still count when it is called off, and not when it is finished (called off: %s)", async (isCalledOff) => {
+    const { page, panel, popover } = await begin();
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+    onTestFinished(() => worker.evaluate("chrome.tabs.captureVisibleTab = take"));
+    await worker.evaluate("globalThis.take = chrome.tabs.captureVisibleTab; chrome.tabs.captureVisibleTab = async (...a) => { const image = await take(...a); await new Promise((r) => setTimeout(r, 1500)); return image; }");
+    // First the preview. Its check is held, and the one of the next pick is not.
+    await nextCheck(page, HELD);
+    await popover.press("preview");
+    await page.waitForTimeout(300);
+    const next = async (): Promise<void> => {
+      if (isCalledOff) await nextCheck(page, "await new Promise((r) => setTimeout(r, 1500));");
+      await page.click("h1");
+      await popover.waitFor(isCalledOff ? /Checking/ : /^h1 .*Copy for your agent/);
+      if (isCalledOff) await page.keyboard.press("Escape");
+    };
+    const last = isCalledOff ? "p" : "h1";
+    await next();
+    await goOn(page);
+    if (isCalledOff) await expect.poll(() => line(panel)).toMatch(/^Fixed on the page/);
+    else await page.waitForTimeout(600);
+    expect([store.get()?.tag, await panel.locator("#summary h3").innerText(), store.get()?.screenshot]).toEqual([last, last, undefined]);
+    // Then the picture.
+    await page.waitForTimeout(1100);
+    await panel.getByRole("button", { name: "Add a picture" }).click();
+    await page.waitForTimeout(200);
+    await (isCalledOff ? next() : page.click("p"));
+    await panel.waitForTimeout(2500);
+    expect([store.get()?.tag, Boolean(store.get()?.screenshot)]).toEqual(["p", isCalledOff]);
+    expect(await panel.locator("#summary img").count()).toBe(isCalledOff ? 1 : 0);
+  });
+
+  it("one that is under way when the app moves on is called off, also when there was none before", async () => {
+    const { page, panel, popover } = await open("/filled");
+    await inspect(panel);
+    await nextCheck(page, HELD);
+    await page.click("h1");
+    await popover.waitFor(/Checking/);
+    await page.evaluate(() => history.pushState({}, "", "/filled?tab=2"));
+    await expect.poll(() => popover.text()).toBe("");
+    await goOn(page);
+    await page.waitForTimeout(400);
+    expect([await popover.text(), await panel.locator("#summary h3").count()]).toEqual(["", 0]);
+  });
 });
 
 describe("a picture of a page with something typed on it", () => {
   const NONE = "No picture yet. Something is typed on this page, and a picture would show it.";
+  // In the page, and as true once a picture was added. That one is only in the panel.
+  const ASIDE = "Something is typed on this page, so loupe took no picture by itself. The side panel can add one, when it is open.";
   const AGENT = "There is no picture of it, because something is typed on the page and the user has not added one.";
   const add = (panel: Page) => panel.getByRole("button", { name: "Add a picture" });
   const takeOut = (panel: Page) => panel.getByRole("button", { name: "Take it out" });
@@ -1868,7 +2007,7 @@ describe("a picture of a page with something typed on it", () => {
   it("is not there by itself, and the panel, the popover and the agent say why", async () => {
     const { panel, popover } = await pickForm("Connected");
     await panel.getByText(NONE).waitFor();
-    expect(await popover.waitFor(/Copy for your agent/)).toContain(`${NONE} You can add one in loupe's side panel, when it is open.`);
+    expect(await popover.waitFor(/Copy for your agent/)).toContain(ASIDE);
     expect(await popover.has("img")).toBe(false);
     expect([store.get()!.screenshot, store.get()!.noPicture]).toEqual([undefined, "typed"]);
     expect(said()).toContain(AGENT);
@@ -1890,14 +2029,13 @@ describe("a picture of a page with something typed on it", () => {
     expect(await panel.locator("#summary img").getAttribute("src")).toBe(screenshot);
     expect(await panel.locator("#summary img").getAttribute("alt")).toMatch(/^Picture of main/);
     expect(await panel.locator("#summary").innerText()).toContain("An agent that asks gets this picture, as you see it.");
-    await expect.poll(() => popover.picture()).toBe(screenshot);
+    expect([await popover.has("img"), (await popover.text()).includes(ASIDE)]).toEqual([false, true]);
     await expect.poll(() => line(panel)).toBe("Picture added. An agent that asks gets it.");
     await takeOut(panel).click();
     await expect.poll(() => store.get()?.screenshot).toBeUndefined();
     expect(said()).toContain(AGENT);
     await panel.getByText(NONE).waitFor();
     expect(await panel.locator("#summary img").count()).toBe(0);
-    await expect.poll(() => popover.has("img")).toBe(false);
     await expect.poll(() => line(panel)).toBe("Picture taken out.");
     // The request and the agent's own rating are about the same pick, so they stay.
     expect([store.getRequest(), store.getTaste()?.score]).toEqual(["Make it bigger", 7]);
@@ -2043,15 +2181,10 @@ describe("a picture of a page with something typed on it", () => {
     expect([store.get()!.noPicture, store.get()!.screenshot, await line(panel)]).toEqual(["typed", undefined, "Fixed on the page. It is only a preview, so reloading undoes it."]);
     expect(await add(panel).getAttribute("aria-disabled")).toBeNull();
     // The button of a pick that is no longer the one in the page.
-    const tell = (message: object): Promise<{ ok?: { pick: { pick: string } }; error?: string }> =>
-      panel.evaluate(async ([address, message]) => {
-        const { tabs } = (globalThis as unknown as { chrome: { tabs: { query(q: object): Promise<Array<{ id: number }>>; sendMessage(id: number, m: unknown): Promise<never> } } }).chrome;
-        return tabs.sendMessage((await tabs.query({ url: address }))[0]!.id, message);
-      }, [`${site.url}/*`, message] as const);
-    const before = (await tell({ type: "vision", cvd: "" })).ok!.pick.pick;
+    const before = (await askPage(panel, { type: "vision", cvd: "" })).ok!.pick!.pick;
     await page.click("h1");
     await expect.poll(() => store.get()?.tag).toBe("h1");
-    expect((await tell({ type: "add-picture", pick: before })).error).toMatch(/has changed since/);
+    expect((await askPage(panel, { type: "add-picture", pick: before })).error).toMatch(/has changed since/);
     expect(store.get()!.screenshot).toBeUndefined();
   });
 
@@ -2071,6 +2204,52 @@ describe("a picture of a page with something typed on it", () => {
     await expect.poll(() => line(panel)).toBe("Picture added. Only you see it.");
     expect(await panel.locator("#summary").innerText()).toContain("Only you see this picture, and copying leaves it out. To share it with an agent, pick this element again.");
     expect([store.get()!.tag, store.get()!.screenshot === theirs]).toEqual(["p", true]);
+  });
+
+  it("goes with the panel, and one that is opened again shares nothing without a new click", async () => {
+    const { page, panel } = await pickForm("Connected");
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await expect.poll(() => store.get()?.screenshot).toBeTruthy();
+    await panel.close();
+    await expect.poll(() => store.get()).toBeNull();
+    const again = await openPanel(context);
+    await page.bringToFront();
+    await add(again).waitFor();
+    expect(await again.locator("#summary img").count()).toBe(0);
+    await connectPanel(again, project);
+    await expect.poll(() => store.get()?.tag).toBe("main");
+    expect([store.get()!.noPicture, store.get()!.screenshot]).toEqual(["typed", undefined]);
+  });
+
+  it("is what the panel holds when loupe comes back, and goes at once when the page does not answer", async () => {
+    const { page, panel } = await pickForm("Connected");
+    await page.waitForTimeout(1100);
+    await add(panel).click();
+    await expect.poll(() => store.get()?.screenshot).toBeTruthy();
+    const { screenshot } = store.get()!;
+    // loupe on this computer forgets everything, and the panel connects to it again.
+    const start = async (): Promise<void> => {
+      store.set(null);
+      for (const ws of bridge.clients) ws.terminate();
+      await expect.poll(() => store.get()?.tag, { timeout: 15_000 }).toBe("main");
+    };
+    await start();
+    expect([store.get()!.screenshot, store.get()!.noPicture]).toEqual([screenshot, undefined]);
+    // Standalone keeps it for the person, and Connected shares it again. The panel says so each time.
+    await panel.getByRole("radio", { name: "Standalone" }).check();
+    await expect.poll(() => store.get()).toBeNull();
+    expect(await panel.locator("#summary").innerText()).toContain("Only you see this picture");
+    await panel.getByRole("radio", { name: "Connected" }).check();
+    await expect.poll(() => store.get()?.screenshot).toBe(screenshot);
+    expect(await panel.locator("#summary").innerText()).toContain("An agent that asks gets this picture");
+    // The page is stuck, so nobody there could take anything back.
+    void page.evaluate(() => { for (const end = Date.now() + 5000; Date.now() < end; ); }).catch(() => {});
+    await takeOut(panel).click();
+    await expect.poll(() => store.get()?.screenshot, { timeout: 1500 }).toBeUndefined();
+    expect([store.get()!.noPicture, await line(panel)]).toEqual(["typed", "Picture taken out."]);
+    await start();
+    expect([store.get()!.noPicture, store.get()!.screenshot]).toEqual(["typed", undefined]);
   });
 
   it("only the panel whose pick is shared can add it for an agent", async () => {
