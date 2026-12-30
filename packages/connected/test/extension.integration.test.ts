@@ -770,6 +770,45 @@ describe("results belong to one address", () => {
     expect(await panel.locator("#summary").textContent()).not.toMatch(/→/);
   });
 
+  // The page answers a panel at once, and Chrome can still pass that on later than the news of the next page.
+  it("an answer that was on its way when the app moved on brings nothing back, whatever the panel shows", async () => {
+    for (const shows of ["the pick", "the page"]) {
+      const { page, panel } = await open("/app");
+      await connectPanel(panel, project);
+      await pick(page, panel, "#text", "p#text");
+      if (shows === "the page") await scan(panel);
+      await expect.poll(() => store.get()?.label).toBe("p#text");
+      const given = vi.spyOn(store, "set");
+      onTestFinished(() => given.mockRestore());
+      // Holds back the next answer of the page.
+      await panel.evaluate(() => {
+        const { tabs } = (globalThis as unknown as { chrome: { tabs: { sendMessage(...a: unknown[]): Promise<unknown> } } }).chrome;
+        const send = tabs.sendMessage.bind(tabs);
+        const held = globalThis as { release?: () => void };
+        tabs.sendMessage = async (...a) => {
+          const answer = await send(...a);
+          tabs.sendMessage = send;
+          await new Promise<void>((go) => (held.release = go));
+          return answer;
+        };
+      });
+      await wish(panel).fill("Make it bigger");
+      await panel.waitForFunction(() => "release" in globalThis);
+      await go(page, "/app-b");
+      await expect.poll(() => store.get()).toBeNull();
+      given.mockClear();
+      await panel.evaluate(() => (globalThis as { release?: () => void }).release!());
+      await panel.waitForTimeout(800);
+      expect([shows, given.mock.calls.filter(([packet]) => packet), store.get()]).toEqual([shows, [], null]);
+      expect(await panel.getByText("This is from an earlier page (/app).").isVisible()).toBe(true);
+      // Everything after that is about the new page.
+      await pick(page, panel, "#text", "p#text");
+      await expect.poll(() => store.get()?.text).toBe("Page B");
+      await panel.close();
+      await page.close();
+    }
+  });
+
   it("a place on the same page is not another page, unless the app keeps its routes there", async () => {
     const { page, panel } = await open("/app");
     await scan(panel);

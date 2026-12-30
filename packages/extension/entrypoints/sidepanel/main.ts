@@ -30,6 +30,8 @@ interface Tab {
   requests: Map<string, string>;
   // Counts checks, so a slow answer to an earlier one is dropped.
   turn: number;
+  // Counts the pages it has been on. An answer that was on its way when it moved on is about the one before.
+  moves: number;
 }
 const tabs = new Map<number, Tab>();
 const lines = new Map<number, ReturnType<typeof browser.tabs.connect>>();
@@ -43,7 +45,7 @@ let link: BridgeState = "off";
 // its page goes away.
 let shared: { tab: number; picked: Picked } | null = null;
 
-const freshTab = (): Tab => ({ inspecting: false, numbered: false, vision: "", picked: null, result: { kind: "empty" }, requests: new Map(), turn: 0 });
+const freshTab = (): Tab => ({ inspecting: false, numbered: false, vision: "", picked: null, result: { kind: "empty" }, requests: new Map(), turn: 0, moves: 0 });
 function tabFor(id: number): Tab {
   if (!tabs.has(id)) tabs.set(id, freshTab());
   return tabs.get(id)!;
@@ -285,7 +287,7 @@ function onPageState(id: number, state: PageState): void {
 
 // Another load of a page takes what was found with it. A check that is under way is for the new one.
 function startOver(id: number, tab: Tab): void {
-  Object.assign(tab, freshTab(), { page: undefined, address: undefined, turn: tab.turn, ...(tab.result.kind === "loading" ? { result: tab.result } : {}) });
+  Object.assign(tab, freshTab(), { page: undefined, address: undefined, turn: tab.turn, moves: tab.moves + 1, ...(tab.result.kind === "loading" ? { result: tab.result } : {}) });
   forget(id);
   pageGone(id);
   if (id === tabId) happened++;
@@ -298,6 +300,7 @@ function movedTo(id: number, url: string): void {
   const address = addressOf(url);
   if (tab.address === address) return;
   if (tab.address !== undefined) {
+    tab.moves++;
     if ("url" in tab.result) tab.result.earlier = true;
     tab.picked = null;
     forget(id);
@@ -330,13 +333,16 @@ async function sync(): Promise<void> {
   await syncPage(id);
 }
 async function syncPage(id: number): Promise<void> {
+  const tab = tabFor(id);
+  const { moves } = tab;
   try {
-    const wanted = requestFor(id, tabFor(id).picked);
+    const wanted = requestFor(id, tab.picked);
     const reply = (await browser.tabs.sendMessage(id, { type: "sync", connected, request: wanted } satisfies ToPage)) as Reply<PageState>;
+    if (tab.moves !== moves) return void syncPage(id);
     if ("ok" in reply) onPageState(id, reply.ok);
   } catch {
+    if (tab.moves !== moves) return;
     // No loupe in this page yet. If one was there before, the page has gone and so has what was found in it.
-    const tab = tabFor(id);
     if (tab.page !== undefined) startOver(id, tab);
     if (id === tabId) render();
   }
