@@ -1,4 +1,4 @@
-import { anyShadowRoot, closestAround, elementsIn, OVERLAY_TAG, own, parentOf } from "./selector";
+import { anyShadowRoot, elementsIn, OVERLAY_TAG, own } from "./selector";
 
 // What people typed stays on the page. This is the one place that knows which fields hold it, and how to find
 // the copies a page makes of it. The text, the HTML and the names go by that. A picture only asks if there is any.
@@ -18,32 +18,59 @@ const SPACES = /[\s\0\u200b]+/g;
 const SPACE = /[\s\0\u200b]/;
 const squeeze = (text: string): string => text.replace(SPACES, "").toUpperCase();
 
-// What a field or an editor holds. Only a field says it in its value: a list item has one too, and that
-// is its number.
-export function typedIn(el: Element): string[] {
-  if (!own(el).matches(TYPED_FIELD)) return [own(el).textContent ?? ""];
-  const { files, value } = el as HTMLInputElement;
+// What somebody typed on a page, read from the page itself in one go.
+export interface Typed {
+  // All of it that is long enough to look for, without its spaces.
+  words: readonly string[];
+  // Everything that is in an editor. Only the page can say so: the editor can be in a shadow root around its words,
+  // and a copy of them has none.
+  inside: ReadonlySet<Node>;
+}
+
+function wordsOfField(field: HTMLInputElement): string[] {
+  const { files, value } = field;
   return files ? Array.from(files, (f) => f.name) : [value ?? ""];
 }
 
-// Whether this is part of what somebody types in, also through the edge of a web component.
-export function isInField(node: Element | Text): boolean {
-  const el = node instanceof Text ? parentOf(node) : node;
-  return el !== null && closestAround(el, (n) => own(n).matches(TYPED)) !== null;
+const NOT_WORDS = `script, style, template, ${OVERLAY_TAG}`;
+
+// An editor holds what it shows: in a slot that is what was put there, and in a component what its shadow root has.
+// A page can repeat such a part alone, so each one counts by itself too. Adds everything in it to `inside`.
+function wordsOfEditor(editor: Element, inside: Set<Node>): string[] {
+  const words: string[] = [];
+  const read = (node: Node): string => {
+    if (node !== editor) inside.add(node);
+    if (node instanceof Text) return node.data;
+    if (!(node instanceof Element) || own(node).matches(NOT_WORDS)) return "";
+    const root = anyShadowRoot(node);
+    const put = node instanceof HTMLSlotElement ? node.assignedNodes() : [];
+    const isElsewhere = root !== null || put.length > 0;
+    const shown = Array.from(root?.childNodes ?? (isElsewhere ? put : own(node).childNodes), read).join("");
+    const isEditor = own(node).matches(TYPED);
+    if (isElsewhere || isEditor) words.push(shown);
+    if (isEditor) words.push(own(node).textContent ?? "");
+    // What it has and does not show is in the editor as well.
+    if (isElsewhere) for (const child of own(node).childNodes) if (!inside.has(child)) read(child);
+    return shown;
+  };
+  read(editor);
+  return words;
 }
 
 // Some libraries keep a choice in a text field of its own, for the form. What is in it is the site's.
 const isOutOfReach = (field: Element): boolean =>
   own(field).matches('[aria-hidden="true"]') && Number.parseInt(own(field).getAttribute("tabindex") ?? "", 10) < 0 && getComputedStyle(field).pointerEvents === "none";
 
-// Everything typed on this page that is long enough to look for, without its spaces.
-export function typedOnPage(): string[] {
+export function typedOnPage(): Typed {
   const found = new Set<string>();
+  const inside = new Set<Node>();
   for (const el of elementsIn(document.documentElement, anyShadowRoot)) {
-    if (!own(el).matches(TYPED) || own(el).matches("[type=hidden]") || isOutOfReach(el)) continue;
-    for (const text of typedIn(el)) found.add(squeeze(text));
+    // One in another editor was read with that.
+    if (!own(el).matches(TYPED) || (inside.has(el) && !own(el).matches(TYPED_FIELD))) continue;
+    const words = own(el).matches(TYPED_FIELD) ? wordsOfField(el as HTMLInputElement) : wordsOfEditor(el, inside);
+    if (!own(el).matches("[type=hidden]") && !isOutOfReach(el)) for (const text of words) found.add(squeeze(text));
   }
-  return [...found].filter((letters) => letters.length >= FEWEST_LETTERS);
+  return { words: [...found].filter((letters) => letters.length >= FEWEST_LETTERS), inside };
 }
 
 // ---------- whether anything is typed at all ----------
@@ -122,12 +149,6 @@ function apart(ranges: Array<[number, number]>): Array<[number, number]> {
   return out;
 }
 
-// Whether a text has the letters of something typed in it, also inside a word.
-export function hasLettersOf(text: string, typed: readonly string[]): boolean {
-  const letters = squeeze(text);
-  return typed.some((wanted) => letters.includes(wanted));
-}
-
 // ---------- taking copies out of what leaves the page ----------
 export const withoutCopies = (text: string, typed: readonly string[]): string => cut(text, 0, writtenCopiesIn(text, typed));
 
@@ -194,18 +215,25 @@ export function cleanAttribute(name: string, value: string, typed: readonly stri
 const originals = new WeakMap<Element, Element>();
 
 // A copy of an element, in a document with no window, so nothing in it runs or loads. The fields in it are
-// empty, and what nobody sees is left out.
-export function copyWithoutFields(el: Element): Element {
+// empty, and what nobody sees is left out. What is typed is asked of each piece on the page, and never of the copy.
+export function copyWithoutFields(el: Element, { inside }: Typed): Element {
   const copy = document.implementation.createHTMLDocument("").importNode(el, true);
-  const [these, those] = [el, copy].map((root) => document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT)) as [TreeWalker, TreeWalker];
-  while (these.nextNode() && those.nextNode()) originals.set(those.currentNode as Element, these.currentNode as Element);
-  const fields = [...(own(copy).matches(TYPED) ? [copy] : []), ...own(copy).querySelectorAll(TYPED)];
-  if (isInField(el)) fields.push(copy);
+  const [these, those] = [el, copy].map((root) => document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT)) as [TreeWalker, TreeWalker];
+  const fields: Element[] = [];
+  const typed: ChildNode[] = [];
+  do {
+    const [live, its] = [these.currentNode, those.currentNode as Element | Text];
+    if (live !== el && inside.has(live)) typed.push(its);
+    if (!(live instanceof Element)) continue;
+    originals.set(its as Element, live);
+    if (own(live).matches(TYPED) || (live === el && inside.has(el))) fields.push(its as Element);
+  } while (these.nextNode() && those.nextNode());
   for (const field of fields) {
     own(field).removeAttribute("value");
     own(field).replaceChildren();
   }
-  for (const other of own(copy).querySelectorAll(`script, style, template, ${OVERLAY_TAG}`)) other.remove();
+  for (const part of typed) part.remove();
+  for (const other of own(copy).querySelectorAll(NOT_WORDS)) other.remove();
   for (const comment of nodesIn(copy, NodeFilter.SHOW_COMMENT)) comment.remove();
   return copy;
 }

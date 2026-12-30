@@ -122,7 +122,7 @@ loupe has no server, no account and no analytics.
   - **An agent that asks for your pick:** the same as with an element, and a picture of it if there is one. This can be any agent you added loupe to, not only the one chosen in the panel.
 
   Agents send what they get to their own AI provider, like everything else you give them.
-- What people typed into form fields is left out of the text, the names and the HTML.
+- What people typed into form fields and editors is left out of the text, the names and the HTML.
   - Copies the page keeps of it go too, wherever they are, also inside an address or JSON. A copy in any other form, such as base64 or a date written another way, is not found. Nor is one of only one or two characters.
   - The names a site gives its own elements, and the path of an address, lose a copy only when it has a digit or a sign in it. A plain word such as "save" stays in them, and class names always stay, because loupe and your agent find things by those.
 - A picture shows what is on your screen, also what is typed there. So when anything is typed on the page, loupe takes no picture by itself. **Add a picture** in the side panel takes one and shows it to you, and you can take it out again. Only the panel keeps it. It also goes when you pick something else, when the pick is checked again, when the panel shows a check of the page instead, when you leave the page, and when you close the panel.

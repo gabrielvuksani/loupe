@@ -1,7 +1,7 @@
 import type { Audit, ElementSnapshot, SourceLocation } from "../types";
 import { ancestorsOf } from "./capture";
 import { own } from "./selector";
-import { cleanAttribute, copyWithoutFields, removeCopies, textOf, withoutCodes, withoutCopies } from "./typed";
+import { cleanAttribute, copyWithoutFields, removeCopies, textOf, withoutCodes, withoutCopies, type Typed } from "./typed";
 
 // The one way out of the page. Everything an answer says in the page's own words is named in this file, and
 // leaves without what somebody typed. The rest is loupe's own and stays as it is: styles, sizes, ratios, and
@@ -22,14 +22,14 @@ const BUTTON_INPUTS = "input:is([type=submit], [type=button], [type=reset])";
 
 // The words, the HTML and the names of one element, for an agent to find it in the source. Read together with
 // what was typed, before anything else can happen on the page.
-export function wordsOf(el: Element, typed: readonly string[]): Pick<ElementSnapshot, "text" | "outerHTML" | "attrs" | "source" | "ancestors"> {
-  const copy = copyWithoutFields(el);
-  removeCopies(copy, typed);
+export function wordsOf(el: Element, typed: Typed): Pick<ElementSnapshot, "text" | "outerHTML" | "attrs" | "source" | "ancestors"> {
+  const copy = copyWithoutFields(el, typed);
+  removeCopies(copy, typed.words);
   const text = tidy(textOf(copy, 120), 120);
   const names = own(copy).matches(BUTTON_INPUTS) ? [...IDENTIFYING_ATTRS, "value"] : IDENTIFYING_ATTRS;
   const attrs = names.map((name) => [name, (own(copy).getAttribute(name) ?? "").slice(0, 80)] as const).filter(([, value]) => value.trim());
   const source = sourceOf(el, copy);
-  const ancestors = ancestorsOf(el).map(({ id, role, ...a }) => ({ ...a, ...named("id", id, typed), ...named("role", role, typed) }));
+  const ancestors = ancestorsOf(el).map(({ id, role, ...a }) => ({ ...a, ...named("id", id, typed.words), ...named("role", role, typed.words) }));
   return {
     outerHTML: own(copy).outerHTML.slice(0, 600),
     ...(text ? { text } : {}),

@@ -645,13 +645,15 @@ describe("everything that leaves the page goes through one door", () => {
     expect(Object.keys(SOURCES).filter((_, i) => !said[i]!.includes("menu"))).toEqual([...(named === "from what is in it" ? [] : ["what another element says"]), "a style", "a style that shows an attribute"]);
   });
 
-  // axe reads the first two past the texts and attributes of its own tree. loupe cannot say where they come from,
-  // so nothing with typed letters in it stays, also inside a word.
-  it("nothing typed is in a name that has it from a place loupe does not know", async () => {
+  // axe reads the words of a hidden text box past the texts of its own tree. Nobody has cleaned those, so none of
+  // them stay. The number of a slider is known, and stays unless it is a copy.
+  it("a name has nothing from a place loupe does not know, and the number of a slider stays", async () => {
     const hidden = `<div id="of" hidden>Contact<span role="textbox"><b>Jane</b>Doe</span>now</div><button id="t" aria-labelledby="of"></button>`;
     const slider = `<label for="t">Volume<span role="slider" aria-valuenow="4471"></span>now</label><input type="checkbox" id="t">`;
-    const all = [{ typed: ["Jane"], body: hidden }, { typed: ["Joan"], body: hidden }, { typed: ["4471"], body: slider }, { typed: ["4472"], body: slider }];
-    expect(await namesOf(all)).toEqual(["Contactnow", "ContactJaneDoenow", "Volumenow", "Volume4471now"]);
+    // The first two pieces are a copy together, and the third is one of them alone.
+    const again = `<div id="of" hidden>Contact<b>Jane</b><i>Doe</i><span role="textbox">Jane</span>now</div><button id="t" aria-labelledby="of"></button>`;
+    const all = [{ typed: ["Jane"], body: hidden }, { typed: ["Joan"], body: hidden }, { typed: ["Jane Doe"], body: again }, { typed: ["4471"], body: slider }, { typed: ["4472"], body: slider }];
+    expect(await namesOf(all)).toEqual(["Contactnow", "Contactnow", "Contactnow", "Volumenow", "Volume4471now"]);
     // These are axe's own words, for a button without any.
     expect(await namesOf(["submit", "reset"].map((type) => ({ typed: ["sub", "set"], body: `<input type="${type}" id="t">` })))).toEqual(["Submit", "Reset"]);
   });
@@ -667,9 +669,14 @@ describe("everything that leaves the page goes through one door", () => {
       // The word is in a component in the editor, and the editor is in a component around the word.
       `<div id="of">Hi <span contenteditable="true"><x-said data-v="Jo"></x-said></span> now</div><button id="t" aria-labelledby="of">x</button>`,
       `<div id="of">Hi <x-editor>Jo</x-editor> now</div><button id="t" aria-labelledby="of">x</button>`,
+      `<div id="of">Hi <x-editor><img src="data:," alt="Jo"></x-editor> now</div><button id="t" aria-labelledby="of">x</button>`,
+      // axe reads this one past its own tree, because it is hidden.
+      `<div id="of" hidden>Hi <span contenteditable="true" role="textbox">Jo</span> now</div><button id="t" aria-labelledby="of">x</button>`,
+      // Something in an editor can still have a name itself.
+      `<div contenteditable="true"><img id="t" src="data:," alt="Jo"></div>`,
       `<div id="of">Hi <x-editor><b>Jo</b></x-editor> now</div><button id="t" aria-labelledby="of">x</button>`,
     ];
-    expect(await namesOf(all.map((body) => ({ typed: [], body })))).toEqual(["Seatnow", "Hinow", "Hinow", "Send", "Hinow", "Hinow", "Hinow"]);
+    expect(await namesOf(all.map((body) => ({ typed: [], body })))).toEqual(["Seatnow", "Hinow", "Hinow", "Send", "Hinow", "Hinow", "Hinow", "Hinow", "Jo", "Hinow"]);
     // The same goes for the HTML and the text of something in there.
     expect(await page.evaluate(async () => {
       const { outerHTML, text } = await __loupe.inspect(document.querySelector("x-editor > b")!);
@@ -678,12 +685,17 @@ describe("everything that leaves the page goes through one door", () => {
   });
 
   // loupe marks the edges of what it has cleaned with a character that a page can have too, though only a script puts it there.
-  it("the character loupe marks words with does not let anything past when it is on the page", async () => {
+  it("the character loupe marks words with changes no name and lets nothing past when it is on the page", async () => {
+    // 4471 is no copy of 447, and the number stays with or without that character.
     await visit(`<input aria-label="Seat" value="447"><button id="t"><span></span><span role="slider" aria-valuenow="4471"></span></button>`);
-    for (const text of ["\0", " \0 ", "\0\0"]) {
+    for (const text of ["", "\0", " \0 ", "\0\0"]) {
       await page.evaluate((text) => void (document.querySelector("#t span")!.textContent = text), text);
-      expect([text, (await inspect("#t")).a11y!.name]).toEqual([text, ""]);
+      expect([text, (await inspect("#t")).a11y!.name]).toEqual([text, "4471"]);
     }
+    // axe reads this one past what loupe marks.
+    await visit(`<input aria-label="Seat" value="447"><div id="of" hidden><span role="textbox"></span></div><button id="t" aria-labelledby="of">x</button>`);
+    await page.evaluate(() => void (document.querySelector("#of span")!.textContent = "\0Card4471\0"));
+    expect((await inspect("#t")).a11y!.name).toBe("");
   });
 
   it("a copy that is spread over several pieces is in no name, and what else could name the element does", async () => {
@@ -713,9 +725,27 @@ describe("everything that leaves the page goes through one door", () => {
     const contents = `import axe from "axe-core"; globalThis.axeName = (el) => { axe.setup(document.documentElement); try { return axe.commons.text.accessibleText(el); } finally { axe.teardown(); } };`;
     const { outputFiles } = buildSync({ stdin: { contents, resolveDir: fileURLToPath(new URL("../../extension", import.meta.url)), loader: "ts" }, bundle: true, format: "iife", write: false });
     const odd = [`<button id="t">  a\n\n b<b> c </b>&nbsp;<i>d</i>\t</button>`, `<button id="t" aria-label="  "> x <b></b> y</button>`, `<button id="t" title=" &nbsp; a  b "></button>`, `<button id="t"><span role="img" aria-label=" "></span><p> a</p><p>b </p>c</button>`, `<button id="t"><p> a</p>c</button>`, `<input id="t" type="image" alt="" value=" ">`, `<img id="t" src="data:," alt=" " title="x">`];
+    // What axe takes from controls and from web components, and not from a text or an attribute.
+    const values = [
+      ...["slider", "progressbar", "scrollbar", "spinbutton"].flatMap((role) => ["50", " 5.50 ", "-3", "much"].map((n) => `<span role="${role}" aria-valuenow="${n}"></span>`)),
+      `<ul role="listbox"><li role="option">No</li><li role="option" aria-selected="true">Yes  please</li></ul>`,
+      `<div role="combobox"><ul role="listbox"><li role="option" aria-selected="true">Yes</li></ul></div>`,
+      `<span role="textbox">Some  words</span>`,
+      `<select><option>One</option><option selected>Two  words</option></select>`,
+      `<progress value="3" max="9"></progress>`,
+      `<x-inner></x-inner>`,
+      `<x-outer></x-outer>`,
+      `<x-gauge></x-gauge>`,
+    ];
+    odd.push(...values.flatMap((value) => [`<label for="t">Now ${value} then</label><input type="checkbox" id="t">`, `<div id="of">Now${value}then</div><button id="t" aria-labelledby="of">x</button>`, `<button id="t">Now ${value}</button>`]));
     const all = [...odd, ...Object.values(SOURCES).flatMap((source) => Object.values(NAMED).map((named) => named(`Now ${source(" a  b ")} then`)))];
     await visit(`<input aria-label="Name" value="art"><div id="at"></div>`);
     await page.evaluate(outputFiles[0]!.text);
+    await page.evaluate(() => {
+      customElements.define("x-inner", class extends HTMLElement { internals = Object.assign(this.attachInternals(), { role: "img", ariaLabel: "From  inside" }); });
+      customElements.define("x-outer", class extends HTMLElement { override ariaLabel = "From outside"; });
+      customElements.define("x-gauge", class extends HTMLElement { internals = Object.assign(this.attachInternals(), { role: "slider", ariaValueNow: "7" }); });
+    });
     const pairs = await page.evaluate(async (all) => {
       const out: string[][] = [];
       for (const body of all) {

@@ -11,7 +11,7 @@ import { nameWithoutTyped, type AxeNode } from "./name";
 import { describe, find, findAll, type Place } from "./place";
 import { activeElement, elementsIn, isClear, isShown, letterColor, openModal, OVERLAY_TAG, own, ownText, parentOf, seenElement, showsText, VISION_FILTER_ID, type Seen } from "./selector";
 import { CONTROLS, holdsPage, tabOrder } from "./tab-order";
-import { cleanAddress, typedOnPage } from "./typed";
+import { cleanAddress, typedOnPage, type Typed } from "./typed";
 
 // WCAG 2.0, 2.1 and 2.2, levels A and AA.
 const WCAG_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
@@ -89,9 +89,9 @@ export function createInPage(axe: Axe) {
   };
 
   // A page, or one element and everything in it.
-  async function check(scope: Element, typed: readonly string[], system: DesignSystem | undefined, seen: Seen | undefined): Promise<Audit & { a11y?: A11yNode }> {
+  async function check(scope: Element, typed: Typed, system: DesignSystem | undefined, seen: Seen | undefined): Promise<Audit & { a11y?: A11yNode }> {
     const locate: Locator = (el) => {
-      const place = describe(el, typed);
+      const place = describe(el, typed.words);
       seen?.elements.set(place.selector, new WeakRef(el));
       return place;
     };
@@ -123,25 +123,25 @@ export function createInPage(axe: Axe) {
     // One small control should not be both a failure and a note.
     const failed = new Set(failures.map((f) => `${f.ruleId} ${f.selector}`));
     const findings = [...failures, ...looked.notes.filter((n) => !failed.has(`${n.ruleId} ${n.selector}`)), ...notes];
-    return handOver({ findings, score: ran ? scoreFindings(findings) : null, checked: looked.checked, notChecked, ...(looked.a11y ? { a11y: looked.a11y } : {}) }, typed);
+    return handOver({ findings, score: ran ? scoreFindings(findings) : null, checked: looked.checked, notChecked, ...(looked.a11y ? { a11y: looked.a11y } : {}) }, typed.words);
   }
 
   return {
-    describe: (el: Element): Place => describe(el, typedOnPage()),
+    describe: (el: Element): Place => describe(el, typedOnPage().words),
     find,
     apply,
     overflowing,
     pastTheEdge,
     tabOrder,
     overflow: () => {
-      const typed = typedOnPage();
+      const { words } = typedOnPage();
       return {
         documentWidth: document.documentElement.clientWidth + pastTheEdge(),
         overflow: overflowing()
           .map((el) => ({ el, overflowBy: reachOf(el) }))
           .sort((a, b) => b.overflowBy - a.overflowBy)
           .slice(0, 10)
-          .map(({ el, overflowBy }) => ({ ...describe(el, typed), overflowBy })),
+          .map(({ el, overflowBy }) => ({ ...describe(el, words), overflowBy })),
       };
     },
     runningAnimations,
@@ -200,14 +200,14 @@ export function createInPage(axe: Axe) {
     audit: (system?: DesignSystem, seen?: Seen): Promise<Audit & { address: string }> =>
       inTurn(async () => {
         const typed = typedOnPage();
-        const address = cleanAddress(location.href, typed);
+        const address = cleanAddress(location.href, typed.words);
         const { a11y: _ofThePage, ...audit } = await check(document.documentElement, typed, system, seen);
         return { ...audit, address };
       }),
     inspect: (el: Element, seen?: Seen): Promise<ElementPacket> =>
       inTurn(async () => {
         const typed = typedOnPage();
-        const snapshot = { ...captureElement(el, typed), ...wordsOf(el, typed) };
+        const snapshot = { ...captureElement(el, typed.words), ...wordsOf(el, typed) };
         return { ...snapshot, ...(await check(el, typed, undefined, seen)) };
       }),
   };
@@ -221,7 +221,7 @@ interface Looked {
 }
 
 // loupe's own look at every visible element, with axe's help for names, roles and visibility.
-function lookThrough(axe: Axe, scope: Element, typed: readonly string[], locate: Locator, system?: DesignSystem): Looked {
+function lookThrough(axe: Axe, scope: Element, typed: Typed, locate: Locator, system?: DesignSystem): Looked {
   const notes: Finding[] = [];
   const offSystem = new Map<string, { finding: Finding; places: number }>();
   let checked = 0;
@@ -255,7 +255,7 @@ function lookThrough(axe: Axe, scope: Element, typed: readonly string[], locate:
       notes.push(places === 1 ? finding : { ...finding, message: `${finding.message} Used in ${places} places.` });
     }
     const role = axe.commons.aria.getRole(scope);
-    const name = role ? nameWithoutTyped(() => axe.commons.text.accessibleText(scope), tree, typed) : "";
+    const name = role ? nameWithoutTyped(axe.commons.text.accessibleText, scope, tree, typed) : "";
     return { notes, checked, frames, ...(role ? { a11y: { role, name } } : {}) };
   } finally {
     axe.teardown();
@@ -527,13 +527,13 @@ function cutsOff(el: Element): boolean {
 
 // Animations that are playing now and never end.
 function runningAnimations(): AnimationProbe[] {
-  const typed = typedOnPage();
+  const { words } = typedOnPage();
   return document.getAnimations().flatMap((animation) => {
     const effect = animation.effect as KeyframeEffect | null;
     const timing = effect?.getComputedTiming();
     const el = effect?.target;
     if (animation.playState !== "running" || timing?.iterations !== Infinity || !(Number(timing.duration) > 0) || !el || !isShown(el)) return [];
-    return [{ ...describe(el, typed), name: (animation as CSSAnimation).animationName ?? animation.id ?? "scripted" }];
+    return [{ ...describe(el, words), name: (animation as CSSAnimation).animationName ?? animation.id ?? "scripted" }];
   });
 }
 
@@ -554,7 +554,7 @@ const isNothing = (el: Element | null): el is null => !el || el === document.bod
 function focusOn(el: Element | null): (Place & { box: { x: number; y: number; width: number; height: number }; typing: boolean; frame: boolean }) | null {
   if (isNothing(el)) return null;
   const { x, y, width, height } = own(el).getBoundingClientRect();
-  return { ...describe(el, typedOnPage()), box: { x, y, width, height }, typing: showsCursor(el), frame: Boolean(holdsPage(el)) };
+  return { ...describe(el, typedOnPage().words), box: { x, y, width, height }, typing: showsCursor(el), frame: Boolean(holdsPage(el)) };
 }
 
 // A blinking cursor says where focus is. A field that cannot be changed has none, and a page can make
