@@ -23,13 +23,16 @@ const PAGES = {
   "/walk": html(
     `<input aria-label="Card" value="4111 1111"><p id="one" style="${PALE};left:20px">First words</p><p id="two" style="${PALE};left:400px">Second words</p><p id="three" style="${PALE};left:750px">Third words</p>`,
   ),
-  "/other": html(`<p>Another tab</p>`),
+  "/other": html(`<input aria-label="Name" value="Jane"><p id="far" style="${PALE};left:20px">Another tab</p>`),
 };
 const ELEMENTS = ["one", "two", "three"];
 
 let site: Site;
 let context: BrowserContext;
 let bridge: ReturnType<typeof startBridge>;
+let port: number;
+// Whether the server of the walked page is there.
+let isServed = true;
 const store = createSelectionStore();
 // How often an agent would have got something else than before.
 let given = 0;
@@ -40,15 +43,28 @@ for (const name of ["set", "setPicture"] as const) {
 let project: string;
 beforeAll(async () => {
   project = tempFolder("walk-project");
-  site = await serve(PAGES);
+  site = await serve((req, res) => {
+    const path = req.url!.split("?")[0]!;
+    if (path === "/walk" && !isServed) return void req.socket.destroy();
+    const body = PAGES[path as keyof typeof PAGES];
+    res.writeHead(body ? 200 : 404, { "content-type": "text/html" }).end(body ?? "");
+  });
   bridge = startBridge(0, store);
-  context = await openBrowser(await portOf(bridge));
+  port = await portOf(bridge);
+  context = await openBrowser(port);
 });
 afterAll(async () => {
   await context?.close();
-  await new Promise<void>((r) => void bridge?.close(() => r()));
+  await stopLoupe();
   await site?.close();
 });
+function startLoupe(): void {
+  bridge = startBridge(port, store);
+}
+async function stopLoupe(): Promise<void> {
+  for (const client of bridge?.clients ?? []) client.terminate();
+  await new Promise<void>((r) => void bridge?.close(() => r()));
+}
 
 function dice(seed: number): () => number {
   let a = seed * 0x9e3779b1;
@@ -73,7 +89,7 @@ async function walk(seed: number): Promise<void> {
   await page.goto(`${site.url}/walk`);
   const other = await context.newPage();
   await other.goto(`${site.url}/other`);
-  const popover = await Popover.of(page);
+  const [popover, otherPopover] = [await Popover.of(page), await Popover.of(other)];
   let loupe = await scriptOf(page);
   let panel = await openPanel(context);
   await page.bringToFront();
@@ -86,9 +102,19 @@ async function walk(seed: number): Promise<void> {
     // A picture was asked for since that pick was last checked and since the panel was opened, and nothing took it out.
     added: false,
     connected: false,
+    // The pick in the other tab, and whether this panel has seen it.
+    far: false,
+    sawFar: false,
+    // The tab whose pick was made last. An agent gets that one, until its page goes.
+    last: null as "here" | "far" | null,
+    // Whether loupe is running on this computer.
+    running: true,
   };
-  // The addresses the page can go back to, and the one it is at.
-  const trail = ["/walk"];
+  const isLinked = (): boolean => now.connected && now.running;
+  const theirs = (): string | null => (!isLinked() || !now.last ? null : now.last === "far" ? "p#far" : `p#${now.pick!}`);
+  // Where the page can go back to, and where it is. Two with another load between them are not the same page.
+  const trail = [{ path: "/walk", load: 0 }];
+  const here = (): (typeof trail)[number] => trail.at(-1)!;
   let address = 0;
   const news: Array<{ from: string; said: string }> = [];
   const steps: string[] = [];
@@ -138,17 +164,17 @@ async function walk(seed: number): Promise<void> {
     const { packet } = agent;
     // 1. An agent has a picture only while the panel shows the same one for the same pick, and somebody asked for it.
     if (packet?.screenshot && !(isPick && there.picture === packet.screenshot && there.title === packet.label)) wrong.push("an agent has a picture that the panel does not show");
-    if (packet?.screenshot && !now.added) wrong.push("an agent has a picture that nobody asked for");
+    if (packet?.screenshot && !(now.added && now.last === "here")) wrong.push("an agent has a picture that nobody asked for");
     if (there.picture && !now.added) wrong.push("the panel shows a picture that nobody asked for");
     if (now.added && !there.picture) wrong.push("the added picture is gone");
-    if (now.added && now.connected && !packet?.screenshot) wrong.push("an agent does not get the added picture");
+    if (now.added && now.last === "here" && isLinked() && !packet?.screenshot) wrong.push("an agent does not get the added picture");
     // 2. The pick is the same one everywhere, or it is from an earlier page.
     const label = now.pick && `p#${now.pick}`;
     if ((here?.pick?.packet.label ?? null) !== label) wrong.push(`the page has ${here?.pick?.packet.label ?? "no pick"} and not ${label ?? "none"}`);
     if (isPick && there.title !== label) wrong.push(`the panel shows ${there.title} and not ${label ?? "none"}`);
-    const theirs = now.connected ? label : null;
-    if ((packet?.label ?? null) !== theirs) wrong.push(`an agent gets ${packet?.label ?? "no pick"} and not ${theirs ?? "none"}`);
-    if (theirs && (agent.request ?? "") !== now.request) wrong.push(`an agent gets the request "${agent.request ?? ""}" and not "${now.request}"`);
+    if ((packet?.label ?? null) !== theirs()) wrong.push(`an agent gets ${packet?.label ?? "no pick"} and not ${theirs() ?? "none"}`);
+    const wish = now.last === "here" ? now.request : "";
+    if (theirs() && (agent.request ?? "") !== wish) wrong.push(`an agent gets the request "${agent.request ?? ""}" and not "${wish}"`);
     // 3. A button for the pick does what it says. Adding, taking out and previewing are steps of the walk and say so there.
     if (isPick && (await panel.locator("#findings [data-do=locate]").count())) {
       await panel.locator("#findings [data-do=locate]").first().click();
@@ -175,6 +201,20 @@ async function walk(seed: number): Promise<void> {
     if (await has("Inspect element")) await button("Inspect element").click();
     await button("Stop inspecting").waitFor();
   };
+  // While the other tab is in front, and without a look at the first one.
+  const agentGets = async (): Promise<void> => {
+    const isRight = (): boolean => (store.get()?.label ?? null) === theirs() && Boolean(store.get()?.screenshot) === (theirs() !== null && now.last === "here" && now.added);
+    for (let i = 0; i < 40 && !isRight(); i++) await wait(100);
+    const { label, screenshot } = store.get() ?? {};
+    if (!isRight()) throw new Error(`behind another tab an agent gets ${label ?? "no pick"}, ${screenshot ? "with" : "without"} a picture, and not ${theirs() ?? "none"}`);
+  };
+  const lookAtOther = async (): Promise<void> => {
+    await other.bringToFront();
+    await wait(400);
+    // A panel that was opened since then sees that pick for the first time. It is not a new one.
+    if (now.far && !now.sawFar) now.last ??= "far";
+    now.sawFar = true;
+  };
   // Has loupe's next check of an element take longer, or fail.
   const nextCheck = (how: string): Promise<unknown> =>
     loupe(`(async () => { for (let i = 0; !globalThis.__loupe && i < 100; i++) await new Promise((r) => setTimeout(r, 20)); const real = __loupe.inspect; __loupe.inspect = async (...a) => { __loupe.inspect = real; ${how} return real(...a); }; })()`);
@@ -182,12 +222,18 @@ async function walk(seed: number): Promise<void> {
     await page.evaluate(() => document.querySelectorAll<HTMLElement>("p[id]").forEach((p) => (p.style.color = "#bbb")));
     await page.click(`#${id}`, { position: { x: 10, y: 5 } });
   };
-  const moved = (): void => void Object.assign(now, { pick: null, request: "", added: false });
+  const moved = (): void => void Object.assign(now, { pick: null, request: "", added: false, last: now.last === "here" ? null : now.last });
   const go = async (how: "pushState" | "replaceState"): Promise<void> => {
     const path = `/walk?at=${++address}`;
+    const { load } = here();
     if (how === "replaceState") trail.pop();
-    trail.push(path);
+    trail.push({ path, load });
     await page.evaluate(([path, how]) => history[how]({}, "", path), [path, how] as const);
+  };
+  // With that an agent gets it again, when it has no other.
+  const checkedAgain = (): void => {
+    now.added = false;
+    if (now.pick) now.last ??= "here";
   };
   // Later steps can start while this one is still under way.
   let hurry = false;
@@ -200,11 +246,11 @@ async function walk(seed: number): Promise<void> {
         await startInspecting();
         await clickOn(id);
         await popover.waitFor(new RegExp(`p#${id}.*Copy for your agent`));
-        Object.assign(now, { pick: id, request: "", added: false });
+        Object.assign(now, { pick: id, request: "", added: false, last: "here" });
         await promise(new RegExp(`^Picked p#${id}`));
         // What the page said just then, to say it once more later.
         const heard = await panel.evaluate<string>("JSON.stringify(globalThis.heard ?? {})");
-        news.push({ from: trail.at(-1)!, said: JSON.stringify({ ...(await state()), justPicked: true, ...(JSON.parse(heard) as object) }) });
+        news.push({ from: here().path, said: JSON.stringify({ ...(await state()), justPicked: true, ...(JSON.parse(heard) as object) }) });
       },
     },
     "a pick that is called off": {
@@ -271,7 +317,7 @@ async function walk(seed: number): Promise<void> {
       hurries: true,
       do: async () => {
         await button(/^Preview fix/).first().click();
-        now.added = false;
+        checkedAgain();
         if (!hurry) await promise(FIXED);
       },
     },
@@ -281,7 +327,7 @@ async function walk(seed: number): Promise<void> {
       hurries: true,
       do: async () => {
         await popover.press("preview");
-        now.added = false;
+        checkedAgain();
         if (!hurry) await promise(FIXED);
       },
     },
@@ -318,7 +364,7 @@ async function walk(seed: number): Promise<void> {
           history.pushState({}, "", `/walk?at=${n}`);
           history.replaceState({}, "", href);
         }, ++address);
-        trail.push(trail.at(-1)!);
+        trail.push(here());
         moved();
       },
     },
@@ -327,8 +373,10 @@ async function walk(seed: number): Promise<void> {
       do: async () => {
         await page.evaluate(() => history.back());
         await wait(200);
+        const { path, load } = trail.pop()!;
         // To the same address, and then nothing has changed.
-        if (trail.pop() !== trail.at(-1)) moved();
+        if (path !== here().path || load !== here().load) moved();
+        if (load !== here().load) loupe = await scriptOf(page);
       },
     },
     reload: {
@@ -346,11 +394,12 @@ async function walk(seed: number): Promise<void> {
         await listen();
         await page.bringToFront();
         await fitWindow(page);
-        Object.assign(now, { added: false, connected: false, request: "" });
+        Object.assign(now, { added: false, connected: false, request: "", sawFar: false, last: now.pick ? "here" : null });
       },
     },
     "change the mode": {
       often: 2,
+      can: () => now.running,
       do: async () => {
         if (now.connected) await panel.getByRole("radio", { name: "Standalone" }).check();
         else await connectPanel(panel, project);
@@ -361,12 +410,64 @@ async function walk(seed: number): Promise<void> {
       often: 2,
       notAfter: ["add a picture"],
       do: async () => {
-        await other.bringToFront();
-        await wait(400);
+        await lookAtOther();
         // An agent still has the last pick, with its picture.
-        const { label, screenshot } = store.get() ?? {};
-        if (now.connected && (label !== (now.pick ? `p#${now.pick}` : undefined) || Boolean(screenshot) !== now.added)) throw new Error(`behind another tab an agent gets ${label ?? "no pick"}, ${screenshot ? "with" : "without"} a picture`);
+        await agentGets();
         await page.bringToFront();
+      },
+    },
+    "pick in another tab": {
+      often: 2,
+      notAfter: ["add a picture"],
+      do: async () => {
+        await lookAtOther();
+        await startInspecting();
+        await other.click("#far", { position: { x: 10, y: 5 } });
+        await otherPopover.waitFor(/p#far.*Copy for your agent/);
+        Object.assign(now, { far: true, last: "far" });
+        await promise(/^Picked p#far/);
+        await agentGets();
+        await page.bringToFront();
+      },
+    },
+    "reload behind another tab": {
+      often: 3,
+      notAfter: ["add a picture"],
+      do: async () => {
+        await lookAtOther();
+        isServed = random() < 0.3;
+        steps.push(isServed ? "(the server is on)" : "(the server is off)");
+        await page.reload().catch(() => {});
+        moved();
+        // Nobody looks at it, and all the same nothing of it is left.
+        await agentGets();
+        const wasServed = isServed;
+        isServed = true;
+        await page.bringToFront();
+        if (!wasServed) {
+          await page.waitForURL("chrome-error://**");
+          await page.reload();
+          // Chrome's own page was in between, so what is before it is loaded again on the way back.
+          trail.push({ path: trail.pop()!.path, load: steps.length });
+        }
+        loupe = await scriptOf(page);
+      },
+    },
+    "loupe on this computer stops": {
+      can: () => isLinked(),
+      do: async () => {
+        await stopLoupe();
+        now.running = false;
+        await panel.getByText("Not connected", { exact: true }).and(panel.locator("#connection")).waitFor();
+      },
+    },
+    "loupe on this computer starts": {
+      often: 6,
+      can: () => !now.running,
+      do: async () => {
+        startLoupe();
+        now.running = true;
+        if (now.connected) await panel.getByText("Connected", { exact: true }).and(panel.locator("#connection")).waitFor();
       },
     },
     "old news": {
@@ -375,7 +476,7 @@ async function walk(seed: number): Promise<void> {
       do: async () => {
         // Something the page once said when it was picked, or later. Then it does not count as made just now.
         const { from, said } = oneOf(news);
-        steps.push(from === trail.at(-1) ? "(from here)" : `(from ${from}, at ${trail.at(-1)!})`);
+        steps.push(from === here().path ? "(from here)" : `(from ${from}, at ${here().path})`);
         const { justPicked, ...old } = JSON.parse(said) as Record<string, unknown>;
         if (random() < 0.5) Object.assign(old, { justPicked });
         const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
@@ -397,8 +498,9 @@ async function walk(seed: number): Promise<void> {
   let before = "";
   try {
     for (let i = 0; i < STEPS; ) {
-      // Without a pick there is little that can go wrong.
-      const name = now.pick === null && random() < 0.4 ? "pick" : oneOf(names);
+      // Without a pick there is little that can go wrong, and without a connection an agent gets nothing.
+      const likely = now.pick === null ? "pick" : isLinked() ? null : now.running ? "change the mode" : "loupe on this computer starts";
+      const name = likely && names.includes(likely) && random() < 0.4 ? likely : oneOf(names);
       const step = STEP[name]!;
       if ((hurry && (step.notAfter?.includes(before) || (name === "take it out" && now.added))) || !(await (step.can?.() ?? true))) continue;
       const wasHurried: boolean = hurry;
@@ -419,6 +521,8 @@ async function walk(seed: number): Promise<void> {
   } catch (e) {
     throw new Error(`Seed ${seed}, step ${steps.length}: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}\n${steps.join(" > ")}`);
   } finally {
+    isServed = true;
+    if (!now.running) startLoupe();
     await panel.close().catch(() => {});
     await page.close();
     await other.close();
