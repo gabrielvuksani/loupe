@@ -1804,6 +1804,35 @@ describe("nothing leaks", () => {
   });
 });
 
+// A page says by itself when something changes there. Here that comes after Chrome has said that the app moved on.
+it.each(["the pick", "a scan"])("late news from the page before does not bring its pick back to an agent, with %s in the panel", async (shown) => {
+  const { page, panel } = await open("/form");
+  await connectPanel(panel, project);
+  await panel.evaluate(`chrome.runtime.onMessage.addListener((m) => void (m.type === "page-state" && m.pick && (globalThis.heard = m)))`);
+  await page.bringToFront();
+  await inspect(panel);
+  await page.click("h1");
+  await expect.poll(() => store.get()?.tag).toBe("h1");
+  const old = await panel.evaluate<string>("JSON.stringify(heard)");
+  if (shown === "a scan") {
+    await panel.getByRole("button", { name: "Scan page" }).click();
+    await expect.poll(() => panel.locator("#status").innerText()).toMatch(/^Checked/);
+  }
+  await page.evaluate(() => history.pushState({}, "", "/form-2"));
+  await expect.poll(() => store.get()).toBeNull();
+  const shared: unknown[] = [];
+  const real = store.set;
+  store.set = (packet) => (shared.push(packet?.tag), real(packet));
+  onTestFinished(() => void (store.set = real));
+  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+  await worker.evaluate(`chrome.tabs.query({ url: "*://*/form-2" }).then(([tab]) => chrome.scripting.executeScript({ target: { tabId: tab.id }, func: (m) => chrome.runtime.sendMessage(JSON.parse(m)).catch(() => {}), args: [${JSON.stringify(old)}] }))`);
+  await panel.waitForTimeout(800);
+  expect([shared, store.get()]).toEqual([[], null]);
+  // The page is asked instead, and the next pick works as always.
+  await page.click("h1");
+  await expect.poll(() => store.get()?.tag).toBe("h1");
+});
+
 describe("a picture of a page with something typed on it", () => {
   const NONE = "No picture yet. Something is typed on this page, and a picture would show it.";
   const AGENT = "There is no picture of it, because something is typed on the page and the user has not added one.";

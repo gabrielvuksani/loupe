@@ -22,6 +22,8 @@ type Picked = Extract<Result, { kind: "element" }>;
 interface Tab {
   page?: string;
   address?: string;
+  // The one before that, on the same load of the page.
+  left?: string;
   inspecting: boolean;
   numbered: boolean;
   vision: string;
@@ -273,6 +275,13 @@ async function quick<M extends ToPage>(message: M, then: (reply: Replies[M["type
 }
 
 // ---------- the page says what it is doing ----------
+// It also does so by itself. When that is about the address the tab has just left, it comes too late, and the page
+// is asked again.
+function takeNews(id: number, state: PageState): void {
+  const { page, left } = tabFor(id);
+  if (page === state.page && left === addressOf(state.url)) void syncPage(id);
+  else onPageState(id, state);
+}
 function onPageState(id: number, state: PageState): void {
   const tab = tabFor(id);
   // A page that could not be checked had no loupe in it. This is another one, or that one at last.
@@ -321,7 +330,7 @@ function changePicture(picked: Picked, { packet, added }: PagePick): void {
 
 // Another load of a page takes what was found with it. A check that is under way is for the new one.
 function startOver(id: number, tab: Tab): void {
-  Object.assign(tab, freshTab(), { page: undefined, address: undefined, turn: tab.turn, moves: tab.moves + 1, ...(tab.result.kind === "loading" ? { result: tab.result } : {}) });
+  Object.assign(tab, freshTab(), { page: undefined, address: undefined, left: undefined, turn: tab.turn, moves: tab.moves + 1, ...(tab.result.kind === "loading" ? { result: tab.result } : {}) });
   forget(id);
   pageGone(id);
   if (id === tabId) happened++;
@@ -340,6 +349,7 @@ function movedTo(id: number, url: string): void {
     forget(id);
     pageGone(id);
     if (id === tabId) happened++;
+    tab.left = tab.address;
   }
   tab.address = address;
 }
@@ -602,7 +612,7 @@ if (savedAgent) {
 
 browser.runtime.onMessage.addListener((message: PageState, sender) => {
   // Other windows have their own panel.
-  if (message.type === "page-state" && sender.tab?.id !== undefined && sender.tab.windowId === windowId) onPageState(sender.tab.id, message);
+  if (message.type === "page-state" && sender.tab?.id !== undefined && sender.tab.windowId === windowId) takeNews(sender.tab.id, message);
   return undefined;
 });
 browser.tabs.onActivated.addListener((info) => {
