@@ -167,7 +167,7 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
       const into = anyShadowRoot(home) ?? home;
       if (host.parentNode === into && !covered) return;
       // Not as the last child, which sites often give other space than the rest.
-      if (host.parentNode !== into) into.insertBefore(host, home === document.documentElement ? null : into.lastElementChild);
+      if (host.parentNode !== into) own(into).insertBefore(host, home === document.documentElement ? null : own(into).lastElementChild);
       else if (host.matches(":popover-open")) host.hidePopover();
       host.showPopover();
       covered = false;
@@ -328,6 +328,9 @@ export function createOverlay(onAction: (action: string, button: HTMLElement) =>
       popover.hidden = true;
       popover.replaceChildren();
       anchor = null;
+      // The next one can be somewhere else.
+      blocker = null;
+      onBlocked(false);
       settle();
     },
     isPopoverOpen: (): boolean => !popover.hidden,

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
@@ -103,6 +103,7 @@ const PAGES = {
   "/login": html(`<form><label>Email <input id="email" type="email" value="jane@site.test" autofocus></label><label>Password <input id="password" type="password" value="hunter22"></label><button>Sign in</button></form><dialog id="own"><p>One</p><p>Two</p></dialog><div popover id="tip">Tip</div>`),
   "/menu": html(`<button id="menu" popovertarget="pop" style="margin-left:300px">Menu</button><button id="after">After</button><div popover id="pop" style="margin:0;top:200px;left:300px"><button id="m1" style="color:#bbb;background:#fff">One</button><button id="m2">Two</button></div>`),
   "/menus": html(MENUS),
+  "/forms": html(`<div id="at"></div>`),
   "/open-menu": html(`${MENUS}<script>document.getElementById("pop").showPopover()</script>`),
   "/focusable": html(`<div tabindex="-1" style="padding:40px"><p id="words" style="width:300px">Some words</p><input id="field" aria-label="Name" style="width:140px"><button id="next" style="width:170px">Next</button></div>`),
   "/ad": html(`<a href="#">First</a><iframe title="ad" srcdoc="<button>x</button><button>y</button>" width="200" height="60"></iframe><a href="#">Last</a>`),
@@ -1386,6 +1387,46 @@ describe("while a dialog is open", () => {
     await page.waitForTimeout(400);
     expect((await words()).filter((w) => /This page blocks/.test(w))).toEqual([]);
   });
+
+  it("and when its popover closes, also when the next one opens before loupe has looked again", async () => {
+    const { page, panel, popover } = await open("/dialog");
+    // loupe looks four times a second. Here it takes two seconds, so that the next pick is sooner.
+    await (await scriptOf(page))(`{ const every = window.setInterval; window.setInterval = (work, ms) => every.call(window, work, ms === 250 ? 2000 : ms); }`);
+    await openDialog(page);
+    await inspect(panel);
+    await page.click("#ok");
+    await popover.waitFor(/button#ok.*Copy for your agent/);
+    await page.evaluate(() => (document.getElementById("dlg")!.style.display = "none"));
+    await popover.waitFor(/This page blocks/);
+    const { x, y } = (await page.locator("#behind").boundingBox())!;
+    await page.evaluate(() => (document.getElementById("dlg") as HTMLDialogElement).close());
+    await page.mouse.click(x + 5, y + 5);
+    expect(await popover.waitFor(/button#behind.*Copy for your agent/)).not.toMatch(/This page blocks/);
+  });
+
+  // loupe puts its own drawing into the form, and has to ask the form itself.
+  it("the popover opens in a form that is a menu or a dialog, whatever its fields are called", async () => {
+    const { page, panel, popover } = await open("/forms");
+    await inspect(panel);
+    for (const name of ["insertBefore", "lastElementChild", "parentNode", "matches", "closest", "getRootNode", "contains"]) {
+      for (const kind of ["popover", `role="dialog"`]) {
+        const at = await page.evaluate(([name, kind]) => {
+          document.getElementById("at")!.innerHTML = `<form id="f" ${kind} style="margin:0;padding:20px"><div><input name="${name}"></div><button type="button" id="ok" style="padding:20px">Ok</button></form>`;
+          const form = document.getElementById("f") as HTMLFormElement;
+          if (form.hasAttribute("popover")) HTMLElement.prototype.showPopover.call(form);
+          const button = document.getElementById("ok")!;
+          button.focus();
+          const { x, y } = button.getBoundingClientRect();
+          return { x: x + 5, y: y + 5 };
+        }, [name, kind] as const);
+        // Playwright's own click asks the form too, and gets lost.
+        await page.mouse.click(at.x, at.y);
+        await popover.waitFor(/button#ok.*Copy for your agent/);
+        await page.keyboard.press("Escape");
+        await expect.poll(() => popover.text()).toBe("");
+      }
+    }
+  }, 60_000);
 
   it("everything shows and works over a dialog that takes its content through a slot", async () => {
     const { page, panel, popover } = await open("/slotted");
