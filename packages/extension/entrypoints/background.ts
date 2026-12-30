@@ -15,10 +15,6 @@ export default defineBackground(() => {
     if (tab?.id === undefined) return undefined;
     if (message.type === "load-checks") return replyWith(browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["/in-page.js"] }).then(() => ({})), reply);
     if (message.type === "picture") return replyWith(picture(tab.id, tab.windowId, message), reply);
-    if (message.type === "no-picture") {
-      for (const end of underWay.get(tab.id) ?? []) end();
-      reply({ ok: {} });
-    }
     return undefined;
   });
 
@@ -29,23 +25,18 @@ export default defineBackground(() => {
 
 type Asked = Extract<ToBackground, { type: "picture" }>;
 
-// How to end the pictures that are being taken, by tab. Nobody may want them any more.
-const underWay = new Map<number, Set<() => void>>();
-
 // A picture of one element, as the screen shows it. When something is typed anywhere on the page there is none,
 // unless the person asked for it. Nor when the element is not on screen, or when its time is up.
 async function picture(tabId: number, windowId: number, asked: Asked): Promise<Picture> {
   let isOver = false;
-  let end = (): void => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const ended = new Promise<void>((done) => {
-    end = () => {
+    const end = (): void => {
       isOver = true;
       done();
     };
+    timer = setTimeout(end, asked.byPerson ? ASKED_LIMIT_MS : PICTURE_LIMIT_MS);
   });
-  const timer = setTimeout(end, asked.byPerson ? ASKED_LIMIT_MS : PICTURE_LIMIT_MS);
-  const ends = underWay.get(tabId) ?? new Set();
-  underWay.set(tabId, ends.add(end));
   // No answer in time is a doubt too.
   const mayShowTyping = async (): Promise<boolean> => !asked.byPerson && Promise.race([isAnythingTypedIn(tabId), ended.then(() => true)]);
   try {
@@ -57,8 +48,6 @@ async function picture(tabId: number, windowId: number, asked: Asked): Promise<P
     return image ? { image } : { image: null, why: "failed" };
   } finally {
     clearTimeout(timer);
-    ends.delete(end);
-    if (!ends.size) underWay.delete(tabId);
   }
 }
 

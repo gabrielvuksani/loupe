@@ -79,9 +79,7 @@ export interface Replies {
 export type ToBackground =
   | { type: "load-checks" }
   // `view` is the size of the window. `byPerson` when somebody asked for this picture, so nothing typed stands in its way.
-  | { type: "picture"; rect: { left: number; top: number; width: number; height: number }; view: { width: number; height: number }; dpr: number; byPerson: boolean }
-  // Nobody waits for the pictures of this page any more.
-  | { type: "no-picture" };
+  | { type: "picture"; rect: { left: number; top: number; width: number; height: number }; view: { width: number; height: number }; dpr: number; byPerson: boolean };
 
 export type Picture = { image: string } | { image: null; why: NoPicture };
 

@@ -210,16 +210,11 @@ export default defineContentScript({
     const visible = (els: Iterable<Element>): Element[] => [...els].filter((el) => own(el).checkVisibility() && own(el).getBoundingClientRect().width > 0);
     const nameOf = (el: Element): string => `${own(el).localName} ${(own(el).getAttribute("aria-label") ?? textOf(el, 60)).replace(/\s+/g, " ").trim().slice(0, 60)}`;
 
-    function nextTurn(): number {
-      if (picturesAsked) void background({ type: "no-picture" }).catch(() => {});
-      return ++turn;
-    }
-
     async function pick(el: Element): Promise<void> {
       if (!overlay.isPopoverOpen()) returnFocus = document.activeElement as HTMLElement | null;
       overlay.closePopover();
       request = ""; // it was about the pick before
-      const mine = nextTurn();
+      const mine = ++turn;
       const check = newCheck();
       picked = { id: check.id, el, check, packet: null };
       const name = shared.__loupe?.describe(el).label ?? own(el).localName;
@@ -243,7 +238,7 @@ export default defineContentScript({
     async function checkAgain({ before, applied, tried }: Attempt): Promise<void> {
       if (!picked) return;
       const { el } = picked;
-      const mine = nextTurn();
+      const mine = ++turn;
       const picture = await pictureOf(el, () => mine === turn);
       if (mine !== turn) return;
       const check = newCheck();
@@ -326,7 +321,7 @@ export default defineContentScript({
       if (picked && !picked.packet) forgetPick();
     }
     function forgetPick(): void {
-      nextTurn();
+      turn++;
       picked = null;
     }
 
