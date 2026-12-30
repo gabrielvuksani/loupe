@@ -504,8 +504,8 @@ async function addPicture(picked: Picked): Promise<void> {
   picked.isAdding = true;
   const slow = setTimeout(render, PICTURE_WORD_MS);
   await quick({ type: "add-picture", pick: picked.pick }, ({ image }) => {
-    // When the panel shows something else by now, nobody would see what an agent gets.
-    if (!image || tab.result !== picked) return null;
+    // When the panel shows something else by now, or the app has moved on, nobody would see it.
+    if (!image || tab.result !== picked || picked.earlier) return null;
     setPicture(picked, image);
     return isShared(picked) ? "Picture added. An agent that asks gets it." : "Picture added. Only you see it.";
   });
