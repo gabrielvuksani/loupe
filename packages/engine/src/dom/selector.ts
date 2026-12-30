@@ -170,8 +170,13 @@ export function showsText(el: Element): boolean {
   return letterFill(el) !== "none" && (!isClear(letterFill(el)) || getComputedStyle(el).backgroundClip.includes("text"));
 }
 
-// What the letters are filled with. The color property says it only when nothing else does.
-const letterFill = (el: Element): string => getComputedStyle(el)[el instanceof SVGElement ? "fill" : "webkitTextFillColor"];
+// What the letters are filled with. The color property says it only when nothing else does. In a drawing
+// the fill can be faded out by itself.
+function letterFill(el: Element): string {
+  const { fill, fillOpacity, webkitTextFillColor } = getComputedStyle(el);
+  if (!(el instanceof SVGElement)) return webkitTextFillColor;
+  return Number(fillOpacity) === 0 ? "none" : fill;
+}
 
 // The color of the letters. Null when they have none of their own, like letters cut out of a gradient.
 export function letterColor(el: Element): string | null {

@@ -577,6 +577,9 @@ describe("notes about design tokens", () => {
     ["cut out of a gradient, with another color for old browsers", `<p style="${odd};-webkit-text-fill-color:transparent;background:linear-gradient(#00f,#0a0);-webkit-background-clip:text">Text</p>`, ["system-font-size"]],
     ["filled with a color of the palette", `<p style="${odd};-webkit-text-fill-color:#2563eb">Text</p>`, ["system-font-size"]],
     ["in a drawing", `<svg width="90" height="30" style="font-size:16px"><text y="20" fill="#2563eb" color="#0a0">Text</text></svg>`, []],
+    ["in a drawing, in another color", `<svg width="90" height="30" style="font-size:16px"><text y="20" fill="#0a0" fill-opacity=".9">Text</text></svg>`, ["system-color"]],
+    ["in a drawing and faded out", `<svg width="90" height="30" style="font-size:11px"><text y="20" fill="#0a0" fill-opacity="0">Text</text></svg>`, []],
+    ["in a drawing that is faded out as a whole", `<svg width="90" height="30" style="font-size:11px"><g style="fill-opacity:0"><text y="20" fill="#0a0">Text</text></g></svg>`, []],
   ])("are about text that is %s only when a visitor sees it", async (_name, body, expected) => {
     await load(body, "h1{font-size:32px;color:#000}");
     const a = await page.evaluate((s) => __loupe.audit(s), system);
@@ -590,6 +593,12 @@ describe("the colors of a page", () => {
     expect(rules(await audit(`<p>${spans}</p>`, "*{color:#111}"), "note")).not.toContain("color-count");
     expect(rules(await audit(`<p>${spans.replaceAll("-webkit-text-fill-color:#111", "")}</p>`, "*{color:#111}"), "note")).toContain("color-count");
   });
+});
+
+it("the colors of labels in a drawing count only when they show", async () => {
+  const labels = (opacity: number): string => `<svg width="900" height="30"><g fill-opacity="${opacity}">${Array.from({ length: 12 }, (_, i) => `<text x="${i * 60}" y="20" fill="rgb(${i * 9},0,0)">x${i}</text>`).join("")}</g></svg>`;
+  expect(rules(await audit(labels(0), "*{color:#111}"), "note")).not.toContain("color-count");
+  expect(rules(await audit(labels(1), "*{color:#111}"), "note")).toContain("color-count");
 });
 
 describe("a note about the palette", () => {
