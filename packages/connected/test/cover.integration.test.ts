@@ -1,15 +1,18 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import { chromium, type Browser, type Page } from "playwright";
 import { PNG } from "pngjs";
+import type { Cover, CoverOptions } from "../../extension/entrypoints/lib/cover";
+import { areSame, showsAny, type Area } from "../../extension/entrypoints/lib/area";
+import { boxInCrop } from "../../extension/entrypoints/lib/crop";
 import { random } from "./helpers/random";
 
-// The function that hides what somebody typed, called directly, on pages put together at random. The seed is
-// fixed, so it is the same pages every time. If the picture is the same whatever was typed, it says nothing
-// about what was typed.
-interface Area { left: number; top: number; right: number; bottom: number }
-declare const __cover: (options: { hide: boolean; until: number; grace: number; area: Area; picked: Area }) => Promise<false | { inArea: boolean; unsure: boolean }>;
+// The function that hides what somebody typed, called directly. Some of the pages are put together at random,
+// with a fixed seed, so it is the same pages every time. Two things have to be true. The picture is the same
+// whatever was typed, so it says nothing about that. And everything else in it is as it was on the page.
+declare const __cover: (options: CoverOptions) => Promise<Cover | false>;
 declare const __roots: WeakMap<Element, ShadowRoot>;
 
 const SEED = Number(process.env["SEED"] ?? 1);
@@ -57,19 +60,42 @@ async function show(html: string): Promise<void> {
   await page.evaluate(`${COVER};(${setUp})()`);
 }
 const shoot = async (): Promise<PNG> => PNG.sync.read(await page.screenshot({ animations: "allow", caret: "initial" }));
-// The picture loupe would take, or null when it takes none.
-async function picture(area = AREA): Promise<PNG | null> {
-  const said = await page.evaluate((area) => __cover({ hide: true, until: Date.now() + 60_000, grace: 60_000, area, picked: area }), area);
-  const taken = said && !said.unsure ? await shoot() : null;
-  await page.evaluate("globalThis.__loupeUncover?.()");
-  return taken;
+// The picture loupe would take of the whole window, or null when it takes none. The background puts it together
+// the same way.
+const GRAY = [138, 143, 152] as const;
+let said: Cover | false;
+async function picture(area = AREA, picked = area): Promise<PNG | null> {
+  const ask = (hide: boolean) => page.evaluate(([hide, area, picked]) => __cover({ hide, until: Date.now() + 60_000, grace: 60_000, area, picked }), [hide, area, picked] as const);
+  try {
+    said = await ask(true);
+    if (!said || !said.isTop || !showsAny(said.rest)) return null;
+    const { fields } = said;
+    const taken = await shoot();
+    said = await ask(false);
+    if (!said || !said.isTop || !areSame(fields, said.fields)) return null;
+    for (const box of fields) {
+      const { left, top, width, height } = boxInCrop(box, 1, { sx: 0, sy: 0, sw: SIZE.width, sh: SIZE.height });
+      for (let y = Math.max(0, top); y < Math.min(SIZE.height, top + height); y++) for (let x = Math.max(0, left); x < Math.min(SIZE.width, left + width); x++) taken.data.set(GRAY, (y * SIZE.width + x) * 4);
+    }
+    return taken;
+  } finally {
+    await page.evaluate("globalThis.__loupeUncover?.()");
+  }
 }
+// Where an element is, with everything in it, also in web components.
+const placeOf = (selector: string): Promise<Area> =>
+  page.evaluate((selector) => {
+    const inside = (el: Element): Element[] => [el, ...[...el.children, ...(__roots.get(el)?.children ?? [])].flatMap(inside)];
+    const boxes = inside(document.querySelector(selector)!).map((el) => el.getBoundingClientRect()).filter((box) => box.width && box.height);
+    return { left: Math.min(...boxes.map((b) => b.left)), top: Math.min(...boxes.map((b) => b.top)), right: Math.max(...boxes.map((b) => b.right)), bottom: Math.max(...boxes.map((b) => b.bottom)) };
+  }, selector);
 // The pixels that differ, by more than `step` in any color.
-const differing = (a: PNG, b: PNG, step = 0): number => {
+const differing = (a: PNG, b: PNG, step = 0, counts = (_x: number, _y: number): boolean => true): number => {
   let n = 0;
-  for (let i = 0; i < a.data.length; i += 4) if ([0, 1, 2].some((c) => Math.abs(a.data[i + c]! - b.data[i + c]!) > step)) n++;
+  for (let i = 0; i < a.data.length; i += 4) if ([0, 1, 2].some((c) => Math.abs(a.data[i + c]! - b.data[i + c]!) > step) && counts((i / 4) % a.width, Math.floor(i / 4 / a.width))) n++;
   return n;
 };
+const isIn = (x: number, y: number, { left, top, right, bottom }: Area, room = 0): boolean => x >= left - room && x < right + room && y >= top - room && y < bottom + room;
 
 // Two that are as wide as each other in this font, so that nothing beside them moves.
 const PAIRS = [["4829", "7153"], ["4111 1111", "7020 3355"], ["48", "71"], ["829-114", "503-762"]] as const;
@@ -137,9 +163,21 @@ function build(number: number): string | null {
   let shown = isInPlace && next() < 0.35 ? one(without) : one(inWords);
   if (next() < 0.25) shown = boxless(shown);
   if (next() < 0.2) typed = boxless(typed);
-  const pad = one(["", "", "padding:14px;"]);
+  const room = one(["", "", "padding:14px;"]);
+  // That moves what is shown out of the place of its field, where so few letters are not looked for.
+  const pad = PAIRS[number % PAIRS.length]![0].length < 3 ? "" : room;
   const order = one([true, false]) ? [shown, typed] : [typed, shown];
-  return `<div style="position:relative;width:260px;${over ? "height:40px;" : ""}${pad}">${order.join("")}</div><p style="position:absolute;top:200px;margin:0;color:#070">Other words</p>`;
+  // What a page puts over it, or behind it.
+  const LINE = "position:fixed;left:0;right:0;top:22px;height:70px;padding-left:200px;";
+  const top = one([
+    ...Array.from({ length: 6 }, () => ""),
+    `<header id="bar" style="${LINE}z-index:2;background:#def">Shop</header>`,
+    `<header style="${LINE}z-index:2"><div id="bar" style="height:70px;background:#def">Shop</div></header>`,
+    `<header style="${LINE}z-index:2;background:rgba(220,235,255,.8)">Shop</header>`,
+    `<div style="${LINE}z-index:-1;background:#ffd"></div>`,
+    `<dialog id="bar" style="margin:0;left:190px;top:12px;width:150px;height:90px;padding:0;border:0;background:#def">Sure?</dialog>`,
+  ]);
+  return `<div id="here" style="position:relative;width:260px;${over ? "height:40px;" : ""}${pad}">${order.join("")}</div><p style="position:absolute;left:300px;top:0;margin:0;color:#070">Beside</p><p style="position:absolute;left:220px;top:150px;margin:0;color:#070">Beside</p><p style="position:absolute;top:200px;margin:0;color:#070">Other words</p>${top}`;
 }
 function filled(html: string, value: string): string {
   const boxes = [...value].map((c) => `<span style="display:inline-block;width:20px;color:#c00">${c}</span>`).join("");
@@ -150,6 +188,7 @@ describe("a picture says nothing about what was typed", () => {
   const PARTS = 5;
   it.each(Array.from({ length: PARTS }, (_, i) => i))("however the page shows it (part %i)", async (part) => {
     const leaks: string[] = [];
+    const spoiled: string[] = [];
     let taken = 0;
     let rows = 0;
     for (let number = part; number < PAGES; number += PARTS) {
@@ -159,8 +198,16 @@ describe("a picture says nothing about what was typed", () => {
       const plain: PNG[] = [];
       for (const value of PAIRS[number % PAIRS.length]!) {
         await show(filled(html, value));
+        await page.evaluate(() => document.querySelector("dialog")?.showModal());
         plain.push(await shoot());
-        seen.push(await picture());
+        const taken = await picture();
+        seen.push(taken);
+        // Outside of what shows it and of its field, every pixel is as on the page. So is what lies over them.
+        const here = await placeOf("#here");
+        const bar = html.includes(`id="bar"`) ? await placeOf("#bar") : null;
+        const away = html.includes("top:150px;width:200px") ? { left: 0, top: 150, right: 200, bottom: 190 } : null;
+        const other = taken && differing(plain.at(-1)!, taken, 0, (x, y) => (bar !== null && isIn(x, y, bar)) || !(isIn(x, y, here, 5) || (away && isIn(x, y, away, 5))));
+        if (other) spoiled.push(`page ${number}, ${other} pixels\n  ${html}`);
         // Nothing stays hidden. Chrome rounds some colors a little differently when it draws them again.
         if (differing(plain.at(-1)!, await shoot(), 8)) leaks.push(`page ${number} was not put back\n  ${html}`);
       }
@@ -172,9 +219,9 @@ describe("a picture says nothing about what was typed", () => {
       if (a && b && differing(a, b)) leaks.push(`page ${number}, ${differing(a, b)} pixels\n  ${html}`);
     }
     expect(leaks).toEqual([]);
-    // Taking none would be safe too, and of no use.
+    expect(spoiled).toEqual([]);
     expect(rows).toBeGreaterThan(PAGES / PARTS / 3);
-    expect(taken / rows).toBeGreaterThan(0.5);
+    expect(taken).toBe(rows);
   }, 120_000);
 });
 
@@ -199,14 +246,33 @@ describe("what it costs", () => {
     await show(table(400));
     const heading = { left: 0, top: 0, right: SIZE.width, bottom: 36 };
     expect(await picture(heading)).not.toBeNull();
-    // One of the lists itself: nobody can say what shows it.
-    expect(await picture({ left: 0, top: 60, right: SIZE.width, bottom: 260 })).toBeNull();
     const many = await look(AREA);
     await show(table(100));
     const few = await look(AREA);
     // Four times the rows. The square of that would be sixteen.
     expect(many.ms / Math.max(few.ms, 0.5)).toBeLessThan(8);
     expect(many.ms).toBeLessThan(150);
+  });
+
+  // Every field in the window has something of its own behind it, and a header lies over some of them.
+  it("a whole long table of clear fields that is picked costs no more for each row", async () => {
+    const whole = { left: 0, top: 0, right: SIZE.width, bottom: 30_000 };
+    const header = `<header style="position:fixed;inset:0 0 auto;height:40px;background:#def">Orders</header>`;
+    await show(table(400) + header);
+    const many = await look(whole);
+    await show(table(100) + header);
+    const few = await look(whole);
+    if (process.env["SHOW"]) console.log("a look at 100 and 400 rows", few.ms.toFixed(1), many.ms.toFixed(1), "ms");
+    expect(many.ms / Math.max(few.ms, 0.5)).toBeLessThan(8);
+    expect(many.ms).toBeLessThan(150);
+  });
+
+  // The most there is to ask: thirty fields in the window, each with something over it, on a page of 20,000 elements.
+  it("a very large page with filled fields under a dialog is still done in time", async () => {
+    await show(`<table>${Array.from({ length: 2500 }, (_, i) => `<tr><td><input value="item ${i * 7919}" style="height:6px;font-size:5px;padding:0;border:0"></td>${"<td style='font-size:5px;line-height:6px;padding:0'>x</td>".repeat(6)}</tr>`).join("")}</table><div style="position:fixed;inset:0;background:rgba(0,0,0,.2)"><div style="position:absolute;inset:20px;background:#fff">Sure?</div></div>`);
+    const { ms } = await look(AREA);
+    if (process.env["SHOW"]) console.log("a look at 30 fields under a dialog on 20,000 elements", Math.round(ms), "ms");
+    expect(ms).toBeLessThan(400);
   });
 
   it("a table with a thousand filled fields does not hold the picture up", async () => {
@@ -227,16 +293,126 @@ describe("what it costs", () => {
   });
 });
 
+// {v} is what was typed. {dots} is the same with a dot between the letters, which no text search finds.
+const OVER = "position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;border:0;margin:0;padding:0;font:inherit;";
+const inBox = (inner: string, style = ""): string => `<div style="position:relative;width:260px;height:40px;${style}">${inner}</div>`;
+const DOTS = `<div style="color:#c00">{dots}</div>`;
+const CANVAS = `<canvas data-text="{v}" width="260" height="40" style="display:block"></canvas>`;
+const hint = (field: string): string => inBox(`<input aria-hidden="true" tabindex="-1" readonly style="${OVER}color:#999;pointer-events:none;background:none" value="{v} Main Street">${field}`);
+const SPRITE = `<svg width="0" height="0" style="position:absolute"><defs><text id="a" y="28" fill="#c00">{v}</text><g id="b"><use href="#a"/></g></defs><symbol id="c"><text y="28" fill="#c00">{v}</text></symbol></svg><input value="{v}" style="position:absolute;top:150px">`;
+const used = (id: string): string => `${SPRITE}<svg width="260" height="40" style="display:block"><use href="#${id}"/></svg>`;
+const NOTHING = "/nothing.png";
+
+describe("a picture says nothing about what was typed, whoever draws it", () => {
+  const rows: Array<[string, string, string?]> = [
+    // A second field for the suggestion, the way a well known library for search fields does it.
+    ["a suggestion in a field of its own behind it", hint(`<input style="${OVER}background:none" value="{v}">`)],
+    ["the same on top of it", inBox(`<input style="${OVER}background:none" value="{v}"><input aria-hidden="true" tabindex="-1" readonly style="${OVER}color:#999;pointer-events:none;background:none" value="{v} Main Street">`)],
+    ["a suggestion in a text area", inBox(`<textarea aria-hidden="true" tabindex="-1" style="${OVER}color:#999;pointer-events:none;background:none">{v} Main Street</textarea><textarea style="${OVER}background:none">{v}</textarea>`)],
+    ["a suggestion beside it", `<input value="{v}" style="width:120px;font:inherit"><input readonly aria-hidden="true" tabindex="-1" style="width:220px;font:inherit;pointer-events:none" value="{v} Main">`],
+    // Fields that show nothing themselves, in every way there is to do that, over something that is no text.
+    ...["opacity:0", "opacity:.05", "width:0;height:0", "width:0", "width:1px;height:1px", "font-size:0", "filter:opacity(0)", "clip-path:inset(100%)", "clip:rect(0,0,0,0)", "text-indent:-999px", "color:transparent;background:none", "z-index:-1", "transform:scale(0)", "mask-image:linear-gradient(transparent,transparent)"].flatMap((style): Array<[string, string]> => [
+      [`dots under a field with ${style}`, inBox(`${DOTS}<input style="${OVER}background:none;${style}" value="{v}">`)],
+      [`a canvas under a field with ${style}`, inBox(`<input style="${OVER}background:none;${style}" value="{v}">${CANVAS}`)],
+    ]),
+    ["a canvas with a field in a dot that nobody sees", inBox(`${CANVAS}<div style="position:absolute;width:1px;height:1px;overflow:hidden"><input value="{v}"></div>`)],
+    ["dots with a faded field in a closed slot", inBox(`${DOTS}<x-closed style="position:absolute;inset:0"><input style="${OVER}" value="{v}"><template><div style="position:absolute;inset:0;opacity:0"><slot></slot></div></template></x-closed>`)],
+    ["dots over a field in a wide row", `<div style="position:relative;width:900px;height:40px"><input style="${OVER}opacity:0" value="{v}"><span style="position:absolute;left:4px;top:0;pointer-events:none;color:#c00">{dots}</span></div>`],
+    ["dots over a field, both directly in a large form", `<form style="position:relative;height:400px;width:800px"><input style="position:absolute;left:0;top:0;width:260px;height:40px;border:0;font:inherit;opacity:0" value="{v}"><div style="position:absolute;left:0;top:0;width:260px;height:40px;background:#fff;color:#c00">{dots}</div></form>`],
+    ["a canvas that another field's copy touches", `${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`, "padding:8px;height:56px;")}<p style="margin:-10px 0 0">HelloWorld</p><input value="HelloWorld" style="position:absolute;top:150px">`],
+    ["a canvas under a field as small as a cursor", inBox(`${CANVAS}<input style="position:absolute;left:90px;top:6px;width:10px;height:28px;border:0;padding:0;opacity:0" value="{v}">`)],
+    ["the words of an image button without its image", `<input type="image" src="${NOTHING}" alt="Pay {v}" style="display:block"><input value="{v}" style="position:absolute;top:150px">`],
+    ["the value of an image button without its image", `<input type="image" src="${NOTHING}" value="Pay {v}" style="display:block"><input value="{v}" style="position:absolute;top:150px">`],
+    ["a drawing that uses a text again", used("a")],
+    ["a drawing that uses one that uses it", used("b")],
+    ["a symbol", used("c")],
+    ["words that a style puts into something invisible", `<style>.only{visibility:hidden}.only::before{visibility:visible;content:attr(data-text);color:#c00}</style><div class="only" data-text="{v}">x</div><input value="{v}" style="position:absolute;top:150px">`],
+    // What lies on top, or seems to.
+    ["a canvas under a header like glass", inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`) + `<header style="position:fixed;inset:0 0 auto;height:60px;background:rgba(255,255,255,.7)"><b style="margin-left:200px">Shop</b></header>`],
+    ["a canvas under a header that is faded a little", inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`) + `<header style="position:fixed;inset:0 0 auto;height:60px;background:#fff;opacity:.9"><b style="margin-left:200px">Shop</b></header>`],
+    ["a canvas behind the round corner of a dialog", inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`) + `<div role="dialog" style="position:fixed;left:2px;top:4px;width:400px;height:200px;border-radius:40px;background:#eef"><p style="margin:80px">Sure?</p></div>`],
+    ["a canvas behind a dialog that is turned", inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`) + `<div role="dialog" style="position:fixed;left:60px;top:-40px;width:300px;height:160px;transform:rotate(20deg);background:#eef"></div>`],
+    ["a canvas over a colored bar that is no part of it", `<div style="position:absolute;inset:0 0 auto;height:60px;background:#def"></div><div style="position:relative;width:260px;height:40px;pointer-events:none">${CANVAS}<input style="${OVER}opacity:0" value="{v}"></div>`],
+    ["the same on a page that is switched off", `<div style="position:fixed;inset:0;z-index:-1;background:#def"></div><div inert>${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`)}</div>`],
+    ["a canvas behind the dim space around a dialog", `<div inert>${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`)}</div><div style="position:fixed;inset:0;background:rgba(0,0,0,.4)"></div><div style="position:fixed;inset:0"><div role="dialog" style="position:absolute;left:180px;top:20px;width:200px;height:120px;background:#fff">Sure?</div></div>`],
+    ["the same with an open dialog of the browser", `${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`)}<dialog style="margin:60px 0 0 120px">Sure?</dialog>`, `document.querySelector("dialog").showModal()`],
+    // What seems to cut it off, and does not.
+    ["a canvas placed by hand outside a box that cuts off", `<div style="height:20px;overflow:hidden"><div style="position:absolute;left:0;top:60px;width:260px;height:40px">${CANVAS}<input style="${OVER}opacity:0" value="{v}"></div></div>`],
+    ["a canvas in the margin that a box leaves", `<div style="height:4px;overflow:clip;overflow-clip-margin:50px">${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`)}</div>`],
+    ["a canvas under a box that only cuts sideways", `<div style="height:4px;overflow-x:clip">${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`)}</div>`],
+    ["a canvas in an open menu inside a box that cuts off", `<div style="height:20px;overflow:hidden;transform:translateX(1px)"><div popover style="margin:0;top:60px;left:0;border:0;padding:0">${inBox(`${CANVAS}<input style="${OVER}opacity:0" value="{v}">`)}</div></div>`, `document.querySelector("[popover]").showPopover()`],
+  ];
+  it.each(rows)("%s", async (_name, html, script = "0") => {
+    const [seen, taken]: [PNG[], PNG[]] = [[], []];
+    for (const value of PAIRS[0]) {
+      await show(filled(`${html}<p style="position:absolute;left:0;top:200px;margin:0;color:#070">Other words</p>`, value));
+      await page.evaluate(script);
+      seen.push(await shoot());
+      const shot = await picture();
+      expect(shot).not.toBeNull();
+      taken.push(shot!);
+      if (process.env["OUT"]) writeFileSync(`${process.env["OUT"]}/leak-${rows.findIndex(([name]) => name === _name)}-${value}.png`, PNG.sync.write(shot!));
+    }
+    // On the page itself it can be seen, unless the field shows nothing and neither does the page.
+    expect(differing(seen[0]!, seen[1]!)).toBeGreaterThan(0);
+    expect(differing(taken[0]!, taken[1]!)).toBe(0);
+    // And it is a picture of something.
+    expect(differing(taken[0]!, seen[0]!, 0, (_x, y) => y > 195)).toBe(0);
+  });
+});
+
+describe("a picture is not spoiled for nothing", () => {
+  const FORM = `<form style="height:900px;width:400px">${`<input style="display:block;width:380px;height:44px;box-sizing:border-box;margin:0 0 6px;font:inherit" value="Sample 4471">`.repeat(9)}</form>`;
+  const DIM = `<div style="position:fixed;inset:0;background:rgba(0,0,0,.4)"></div>`;
+  const panel = (style = "background:#fff"): string => `<div style="position:fixed;inset:0;display:grid;place-items:center"><div role="dialog" style="${style};width:320px;padding:12px;border-radius:14px"><p style="margin:0">Delete it?</p><button id="t" style="font:inherit;padding:8px">Delete</button></div></div>`;
+  const PHOTO = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="180"><rect width="300" height="180" fill="#386"/><circle cx="150" cy="90" r="60" fill="#fd6"/></svg>')}`;
+  // {t} marks what is picked. Everything typed is out of its sight, so its picture has to be what the page shows.
+  const pages: Array<[string, string, string?]> = [
+    ["a button in an open dialog over a filled form", `${FORM}<dialog style="border-radius:14px"><p style="margin:0">Delete it?</p><button id="t" style="font:inherit;padding:8px">Delete</button></dialog>`, `document.querySelector("dialog").showModal()`],
+    ["one in a library's dialog, with the page switched off", `<div inert>${FORM}</div>${DIM}${panel()}`],
+    ["one in a library's dialog, where the page takes no mouse", `<div aria-hidden="true" style="pointer-events:none">${FORM}</div>${DIM}${panel()}`],
+    ["one in a dialog that comes first in the HTML", `<div style="position:relative;z-index:10">${DIM}${panel()}</div><div inert>${FORM}</div>`],
+    ["one in a dialog with a gradient behind it", `<div inert>${FORM}</div>${DIM}${panel("background:linear-gradient(#fff,#dde)")}`],
+    ["one in a dialog like glass", `${FORM}${DIM}${panel("background:rgba(255,255,255,.96);backdrop-filter:blur(20px)")}`],
+    ["one in a dialog that is a web component", `${FORM}<x-closed><button id="t" style="font:inherit;padding:8px">Delete</button><template>${DIM}<div style="position:fixed;left:40px;top:30px;width:320px;height:160px;background:#fff"><slot></slot></div></template></x-closed>`],
+    ["one in a small dialog over a large editor", `<textarea style="width:400px;height:250px;font:inherit">Sample 4471</textarea>${DIM}${panel()}`],
+    ["a header that stays, with a filled field under it", `<header id="t" style="position:sticky;top:0;height:60px;background:#def">Shop <a href="#">Cart</a></header>${FORM}`, "scrollTo(0, 60)"],
+    ["a link in a header that is fixed, half over a field", `<header style="position:fixed;top:0;left:0;right:0"><div style="height:60px;background:#def">Shop <a id="t" href="#">Cart</a></div></header><div style="padding-top:60px">${FORM}</div>`, "scrollTo(0, 80)"],
+    ["a toolbar above a part that scrolls, with a field scrolled out of sight under it", `<div id="t" style="height:50px">Tools <a href="#">Undo</a></div><div style="height:200px;overflow:auto">${FORM}</div>`, `document.querySelector("form").parentElement.scrollTop = 60`],
+    ["a toolbar below one that is cut off", `<div style="height:70px;overflow:hidden">${FORM}</div><div id="t" style="height:50px">Tools <a href="#">Undo</a></div>`],
+    ["a heading on a page with a filled field without a size", `<input style="position:absolute;width:0;height:0;border:0;padding:0" value="Sample 4471"><h1 id="t" style="margin:0">A heading</h1>`],
+    ["a menu over the next field", `<div style="position:relative;height:900px;width:400px"><button>Sort</button><ul id="t" style="position:absolute;left:0;top:40px;z-index:3;width:240px;margin:0;padding:8px;background:#fff;border:1px solid"><li>Newest<li>Oldest</ul>${FORM}</div>`],
+    ["an open menu of the browser", `${FORM}<div popover id="t" style="margin:0;left:20px;top:20px;padding:8px">Newest</div>`, "t.showPopover()"],
+    ["a large photo over the page", `${FORM}<div style="position:fixed;inset:0;background:rgba(0,0,0,.9)"><img id="t" src="${PHOTO}" style="margin:30px"></div>`, `document.querySelector("img").decode()`],
+    ["what is under a search over the whole page that is closed", `<h1 id="t" style="margin:0">A heading</h1><div style="position:fixed;inset:0;opacity:0;pointer-events:none"><input style="width:380px;height:50px" value="Sample 4471"></div>`],
+    ["the heading of a part that is folded up", `<section style="width:400px"><h2 id="t" style="margin:0">Address</h2><div style="height:0;overflow:hidden"><input style="width:380px;height:50px" value="Sample 4471"><input style="position:relative;width:1px;height:1px" value="Sample 4471"></div></section>`],
+    ["a slide beside one with a filled field", `<div style="width:400px;overflow:hidden"><div style="display:flex;width:800px;transform:translateX(-400px)"><div style="width:400px"><input style="width:380px;height:50px" value="Sample 4471"></div><p id="t" style="margin:0;width:400px">The second slide</p></div></div>`],
+    ["a list to choose from that keeps its choice in a hidden field", `<div style="width:260px"><button id="t" role="combobox" aria-expanded="false" style="font:inherit;width:240px">Florida</button><input aria-hidden="true" tabindex="-1" style="clip-path:inset(50%);overflow:hidden;white-space:nowrap;border:0;padding:0;width:1px;height:1px;margin:-1px;position:absolute" value="florida-1"></div>`],
+    ["another that fades it out", `<div style="position:relative;width:240px;height:44px"><div id="t" role="combobox" tabindex="0">Florida</div><input aria-hidden="true" tabindex="-1" style="${OVER}opacity:0;pointer-events:none" value="florida-1"></div>`],
+  ];
+  it.each(pages)("%s", async (_name, html, script = "0") => {
+    await show(html);
+    await page.evaluate(script);
+    const picked = await placeOf("#t");
+    const inside = (x: number, y: number): boolean => isIn(x, y, picked, -1);
+    const seen = await shoot();
+    const taken = await picture({ left: picked.left - 6, top: picked.top - 6, right: picked.right + 6, bottom: picked.bottom + 6 }, picked);
+    expect(taken).not.toBeNull();
+    if (process.env["OUT"]) writeFileSync(`${process.env["OUT"]}/stay-${pages.findIndex(([name]) => name === _name)}.png`, PNG.sync.write(taken!));
+    expect(differing(taken!, seen, 0, inside)).toBe(0);
+  });
+});
+
 describe("what is only in the way", () => {
   const FADED = `<div style="position:absolute;left:0;top:120px;width:200px;height:60px;opacity:0"><input style="width:100%;height:100%" value="jane@site.test"></div>`;
-  it("a form that is there and cannot be seen costs the picture only where it is", async () => {
-    const under = { left: 0, top: 110, right: 200, bottom: 190 };
-    await show(`<p style="margin:0">Some words</p>${FADED}<p style="position:absolute;top:130px;margin:0">Under it</p>`);
-    expect(await picture({ left: 0, top: 0, right: 200, bottom: 36 })).not.toBeNull();
-    expect(await picture(under)).toBeNull();
-    // With nothing there to see, nothing can say it either.
-    await show(`<p style="margin:0">Some words</p>${FADED}`);
-    expect(await picture(under)).not.toBeNull();
+  it("a form that is there and cannot be seen is gray only where it is", async () => {
+    await show(`<p style="margin:0">Some words</p>${FADED}<p style="position:absolute;left:220px;top:130px;margin:0">Beside it</p>`);
+    const before = await shoot();
+    const taken = (await picture())!;
+    const isAway = (x: number, y: number): boolean => !isIn(x, y, { left: 0, top: 120, right: 200, bottom: 180 }, 5);
+    expect(differing(taken, before, 0, isAway)).toBe(0);
+    // Nothing is left of what is only there.
+    expect(await picture({ left: 0, top: 110, right: 200, bottom: 190 }, { left: 10, top: 130, right: 190, bottom: 170 })).toBeNull();
   });
 
   // Tools that build pages out of parts put one around each part.
@@ -260,8 +436,7 @@ describe("what is only in the way", () => {
     // All three are needed. Without one of them somebody could.
     for (const without of [`aria-hidden="true"`, `tabindex="-1"`, "pointer-events:none"]) {
       await show(select.replace(without, ""));
-      const other = await picture();
-      expect(other === null || differing(before, other) > 0, without).toBe(true);
+      expect(differing(before, (await picture())!), without).toBeGreaterThan(0);
     }
   });
 

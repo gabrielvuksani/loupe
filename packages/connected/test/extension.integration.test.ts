@@ -1741,9 +1741,18 @@ describe("nothing leaks", () => {
     await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     await inspect(panel);
     await page.waitForTimeout(1100); // Chrome allows two pictures a second
-    // Two quick clicks are two picks. The end of the first picture must not show loupe in the second.
-    await page.click("#card", { clickCount: clicks });
+    // Of the field alone nothing is left to see. What is around it has a picture.
+    await page.click("#card");
     await popover.waitFor(/Card number.*Copy for your agent/);
+    await expect.poll(() => store.get()?.label).toBe("input#card");
+    expect(store.get()!.screenshot).toBeUndefined();
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(1100);
+    // Two quick clicks are two picks. The end of the first picture must not show loupe in the second.
+    const { x, y, width, height } = (await page.locator("main").boundingBox())!;
+    await page.mouse.click(x + width - 5, y + height - 5, { clickCount: clicks });
+    await popover.waitFor(/main.*Copy for your agent/);
+    await expect.poll(() => store.get()?.label).toMatch(/^main/);
     await expect.poll(() => store.get()?.screenshot).toBeTruthy();
     const packet = store.get()!;
     expect(JSON.stringify({ ...packet, screenshot: "" })).not.toContain("4111");

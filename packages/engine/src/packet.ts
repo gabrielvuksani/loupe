@@ -167,7 +167,7 @@ export function pagePrompt(findings: readonly Finding[], request?: string, page:
 
 // What an agent gets when it asks what the user picked, together with the picture.
 export function selectionText(packet: ElementPacket, request: string | null): string {
-  const after = [packet.fieldsLeftOut ? "The picture has empty spaces where something was typed, or where the page shows a copy of it. loupe leaves those out." : "", request?.trim() ? `User request: ${request.trim()}` : ""];
+  const after = [packet.fieldsLeftOut ? "A gray box in the picture is a field that somebody filled in, and not part of the page's design. Where the page shows a copy of what was typed, there is an empty space." : "", request?.trim() ? `User request: ${request.trim()}` : ""];
   return prompt(packetBlocks(packet), after.filter(Boolean).join("\n\n"), MAX_ANSWER_BYTES, "The user's request is too long to give to you together with the element they picked. Ask them to make it shorter.");
 }
 

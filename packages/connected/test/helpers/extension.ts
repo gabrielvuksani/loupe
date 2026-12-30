@@ -9,7 +9,8 @@ const BUILT = fileURLToPath(new URL("../../../extension/.output/chrome-mv3", imp
 
 // The real built extension in a real browser. Only the port is changed, in a copy, so a test never
 // talks to a loupe that is running on this computer.
-export async function openBrowser(bridgePort = 1): Promise<BrowserContext> {
+// `pixels` is how many the screen has for each one of the page's.
+export async function openBrowser(bridgePort = 1, pixels = 1): Promise<BrowserContext> {
   const dir = tempFolder("extension");
   cpSync(BUILT, dir, { recursive: true });
   let changed = 0;
@@ -28,8 +29,9 @@ export async function openBrowser(bridgePort = 1): Promise<BrowserContext> {
   return chromium.launchPersistentContext(tempFolder("profile"), {
     channel: "chromium",
     headless: true,
-    viewport: { width: 1000, height: 800 },
-    args: [`--disable-extensions-except=${dir}`, `--load-extension=${dir}`],
+    // Playwright can only pretend another screen, and then a picture of a tab still has the pixels of the real one.
+    viewport: pixels === 1 ? { width: 1000, height: 800 } : null,
+    args: [`--force-device-scale-factor=${pixels}`, "--window-size=1000,900", `--disable-extensions-except=${dir}`, `--load-extension=${dir}`],
   });
 }
 
@@ -38,7 +40,18 @@ export async function openPanel(context: BrowserContext, width = 400): Promise<P
   const panel = await context.newPage();
   await panel.setViewportSize({ width, height: 900 });
   await panel.goto(`chrome-extension://${EXTENSION_ID}/sidepanel.html`);
+  // That made the window as narrow as a panel.
+  for (const page of context.pages()) if (page !== panel) await fitWindow(page);
   return panel;
+}
+
+// Playwright only pretends that a page has its size once another one has changed the window, and a picture of a
+// tab is of the real window. It does nothing for a size that it thinks it has.
+export async function fitWindow(page: Page): Promise<void> {
+  const size = page.viewportSize();
+  if (!size) return;
+  await page.setViewportSize({ ...size, height: size.height + 1 });
+  await page.setViewportSize(size);
 }
 
 export async function connectPanel(panel: Page, folder: string): Promise<void> {

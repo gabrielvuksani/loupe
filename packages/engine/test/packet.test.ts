@@ -98,7 +98,7 @@ describe("prompts keep page text apart from instructions", () => {
     expect(split(selectionText(packet, "make it blue")).outside).toContain("User request: make it blue");
   });
   it("says that filled fields are left out of the picture, only when they are, and only next to the picture", () => {
-    const words = /The picture has empty spaces where something was typed, or where the page shows a copy of it\. loupe leaves those out\./;
+    const words = /A gray box in the picture is a field that somebody filled in, and not part of the page's design\. Where the page shows a copy of what was typed, there is an empty space\./;
     const covered: ElementPacket = { ...packet, screenshot: "data:image/png;base64,AA", fieldsLeftOut: true };
     expect(split(selectionText(covered, "make it blue")).outside).toMatch(new RegExp(`${words.source}\\n\\nUser request: make it blue$`));
     expect(split(selectionText(covered, null)).outside).toMatch(words);

@@ -44,7 +44,7 @@ export interface ElementSnapshot {
   tabIndex?: number;
   source?: SourceLocation;
   screenshot?: string;
-  // What was typed, and every copy of it, is an empty space in the screenshot.
+  // In the screenshot, a field with something typed in it is a gray box, and every copy of that is an empty space.
   fieldsLeftOut?: true;
   // Characters of text directly inside this element, not in its children.
   ownTextLength?: number;

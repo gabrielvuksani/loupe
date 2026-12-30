@@ -124,7 +124,7 @@ loupe has no server, no account and no analytics.
   Agents send what they get to their own AI provider, like everything else you give them.
 - What people typed into form fields is left out of the text, the names, the HTML and the picture.
   - Copies the page keeps of it go too, wherever they are, also inside an address or JSON. A copy in any other form, such as base64 or a date written another way, is not found. Nor is one of only one or two characters.
-  - In the picture, a filled field and every text that shows a copy of it are empty spaces. When loupe is not sure that it hid everything, or nothing would be left to see, there is no picture.
+  - In the picture, every filled field is a gray box, and every text that shows a copy of it is an empty space. A label or an icon that lies inside a filled field is gray too. When something is typed in a frame, every frame in the picture is gray. When loupe is not sure that it hid everything, or nothing would be left to see, there is no picture.
   - The names a site gives its own elements, and the path of an address, lose a copy only when it has a digit or a sign in it. A plain word such as "save" stays in them, and class names always stay, because loupe and your agent find things by those.
 - Editors that keep what is typed in elements of their own, such as CodeMirror 5 and Ace, are not form fields, so their text is in the picture and in what is sent.
 

@@ -81,7 +81,7 @@ export type ToBackground =
 export interface Picture {
   // Null when there is none to be had.
   image: string | null;
-  // It has empty spaces where something was typed, or where the page shows a copy of it.
+  // It has gray boxes where a field is filled in, and empty spaces where the page shows a copy of that.
   fieldsLeftOut: boolean;
 }
 
