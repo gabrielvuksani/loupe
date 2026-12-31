@@ -290,7 +290,12 @@ describe("something is typed while the picture is taken", () => {
       chrome.tabs.captureVisibleTab = async (...a) => {
         chrome.tabs.captureVisibleTab = take;
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        await chrome.scripting.executeScript({ target: { tabId: tab!.id }, func: () => ((document.querySelector("#card") as HTMLInputElement).value = "4111 1111") });
+        // Until the letters are drawn. Otherwise the picture is now and then taken before that.
+        const type = (): Promise<void> => {
+          (document.querySelector("#card") as HTMLInputElement).value = "4111 1111";
+          return new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(() => drawn())));
+        };
+        await chrome.scripting.executeScript({ target: { tabId: tab!.id }, func: type });
         return take(...a);
       };
     });
