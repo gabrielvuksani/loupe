@@ -40,6 +40,10 @@ export interface Opened {
 // Opens the page in a fresh browser window with loupe's checks loaded.
 export type Open = (look?: BrowserContextOptions) => Promise<Opened>;
 
+// Chrome gives letters colored edges on some computers, and stops that while the part they are in scrolls. Then two
+// pictures of the same thing are not the same.
+export const STEADY_LETTERS = "--disable-lcd-text";
+
 // A browser for one job. Everything it loads goes through the address guard.
 export async function withBrowser<T>(url: string, use: (open: Open, guard: AddressGuard) => Promise<T>): Promise<T> {
   assertWebUrl(url);
@@ -49,6 +53,7 @@ export async function withBrowser<T>(url: string, use: (open: Open, guard: Addre
       .launch({
         proxy: { server: guard.url, bypass: "<-loopback>" },
         chromiumSandbox: !process.env["LOUPE_NO_SANDBOX"],
+        args: [STEADY_LETTERS],
         // Playwright would end loupe at once, before its agents. bin.ts decides what ends, and when.
         handleSIGINT: false,
         handleSIGTERM: false,

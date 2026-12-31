@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { chromium, type BrowserContext, type CDPSession, type Page } from "playwright";
 import { onTestFinished } from "vitest";
 import { EXTENSION_ID } from "@loupe/engine";
+import { STEADY_LETTERS } from "../../src/browser";
 import { tempFolder } from "./temp";
 
 const BUILT = fileURLToPath(new URL("../../../extension/.output/chrome-mv3", import.meta.url));
@@ -34,7 +35,7 @@ export async function openBrowser(bridgePort = 1, pixels = 1): Promise<BrowserCo
     viewport: pixels === 1 ? { width: 1000, height: 800 } : null,
     // Playwright switches off what Chrome keeps for the Back button, and people have it.
     ignoreDefaultArgs: ["--disable-back-forward-cache"],
-    args: [`--force-device-scale-factor=${pixels}`, "--window-size=1000,900", `--disable-extensions-except=${dir}`, `--load-extension=${dir}`],
+    args: [STEADY_LETTERS, `--force-device-scale-factor=${pixels}`, "--window-size=1000,900", `--disable-extensions-except=${dir}`, `--load-extension=${dir}`],
   });
 }
 
@@ -117,6 +118,10 @@ export class Popover {
     const read = (n: Node): string => (n.nodeName === "#text" ? n.nodeValue : (n.children ?? []).map(read).join(" "));
     const box = await this.box();
     return box ? read(box).replace(/\s+/g, " ").trim() : "";
+  }
+  // Not while it is out of sight for a picture.
+  async isSeen(): Promise<boolean> {
+    return !(await this.find((n) => /\bunseen\b/.test(this.attr(n, "class") ?? ""))) && (await this.box()) !== undefined;
   }
   async waitFor(pattern: RegExp): Promise<string> {
     let text = "";

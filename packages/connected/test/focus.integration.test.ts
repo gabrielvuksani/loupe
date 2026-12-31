@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { chromium, type Browser } from "playwright";
 import { probeFocus } from "../src/focus-probe";
-import { loadChecks } from "../src/browser";
+import { loadChecks, STEADY_LETTERS } from "../src/browser";
 import { page as html } from "./helpers/serve";
 
 let browser: Browser;
 beforeAll(async () => {
-  browser = await chromium.launch();
+  browser = await chromium.launch({ args: [STEADY_LETTERS] });
 });
 afterAll(() => browser?.close());
 
