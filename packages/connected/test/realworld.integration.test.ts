@@ -1,33 +1,57 @@
-import { describe, it, expect } from "vitest";
-import { renderAndAnalyze } from "../src/playwright-adapter";
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { profilesAnswer } from "../src/answer";
+import { inPageScript } from "../src/in-page-script";
+import { renderProfiles } from "../src/render";
 
-// Render real production pages through the deterministic engine to read the
-// false-positive rate by eye. Gated (LOUPE_LIVE_REALWORLD=1) because it needs
-// the network and live sites change. Assertions stay structural; the console
-// output is the signal: a polished site should yield few taste findings, a
-// trivial page almost none.
-const live = Boolean(process.env["LOUPE_LIVE_REALWORLD"]);
+// loupe next to plain axe-core on the same load of real pages. It needs the network and the pages
+// change, so it only runs when asked for: LOUPE_LIVE_REALWORLD=1 pnpm test:integration realworld
+const PAGES = (process.env["LOUPE_REALWORLD_PAGES"] ?? "https://www.gov.uk/ https://tailwindcss.com/ https://news.ycombinator.com/").split(" ");
+const AXE = fileURLToPath(new URL("../../extension/node_modules/axe-core/axe.js", import.meta.url));
 
-const urls = ["https://example.com/", "https://news.ycombinator.com/", "https://stripe.com/"];
+type Counts = Record<string, number>;
 
-describe.runIf(live)("real-world · deterministic engine on production pages", () => {
-  for (const url of urls) {
-    it(`renders and analyzes ${url}`, async () => {
-      const r = await renderAndAnalyze(url);
-      const byRule = new Map<string, number>();
-      for (const f of r.findings) byRule.set(f.ruleId, (byRule.get(f.ruleId) ?? 0) + 1);
-      const summary = [...byRule]
-        .sort((a, b) => b[1] - a[1])
-        .map(([k, v]) => `${k}:${v}`)
-        .join(", ");
-      process.stdout.write(
-        `\nLOUPE ${url}\n  score ${r.score.overall} (taste ${r.score.byCategory.taste}, a11y ${r.score.byCategory.a11y})` +
-          `\n  elements ${r.elementsAnalyzed} · engine+xbrowser findings ${r.findings.length} · axe violations ${r.axe.violations}` +
-          `\n  by rule: ${summary || "(none)"}\n`,
-      );
-      expect(r.score.overall).toBeGreaterThanOrEqual(0);
-      expect(r.score.overall).toBeLessThanOrEqual(100);
-      expect(Array.isArray(r.findings)).toBe(true);
-    }, 120000);
-  }
+describe.runIf(process.env["LOUPE_LIVE_REALWORLD"])("loupe agrees with axe on", () => {
+  it.each(PAGES)("%s", async (url) => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.goto(url, { waitUntil: "load", timeout: 60_000 });
+      await page.waitForTimeout(1000);
+      await page.evaluate(inPageScript());
+      const loupe = await page.evaluate(() => __loupe.audit());
+      await page.evaluate(readFileSync(AXE, "utf8"));
+      const axe: Counts = await page.evaluate(async () => {
+        const options = { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] }, iframes: false };
+        const { violations } = await (globalThis as unknown as { axe: { run(c: Document, o: object): Promise<{ violations: Array<{ id: string; nodes: unknown[] }> }> } }).axe.run(document, options);
+        return Object.fromEntries(violations.map((v) => [v.id, v.nodes.length]));
+      });
+      const ours: Counts = {};
+      for (const f of loupe.findings.filter((x) => x.category === "a11y")) {
+        const id = { contrast: "color-contrast", "target-size": "target-size" }[f.ruleId] ?? f.ruleId.replace("axe:", "");
+        ours[id] = (ours[id] ?? 0) + 1;
+      }
+      const notes = loupe.findings.length - loupe.findings.filter((x) => x.category === "a11y").length;
+      process.stdout.write(`\n${url}\n  score ${loupe.score}, ${loupe.checked} elements, ${notes} notes\n  loupe ${JSON.stringify(ours)}\n  axe   ${JSON.stringify(axe)}\n  not checked: ${loupe.notChecked.join(" ") || "nothing"}\n`);
+      // Controls at the browser's own size are the one thing loupe leaves out on purpose.
+      const { "target-size": ourTargets = 0, ...ourRest } = ours;
+      const { "target-size": axeTargets = 0, ...axeRest } = axe;
+      expect(ourRest).toEqual(axeRest);
+      expect(ourTargets).toBeLessThanOrEqual(axeTargets);
+      expect(new Set(loupe.findings.map((f) => `${f.ruleId} ${f.selector} ${f.message}`)).size).toBe(loupe.findings.length);
+    } finally {
+      await browser.close();
+    }
+  }, 120_000);
+});
+
+describe.runIf(process.env["LOUPE_LIVE_REALWORLD"])("an agent can read the whole answer about", () => {
+  it.each(PAGES)("%s in six sizes and themes", async (url) => {
+    const report = await renderProfiles(url);
+    const answer = profilesAnswer(report);
+    process.stdout.write(`\n${url}\n  ${JSON.stringify(report).length} characters found, ${answer.length} given\n  scores ${JSON.stringify(JSON.parse(answer).scores)}, left out: ${JSON.parse(answer).leftOut ?? "nothing"}\n`);
+    expect(answer.length).toBeLessThan(50_000);
+  }, 180_000);
 });

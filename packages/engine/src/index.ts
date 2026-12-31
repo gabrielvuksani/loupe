@@ -1,31 +1,21 @@
-export { analyzeElement } from "./analyze";
-export { analyzePage } from "./page";
-export { captureElement, capturePage } from "./capture";
-export { contrastRatio, minimalAccessibleColor, alternativeAccessibleColor, apcaContrast } from "./contrast";
+export { addressOf } from "./address";
+export { analyzeElement, isFailure } from "./analyze";
+export { parseColor } from "./contrast";
 export { scoreFindings } from "./score";
-export { buildPacket, packetToMarkdown, findingsToMarkdown } from "./packet";
-export { reverifyElement, applyFix } from "./reverify";
+export { elementPrompt, packetToMarkdown, pagePrompt, RequestTooLong, selectionText } from "./packet";
 export { responsiveFindings } from "./responsive";
-export { colorVisionFindings, simulateCvd, svgColorMatrix, CVD_MATRICES } from "./vision";
-export { systemFindings, systemPageFindings, tokensFromCss, mergeDesignSystems } from "./system";
+export { svgColorMatrix, CVD_MATRICES } from "./vision";
+export { tokensFromCss, mergeDesignSystems } from "./system";
 export { focusFindings } from "./focus";
 export { profileDelta } from "./viewport";
 export { reducedMotionFindings } from "./motion";
-export type {
-  ElementSnapshot,
-  ElementStyles,
-  PageSnapshot,
-  Finding,
-  FindingCategory,
-  Severity,
-  ComputedFix,
-} from "./types";
-export type { Score } from "./score";
-export type { ElementPacket } from "./packet";
-export type { ReverifyResult } from "./reverify";
-export type { ViewportProbe } from "./responsive";
+export { EXTENSION_ID, EXTENSION_KEY } from "./identity";
+export { activeElement, anyShadowRoot, childrenOf, closestAround, elementsIn, isInside, isShown, isUsable, nothingSeen, openModal, OVERLAY_TAG, own, seenElement, VISION_FILTER_ID } from "./dom/selector";
+export { holdsPage, rememberOpeners } from "./dom/tab-order";
+export { textOf, typedOnPage } from "./dom/typed";
+export type { Audit, ComputedFix, ElementPacket, ElementSnapshot, Finding, FindingCategory, NoPicture, Severity, StyleChange } from "./types";
 export type { CvdType } from "./vision";
+export type { Seen } from "./dom/selector";
 export type { DesignSystem } from "./system";
 export type { FocusProbe } from "./focus";
-export type { ProfileFindings, DivergentFinding, ProfileDelta } from "./viewport";
-export type { AnimationProbe } from "./motion";
+export type { ProfileDelta } from "./viewport";

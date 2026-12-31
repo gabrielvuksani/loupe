@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { cropRect } from "../entrypoints/lib/crop";
+import { cropRect, isOfWindow } from "../entrypoints/lib/crop";
 
 const img = { width: 1280, height: 800 };
 
@@ -29,9 +29,9 @@ describe("cropRect", () => {
     const out = cropRect(r, 2, img, 6);
     expect(out.sx).toBe(0);
     expect(out.sy).toBe(0);
-    // width still includes the padding that would have extended left of 0
-    expect(out.sw).toBe(40 * 2 + 6 * 2 * 2);
-    expect(out.sh).toBe(20 * 2 + 6 * 2 * 2);
+    // it ends where the element and its padding end
+    expect(out.sw).toBe(40 * 2 + 6 * 2);
+    expect(out.sh).toBe(20 * 2 + 6 * 2);
   });
 
   it("clamps sw and sh to the image bounds from the clamped origin", () => {
@@ -52,5 +52,19 @@ describe("cropRect", () => {
     expect(out.sy).toBe(4);
     expect(out.sw).toBe(112);
     expect(out.sh).toBe(112);
+  });
+
+  it("cuts at whole pixels and leaves nothing of the element out", () => {
+    const out = cropRect({ left: 10.4, top: 20.6, width: 30.3, height: 9.9 }, 1.25, img, 0);
+    expect(out).toEqual({ sx: 13, sy: 25, sw: 51 - 13, sh: 39 - 25 });
+  });
+});
+
+describe("isOfWindow", () => {
+  it("knows a picture of the window, also when the browser is zoomed and a part of a pixel is lost", () => {
+    expect(isOfWindow({ width: 2560, height: 1600 }, { width: 1280, height: 800 }, 2)).toBe(true);
+    expect(isOfWindow({ width: 1280, height: 800 }, { width: 1163, height: 727 }, 1.1)).toBe(true);
+    expect(isOfWindow({ width: 1280, height: 800 }, { width: 1280, height: 800 }, 2)).toBe(false);
+    expect(isOfWindow({ width: 1280, height: 800 }, { width: 390, height: 844 }, 3)).toBe(false);
   });
 });

@@ -1,98 +1,77 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { createServer, type Server } from "node:http";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
-import { renderAndAnalyze } from "../src/playwright-adapter";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { renderAndAnalyze, type UrlReport } from "../src/render";
+import { page, serve, type Site } from "./helpers/serve";
+import { tempFolder } from "./helpers/temp";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const systemApp = join(here, "fixtures", "system-app");
-
-// A fixture page with intentional problems: 3 font families, a low-contrast
-// button (#aeb6c2 on white is about 1.9:1), a small tap target, and a 500px
-// element that overflows a 375px mobile viewport.
-const HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>fixture</title>
-<style>
+const CSS = `
   :root { --text-base: 16px; --text-lg: 24px; --color-ink: #111827; }
-  body { font-family: Inter, sans-serif; }
+  body { font-family: Inter, sans-serif; margin: 0; }
   h1 { font-family: Georgia, serif; font-size: 40px; }
   .note { font-family: Roboto, sans-serif; font-size: 13px; color: #555; }
-  .ghost { color: #aeb6c2; background: #ffffff; font-size: 15px; padding: 4px 8px; border: 0; }
-  .wide { width: 500px; height: 10px; background: #eee; }
-</style></head><body>
-  <h1>Know your runway</h1>
+  .ghost { color: #aeb6c2; background: #fff; font-size: 15px; padding: 4px 8px; border: 0; }
+  .wide { width: 500px; height: 10px; }
+  .grid { container-type: inline-size; }`;
+const BODY = `
   <p class="note">Cashflow, foreseen</p>
   <button class="ghost">Watch the tour</button>
-  <a href="#main" class="skip" tabindex="2">Skip ahead</a>
-  <img src="logo.png">
-  <div class="wide"></div>
-</body></html>`;
+  <a href="#main" tabindex="2">Skip ahead</a>
+  ${'<img src="data:,">'.repeat(3)}
+  <div class="wide"></div><div class="grid"></div>`;
 
-let server: Server;
-let base = "";
-
+let site: Site;
 beforeAll(async () => {
-  server = createServer((_req, res) => {
-    res.setHeader("content-type", "text/html");
-    res.end(HTML);
+  site = await serve({ "/": page(BODY, CSS), "/many": page('<p style="color:#bbb">Pale</p>'.repeat(120)) });
+});
+afterAll(() => site?.close());
+
+function project(files: Record<string, string>): string {
+  const dir = tempFolder("project");
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+  return dir;
+}
+const messages = (r: UrlReport, ruleId: string): string => r.findings.filter((f) => f.ruleId === ruleId).map((f) => f.message).join("\n");
+
+describe("renderAndAnalyze on a real page", () => {
+  it("puts loupe's and axe's failures in one list and one score, and runs Lighthouse", async () => {
+    const report = await renderAndAnalyze(site.url);
+    const rules = report.findings.map((f) => f.ruleId);
+    expect(rules.filter((r) => r === "axe:image-alt")).toHaveLength(3);
+    expect(rules.filter((r) => r === "contrast")).toHaveLength(1);
+    expect(rules).toEqual(expect.arrayContaining(["font-variety", "tabindex-order", "responsive-overflow"]));
+    expect(rules.some((r) => r.startsWith("system-"))).toBe(false);
+    // One contrast failure and one kind of missing alt text in three places.
+    expect(report.score).toBe(Math.round(100 * 0.88 * 0.88 ** (1 + Math.log10(3))));
+    expect(report.checked).toBeGreaterThan(5);
+    expect(typeof report.lighthouse!.accessibility).toBe("number");
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  const addr = server.address();
-  const port = typeof addr === "object" && addr ? addr.port : 0;
-  base = `http://127.0.0.1:${port}/`;
-});
 
-afterAll(async () => {
-  await new Promise<void>((r) => server.close(() => r()));
-});
+  it("checks every element, not the first 80", async () => {
+    const report = await renderAndAnalyze(`${site.url}/many`);
+    expect(report.findings.filter((f) => f.ruleId === "contrast")).toHaveLength(120);
+  });
 
-describe("connected · renderAndAnalyze (real Playwright + axe-core + Lighthouse)", () => {
-  it(
-    "renders a real page and produces engine findings, axe results, and Lighthouse scores",
-    async () => {
-      const report = await renderAndAnalyze(base);
+  it("uses the project's own tokens and browser list", async () => {
+    const report = await renderAndAnalyze(
+      site.url,
+      project({ "loupe.tokens.json": '{"fontSizes":[16,24,40],"fontFamilies":["Inter"]}', ".browserslistrc": "chrome 99" }),
+    );
+    expect(messages(report, "system-font-size")).toMatch(/13px|15px/);
+    expect(messages(report, "system-font-family")).toMatch(/Georgia/);
+    expect(messages(report, "cross-browser")).toMatch(/container-type.*chrome 99/);
+  });
 
-      // the deterministic engine ran against the real rendered DOM
-      expect(report.elementsAnalyzed).toBeGreaterThan(0);
-      expect(report.findings.some((f) => f.ruleId === "contrast")).toBe(true);
-      expect(report.findings.some((f) => f.ruleId === "font-variety")).toBe(true);
+  it("goes on without a browser list or a color it cannot read, and names them", async () => {
+    const report = await renderAndAnalyze(site.url, project({ "loupe.tokens.json": '{"colors":["#111827","2563eb"]}', ".browserslistrc": "last 2 versoins" }));
+    expect(report.score).toBeLessThan(100);
+    expect(report.browsers.length).toBeGreaterThan(5);
+    expect(report.notChecked).toEqual(expect.arrayContaining([expect.stringMatching(/^Your own browser list, because/), expect.stringMatching(/^The color "2563eb" in loupe\.tokens\.json/)]));
+  });
 
-      // axe-core ran for real: the alt-less image is an unambiguous violation
-      expect(report.axe.violations).toBeGreaterThan(0);
-      expect(report.axe.details.some((d) => d.id === "image-alt")).toBe(true);
-
-      // the responsive probe caught the 500px element overflowing at 375px
-      expect(report.findings.some((f) => f.ruleId === "responsive-overflow")).toBe(true);
-
-      // the positive tabindex on the skip link was flagged
-      expect(report.findings.some((f) => f.ruleId === "tabindex-order")).toBe(true);
-
-      // with no project root, the design-system check stays silent
-      expect(report.findings.some((f) => f.ruleId.startsWith("system-"))).toBe(false);
-
-      // Lighthouse ran for real → a numeric accessibility score
-      expect(typeof report.lighthouse.accessibility).toBe("number");
-    },
-    180000,
-  );
-
-  it(
-    "grades the page against a project's loupe.tokens.json when a root is given",
-    async () => {
-      const report = await renderAndAnalyze(base, systemApp);
-      // the 13px note and 15px button text are off the [16, 24, 40] type scale
-      expect(report.findings.some((f) => f.ruleId === "system-font-size")).toBe(true);
-    },
-    180000,
-  );
-
-  it(
-    "discovers tokens from the page's own CSS variables when there is no tokens file",
-    async () => {
-      // `here` has no loupe.tokens.json, so the only tokens are the page's :root
-      // custom properties (--text-base 16, --text-lg 24); 13px and 15px are off.
-      const report = await renderAndAnalyze(base, here);
-      expect(report.findings.some((f) => f.ruleId === "system-font-size")).toBe(true);
-    },
-    180000,
-  );
+  it("honors a tokens file that only lists fonts", async () => {
+    const report = await renderAndAnalyze(site.url, project({ "loupe.tokens.json": '{"fontFamilies":["Inter"]}', ".browserslistrc": "chrome 120" }));
+    expect(messages(report, "system-font-family")).toMatch(/Georgia/);
+    expect(messages(report, "cross-browser")).not.toMatch(/container-type/);
+  });
 });

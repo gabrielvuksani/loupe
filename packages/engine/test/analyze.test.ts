@@ -1,278 +1,124 @@
 import { describe, it, expect } from "vitest";
-import { analyzeElement, contrastRatio } from "../src/index";
+import { analyzeElement, contrastFailure, elementNotes, targetFailure } from "../src/analyze";
+import { contrastRatio } from "../src/contrast";
+import type { ElementSnapshot } from "../src/types";
 
-describe("analyzeElement: contrast (WCAG AA)", () => {
-  it("flags low-contrast text against its resolved background", () => {
-    // Mirrors the real finding from the Lens prototype:
-    // rgb(174,182,194) on white is about 1.9:1, fails AA.
-    const findings = analyzeElement({
-      selector: ".site-btn-ghost",
-      tag: "button",
-      text: "Watch the tour",
-      styles: {
-        color: "rgb(174, 182, 194)",
-        backgroundColor: "rgb(255, 255, 255)",
-        fontSize: "15px",
-        fontWeight: "500",
-      },
-    });
+const el = (over: Partial<ElementSnapshot>): ElementSnapshot => ({ selector: "#x", tag: "button", styles: {}, ...over });
+const rules = (s: ElementSnapshot): string[] => elementNotes(s).map((f) => f.ruleId);
 
-    const contrast = findings.find((f) => f.ruleId === "contrast");
-    expect(contrast).toBeDefined();
-    expect(contrast?.category).toBe("a11y");
-    expect(contrast?.message).toMatch(/WCAG AA/);
+describe("contrastFailure: what axe found, turned into a finding", () => {
+  const seen = { foreground: "#ffffff", background: "#22c55e", ratio: 2.28, needed: 4.5 };
+
+  it("says both numbers and offers a color that passes on that background", () => {
+    const f = contrastFailure({ ...seen, color: "rgb(255, 255, 255)", canFix: true });
+    expect(f.category).toBe("a11y");
+    expect(f.message).toMatch(/2\.28:1.*4\.5:1/);
+    const change = f.fix!.changes[0]!;
+    expect(change).toMatchObject({ property: "color", from: "rgb(255, 255, 255)" });
+    expect(contrastRatio(change.to, "#22c55e")!).toBeGreaterThan(4.5);
   });
 
-  it("carries a computed fix whose color actually reaches AA against the same background", () => {
-    const findings = analyzeElement({
-      selector: ".site-btn-ghost",
-      tag: "button",
-      styles: {
-        color: "rgb(174, 182, 194)",
-        backgroundColor: "rgb(255, 255, 255)",
-      },
-    });
-
-    const fix = findings.find((f) => f.ruleId === "contrast")?.fix;
-    expect(fix?.property).toBe("color");
-    expect(fix?.from).toBe("rgb(174, 182, 194)");
-
-    // The suggested color must, deterministically, pass AA on the same background.
-    const fixedRatio = contrastRatio(fix?.to ?? "", "rgb(255, 255, 255)");
-    expect(fixedRatio).not.toBeNull();
-    expect(fixedRatio ?? 0).toBeGreaterThanOrEqual(4.5);
+  it("offers no fix when changing the text color would not settle it", () => {
+    expect(contrastFailure({ ...seen, color: "rgb(255, 255, 255)", canFix: false }).fix).toBeUndefined();
   });
 
-  it("offers a hue-preserving primary fix and a blend alternative, both reaching AA", () => {
-    const bg = "rgb(255, 255, 255)";
-    const findings = analyzeElement({
-      selector: ".site-btn-ghost",
-      tag: "button",
-      styles: { color: "rgb(174, 182, 194)", backgroundColor: bg },
-    });
-    const fix = findings.find((f) => f.ruleId === "contrast")?.fix;
-    expect(fix?.to).toBeDefined();
-    expect(fix?.alternative?.to).toBeDefined();
-    expect(contrastRatio(fix?.alternative?.to ?? "", bg) ?? 0).toBeGreaterThanOrEqual(4.5);
-  });
-
-  it("uses the 3:1 large-text threshold, so mid-contrast large text passes", () => {
-    // gray(140) on white is about 3.36:1, fails normal AA (4.5) but clears large-text (3.0).
-    const findings = analyzeElement({
-      selector: "h1.hero",
-      tag: "h1",
-      styles: {
-        color: "rgb(140, 140, 140)",
-        backgroundColor: "rgb(255, 255, 255)",
-        fontSize: "32px",
-        fontWeight: "400",
-      },
-    });
-    expect(findings.find((f) => f.ruleId === "contrast")).toBeUndefined();
+  it("is more serious below 3:1", () => {
+    expect(contrastFailure({ ...seen, color: "#fff", canFix: true }).severity).toBe("high");
+    expect(contrastFailure({ ...seen, ratio: 3.4, color: "#fff", canFix: true }).severity).toBe("medium");
   });
 });
 
-describe("analyzeElement: target size", () => {
-  it("flags an interactive element below the 44px minimum and computes a size fix", () => {
-    const findings = analyzeElement({
-      selector: "button.cta",
-      tag: "button",
-      text: "Go",
-      styles: {},
-      box: { width: 90, height: 32 },
-    });
+describe("targetFailure: a target under 24px", () => {
+  const changes = (width: number, height: number, inline = false) =>
+    targetFailure({ width, height, inline }).fix!.changes.map((c) => `${c.property}: ${c.to}`);
 
-    const ts = findings.find((f) => f.ruleId === "target-size");
-    expect(ts).toBeDefined();
-    expect(ts?.category).toBe("a11y");
-    expect(ts?.message).toMatch(/44/);
-    expect(ts?.fix?.property).toBe("min-height");
-    expect(ts?.fix?.to).toBe("44px");
+  it("grows both sides when both are too small", () => {
+    expect(changes(18, 20)).toEqual(["min-width: 24px", "min-height: 24px"]);
   });
 
-  it("exempts an inline text link from target size (WCAG 2.5.5 inline exception)", () => {
-    const findings = analyzeElement({
-      selector: "a.inline",
-      tag: "a",
-      text: "read more",
-      styles: { display: "inline" },
-      box: { width: 80, height: 18 },
-    });
-    expect(findings.find((f) => f.ruleId === "target-size")).toBeUndefined();
+  it("grows only the side that is too small", () => {
+    expect(changes(90, 18)).toEqual(["min-height: 24px"]);
+    expect(changes(18, 40)).toEqual(["min-width: 24px"]);
   });
 
-  it("still flags a small inline-block link button below the minimum", () => {
-    const findings = analyzeElement({
-      selector: "a.btn",
-      tag: "a",
-      text: "Buy",
-      styles: { display: "inline-block" },
-      box: { width: 80, height: 30 },
-    });
-    expect(findings.find((f) => f.ruleId === "target-size")).toBeDefined();
+  it("offers no size for a control the page scales, because it would not end up that size", () => {
+    expect(targetFailure({ width: 12, height: 14, inline: false, scaled: true }).fix).toBeUndefined();
+  });
+
+  it("makes an inline link a box first, because inline elements ignore a minimum size", () => {
+    expect(changes(90, 18, true)).toEqual(["display: inline-block", "min-height: 24px"]);
   });
 });
 
-describe("analyzeElement: line length", () => {
-  it("flags an over-wide line of body text whose estimated CPL exceeds 75", () => {
-    // 700px / (16px * 0.5) = ~87 chars per line, well past the comfortable 75.
-    const findings = analyzeElement({
-      selector: "p.lede",
-      tag: "p",
-      text: "This is a long paragraph of body copy that runs far past a comfortable measure.",
-      styles: { fontSize: "16px" },
-      box: { width: 700, height: 96 },
-    });
-
-    const ll = findings.find((f) => f.ruleId === "line-length");
-    expect(ll).toBeDefined();
-    expect(ll?.category).toBe("taste");
-    expect(ll?.severity).toBe("low");
-    expect(ll?.message).toMatch(/45.*75|75.*char/i);
+describe("elementNotes: things a person has to judge", () => {
+  it("never files a note as an accessibility failure", () => {
+    const everything = [
+      el({ box: { width: 30, height: 30 } }),
+      el({ tabIndex: 3 }),
+      el({ tag: "div", a11y: { role: "button", name: "Save" } }),
+      el({ tag: "a", a11y: { role: "link", name: "Read more" } }),
+      el({ tag: "p", styles: { fontSize: "16px" }, ownTextLength: 400, box: { width: 1100, height: 80 } }),
+    ].flatMap(elementNotes);
+    expect(everything.map((f) => f.ruleId)).toEqual(["target-size", "tabindex-order", "semantic-tag", "link-text", "line-length"]);
+    expect(everything.every((f) => f.category === "note")).toBe(true);
   });
 
-  it("does not flag a comfortable measure around 65 characters", () => {
-    // 520px / (16px * 0.5) = 65 chars per line, inside the comfortable band.
-    const findings = analyzeElement({
-      selector: "p.body",
-      tag: "p",
-      text: "This paragraph sits at a comfortable reading measure for body copy.",
-      styles: { fontSize: "16px" },
-      box: { width: 520, height: 72 },
-    });
-    expect(findings.find((f) => f.ruleId === "line-length")).toBeUndefined();
+  it("notes a 32px button and leaves a 44px one alone", () => {
+    expect(rules(el({ box: { width: 90, height: 32 } }))).toEqual(["target-size"]);
+    expect(rules(el({ box: { width: 90, height: 44 } }))).toEqual([]);
   });
 
-  it("ignores short labels even when the element box is wide", () => {
-    // A wide button with two characters must never be a line-length problem.
-    const findings = analyzeElement({
-      selector: "button.cta",
-      tag: "button",
-      text: "Go",
-      styles: { fontSize: "16px" },
-      box: { width: 700, height: 48 },
-    });
-    expect(findings.find((f) => f.ruleId === "line-length")).toBeUndefined();
-  });
-});
-
-describe("analyzeElement: semantic tag", () => {
-  it("flags a div that behaves as a button via its accessibility role", () => {
-    const findings = analyzeElement({
-      selector: "div.fake-btn",
-      tag: "div",
-      text: "Submit",
-      styles: {},
-      a11y: { role: "button", name: "Submit" },
-    });
-
-    const st = findings.find((f) => f.ruleId === "semantic-tag");
-    expect(st).toBeDefined();
-    expect(st?.category).toBe("a11y");
-    expect(st?.severity).toBe("medium");
-    expect(st?.message).toMatch(/button/i);
+  it("leaves inline links and controls at the browser's own size alone", () => {
+    expect(rules(el({ tag: "a", inline: true, box: { width: 80, height: 18 } }))).toEqual([]);
+    expect(rules(el({ tag: "input", browserSized: true, box: { width: 13, height: 13 } }))).toEqual([]);
   });
 
-  it("flags a span acting as a link", () => {
-    const findings = analyzeElement({
-      selector: "span.nav",
-      tag: "span",
-      text: "Pricing",
-      styles: {},
-      a11y: { role: "link", name: "Pricing" },
-    });
-    const st = findings.find((f) => f.ruleId === "semantic-tag");
-    expect(st).toBeDefined();
-    expect(st?.message).toMatch(/link|a /i);
+  it("notes a positive tabindex but not 0 or -1", () => {
+    expect(rules(el({ tabIndex: 3 }))).toEqual(["tabindex-order"]);
+    expect(rules(el({ tabIndex: 0 }))).toEqual([]);
+    expect(rules(el({ tabIndex: -1 }))).toEqual([]);
   });
 
-  it("does not flag a real button element that carries the button role", () => {
-    const findings = analyzeElement({
-      selector: "button.real",
-      tag: "button",
-      text: "Submit",
-      styles: {},
-      a11y: { role: "button", name: "Submit" },
-    });
-    expect(findings.find((f) => f.ruleId === "semantic-tag")).toBeUndefined();
+  it("notes a div or span acting as a button or link, not a real one", () => {
+    expect(rules(el({ tag: "span", a11y: { role: "link", name: "Pricing" } }))).toEqual(["semantic-tag"]);
+    expect(rules(el({ a11y: { role: "button", name: "Go" } }))).toEqual([]);
+  });
+
+  it("notes a vague link and leaves a descriptive one alone", () => {
+    expect(rules(el({ tag: "a", a11y: { role: "link", name: "Click here" } }))).toEqual(["link-text"]);
+    expect(rules(el({ tag: "a", a11y: { role: "link", name: "2026 pricing" } }))).toEqual([]);
+  });
+
+  it("notes long lines only when the element's own text is long enough to fill them", () => {
+    const wide = { tag: "p", styles: { fontSize: "16px" }, box: { width: 1100, height: 40 } };
+    expect(rules(el({ ...wide, ownTextLength: 400 }))).toEqual(["line-length"]);
+    expect(rules(el({ ...wide, ownTextLength: 40 }))).toEqual([]);
+    expect(rules(el({ ...wide, tag: "div", text: "a wrapper ".repeat(12), ownTextLength: 0 }))).toEqual([]);
+    expect(rules(el({ ...wide, box: { width: 520, height: 80 }, ownTextLength: 400 }))).toEqual([]);
   });
 });
 
-describe("analyzeElement: keyboard and focus order", () => {
-  it("flags a positive tabindex that forces a manual tab order", () => {
-    const findings = analyzeElement({
-      selector: "div.card",
-      tag: "div",
-      styles: {},
-      tabIndex: 3,
-    });
-    const f = findings.find((x) => x.ruleId === "tabindex-order");
-    expect(f).toBeDefined();
-    expect(f?.category).toBe("a11y");
-    expect(f?.severity).toBe("medium");
-    expect(f?.message).toMatch(/tabindex/i);
+describe("analyzeElement: a snapshot an agent wrote by hand", () => {
+  it("measures contrast from the two colors it is given", () => {
+    const [f] = analyzeElement(el({ text: "Tour", styles: { color: "rgb(174, 182, 194)", backgroundColor: "rgb(255, 255, 255)" } }));
+    expect(f).toMatchObject({ ruleId: "contrast", selector: "#x" });
+    expect(contrastRatio(f!.fix!.changes[0]!.to, "rgb(255, 255, 255)")!).toBeGreaterThan(4.5);
   });
 
-  it("does not flag tabindex=0, the natural order", () => {
-    const findings = analyzeElement({ selector: "div.card", tag: "div", styles: {}, tabIndex: 0 });
-    expect(findings.find((x) => x.ruleId === "tabindex-order")).toBeUndefined();
+  it("allows 3:1 for large text", () => {
+    const grey = { color: "rgb(140, 140, 140)", backgroundColor: "rgb(255, 255, 255)" };
+    expect(analyzeElement(el({ tag: "h1", text: "Hi", styles: { ...grey, fontSize: "32px" } }))).toEqual([]);
+    expect(analyzeElement(el({ tag: "p", text: "Hi", styles: { ...grey, fontSize: "16px" } }))).toHaveLength(1);
   });
 
-  it("leaves tabindex=-1 alone (legitimate for roving and programmatic focus)", () => {
-    const findings = analyzeElement({ selector: "div.card", tag: "div", styles: {}, tabIndex: -1 });
-    expect(findings.find((x) => x.ruleId === "tabindex-order")).toBeUndefined();
-  });
-});
-
-describe("analyzeElement: no false positives", () => {
-  it("returns no findings for a compliant element", () => {
-    const findings = analyzeElement({
-      selector: "button.primary",
-      tag: "button",
-      text: "Get started",
-      styles: {
-        color: "rgb(255, 255, 255)",
-        backgroundColor: "rgb(31, 27, 18)",
-        fontSize: "15px",
-        fontWeight: "600",
-      },
-      box: { width: 140, height: 48 },
-    });
-    expect(findings).toEqual([]);
-  });
-});
-
-describe("analyzeElement: link text", () => {
-  it("flags a link whose accessible name is a generic phrase", () => {
-    const findings = analyzeElement({
-      selector: "a.more",
-      tag: "a",
-      styles: { display: "inline-block" },
-      a11y: { role: "link", name: "Read more" },
-    });
-    const f = findings.find((x) => x.ruleId === "link-text");
-    expect(f).toBeDefined();
-    expect(f?.category).toBe("a11y");
-    expect(f?.message).toMatch(/destination|describe|where/i);
+  it("says nothing about contrast with no text, or a background it cannot see through", () => {
+    const low = { color: "rgb(200, 200, 200)", backgroundColor: "rgb(255, 255, 255)" };
+    expect(analyzeElement(el({ tag: "input", styles: low }))).toEqual([]);
+    expect(analyzeElement(el({ text: "Hi", styles: { color: "rgb(255, 255, 255)", backgroundColor: "rgba(255, 255, 255, 0.08)" } }))).toEqual([]);
   });
 
-  it("does not flag a descriptive link", () => {
-    const findings = analyzeElement({
-      selector: "a.pricing",
-      tag: "a",
-      styles: { display: "inline-block" },
-      a11y: { role: "link", name: "See 2026 pricing plans" },
-    });
-    expect(findings.find((x) => x.ruleId === "link-text")).toBeUndefined();
-  });
-
-  it("does not flag a button whose short label is an action verb", () => {
-    const findings = analyzeElement({
-      selector: "button.cta",
-      tag: "button",
-      styles: {},
-      a11y: { role: "button", name: "Go" },
-    });
-    expect(findings.find((x) => x.ruleId === "link-text")).toBeUndefined();
+  it("finds nothing wrong with a good button", () => {
+    const styles = { color: "rgb(255, 255, 255)", backgroundColor: "rgb(31, 27, 18)", fontSize: "15px" };
+    expect(analyzeElement(el({ text: "Get started", styles, box: { width: 140, height: 48 } }))).toEqual([]);
   });
 });

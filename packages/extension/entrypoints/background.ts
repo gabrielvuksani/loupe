@@ -1,65 +1,110 @@
-// Opens the Lens side panel on toolbar click, captures the visible tab for the
-// element screenshot, and injects the axe runtime on demand (kept out of the
-// per-page content bundle).
+import { cropRect, isOfWindow } from "./lib/crop";
+import { replyWith, type Picture, type ToBackground } from "./lib/messages";
+
+const PICTURE_MARGIN = 6;
+// How long a pick waits for its picture, long enough on a busy computer. A frame that never answers costs this
+// much, and only the picture. Somebody who asked for one waits a little longer.
+const PICTURE_LIMIT_MS = 1000;
+const ASKED_LIMIT_MS = 4000;
+
 export default defineBackground(() => {
-  const api = browser as unknown as {
-    sidePanel?: { setPanelBehavior?: (o: { openPanelOnActionClick: boolean }) => Promise<void> };
-    tabs: {
-      captureVisibleTab: (o?: { format?: string }) => Promise<string>;
-      query: (o: { active: boolean; currentWindow: boolean }) => Promise<Array<{ id?: number }>>;
-      sendMessage: (tabId: number, msg: unknown) => Promise<unknown>;
-    };
-    scripting: { executeScript: (o: { target: { tabId: number }; files: string[] }) => Promise<unknown> };
-    commands?: { onCommand: { addListener: (cb: (command: string) => void) => void } };
-  };
-  void api.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
+  void browser.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
-  browser.runtime.onMessage.addListener(
-    (msg: unknown, sender, sendResponse: (r: unknown) => void): boolean | undefined => {
-      const type = (msg as { type?: string })?.type;
-      if (type === "capture-visible") {
-        api.tabs
-          .captureVisibleTab({ format: "png" })
-          .then((d) => sendResponse(d))
-          .catch(() => sendResponse(null));
-        return true; // keep the channel open for the async response
-      }
-      if (type === "inject-axe") {
-        const tabId = (sender as { tab?: { id?: number } }).tab?.id;
-        if (tabId == null) {
-          sendResponse(false);
-          return true;
-        }
-        api.scripting
-          .executeScript({ target: { tabId }, files: ["axe.js"] })
-          .then(() => sendResponse(true))
-          .catch(() => sendResponse(false));
-        return true;
-      }
-      return undefined;
-    },
-  );
+  browser.runtime.onMessage.addListener((message: ToBackground, sender, reply) => {
+    const tab = sender.tab;
+    if (tab?.id === undefined) return undefined;
+    if (message.type === "load-checks") return replyWith(browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["/in-page.js"] }).then(() => ({})), reply);
+    if (message.type === "picture") return replyWith(picture(tab.id, tab.windowId, message), reply);
+    return undefined;
+  });
 
-  // Keyboard command: toggle inspect on the active tab, injecting the content
-  // script first if the tab predates the extension (the same fallback the panel
-  // uses). The content script echoes the new state so the panel button stays in
-  // sync.
-  const toggleInspectActiveTab = async (): Promise<void> => {
-    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-    const id = tab?.id;
-    if (id == null) return;
-    try {
-      await api.tabs.sendMessage(id, { type: "toggle-inspect" });
-    } catch {
-      try {
-        await api.scripting.executeScript({ target: { tabId: id }, files: ["/content-scripts/content.js"] });
-        await api.tabs.sendMessage(id, { type: "toggle-inspect" });
-      } catch {
-        /* a page loupe cannot reach (chrome://, store) */
-      }
-    }
-  };
-  api.commands?.onCommand.addListener((command) => {
-    if (command === "toggle-inspect") void toggleInspectActiveTab();
+  browser.commands.onCommand.addListener((command) => {
+    if (command === "toggle-inspect") void toggleInspect();
   });
 });
+
+type Asked = Extract<ToBackground, { type: "picture" }>;
+
+// A picture of one element, as the screen shows it. When something is typed anywhere on the page there is none,
+// unless the person asked for it. Nor when the element is not on screen, or when its time is up.
+async function picture(tabId: number, windowId: number, asked: Asked): Promise<Picture> {
+  let isOver = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ended = new Promise<void>((done) => {
+    const end = (): void => {
+      isOver = true;
+      done();
+    };
+    timer = setTimeout(end, asked.byPerson ? ASKED_LIMIT_MS : PICTURE_LIMIT_MS);
+  });
+  // No answer in time is a doubt too.
+  const mayShowTyping = async (): Promise<boolean> => !asked.byPerson && Promise.race([isAnythingTypedIn(tabId), ended.then(() => true)]);
+  try {
+    if (await mayShowTyping()) return { image: null, why: "typed" };
+    const screen = await Promise.race([shoot(tabId, windowId, () => isOver), ended.then(() => null)]);
+    // Again, because something can be typed or filled in at any moment.
+    if (screen && (await mayShowTyping())) return { image: null, why: "typed" };
+    const image = screen && (await crop(screen, asked));
+    return image ? { image } : { image: null, why: "failed" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Asks every frame, now and not when it has loaded: some never do. One without an answer has no page to type in.
+// It has gone, is only just loading, or shows an error of Chrome's own, as advertising that is blocked does. A
+// page loupe has no access to does not get this far: Chrome gives no picture then.
+async function isAnythingTypedIn(tabId: number): Promise<boolean> {
+  const frames = await browser.scripting.executeScript({ target: { tabId, allFrames: true }, injectImmediately: true, files: ["/typed.js"] });
+  return frames.find((f) => f.frameId === 0)?.result !== false || frames.some((f) => f.result === true);
+}
+
+// What the window shows. The picture is of whatever is in front in it. While it is taken, another tab can come to
+// the front, also for a moment, and this one can be dragged out. Then there is none.
+async function shoot(tabId: number, windowId: number, isOver: () => boolean): Promise<string | null> {
+  let moved = false;
+  const onActivated = (now: { tabId: number; windowId: number }): void => void (moved ||= now.windowId === windowId && now.tabId !== tabId);
+  const onDetached = (id: number): void => void (moved ||= id === tabId);
+  const isInFront = async (): Promise<boolean> => (await browser.tabs.query({ active: true, windowId }))[0]?.id === tabId && !moved;
+  browser.tabs.onActivated.addListener(onActivated);
+  browser.tabs.onDetached.addListener(onDetached);
+  try {
+    if (!(await isInFront()) || isOver()) return null;
+    const screen = await browser.tabs.captureVisibleTab(windowId, { format: "png" });
+    return (await isInFront()) ? screen : null;
+  } finally {
+    browser.tabs.onActivated.removeListener(onActivated);
+    browser.tabs.onDetached.removeListener(onDetached);
+  }
+}
+
+async function crop(screen: string, { rect, view, dpr }: Asked): Promise<string | null> {
+  const image = await createImageBitmap(await (await fetch(screen)).blob());
+  try {
+    const { sx, sy, sw, sh } = cropRect(rect, dpr, image, PICTURE_MARGIN);
+    if (!isOfWindow(image, view, dpr) || sw < 1 || sh < 1) return null;
+    const canvas = new OffscreenCanvas(sw, sh);
+    canvas.getContext("2d")!.drawImage(image, sx, sy, sw, sh, 0, 0, sw, sh);
+    const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return `data:image/png;base64,${btoa(binary)}`;
+  } finally {
+    image.close(); // the whole window, and nothing else says when it can go
+  }
+}
+
+// The keyboard shortcut. It works without the panel, and on tabs that were open before loupe was.
+async function toggleInspect(): Promise<void> {
+  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id === undefined) return;
+  const toggle = { type: "toggle-inspect" };
+  try {
+    await browser.tabs.sendMessage(tab.id, toggle);
+  } catch {
+    await browser.scripting
+      .executeScript({ target: { tabId: tab.id }, files: ["/content-scripts/content.js"] })
+      .then(() => browser.tabs.sendMessage(tab.id!, toggle))
+      .catch(() => {}); // a page loupe cannot reach, like Chrome's own
+  }
+}

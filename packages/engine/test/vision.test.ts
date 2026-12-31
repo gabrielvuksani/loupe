@@ -8,8 +8,7 @@ describe("colorVisionFindings: color-blind confusable pairs", () => {
     const findings = colorVisionFindings(["#e74c3c", "#2ecc71"]);
     const f = findings.find((x) => x.ruleId === "color-vision");
     expect(f).toBeDefined();
-    expect(f?.category).toBe("a11y");
-    expect(f?.severity).toBe("medium");
+    expect(f?.category).toBe("note");
     expect(f?.message).toMatch(/#e74c3c/i);
     expect(f?.message).toMatch(/#2ecc71/i);
     expect(f?.message).toMatch(/red-green|protanopia|deuteranopia/i);
@@ -21,6 +20,15 @@ describe("colorVisionFindings: color-blind confusable pairs", () => {
 
   it("ignores two shades of the same hue: they are not distinct to begin with", () => {
     expect(colorVisionFindings(["#2980b9", "#3498db"])).toEqual([]);
+  });
+
+  it("ignores a dark and a light shade of one blue: brightness tells them apart", () => {
+    expect(colorVisionFindings(["rgb(37, 99, 235)", "rgb(147, 197, 253)"])).toEqual([]);
+  });
+
+  it("reads oklch colors", () => {
+    // The same red and green as above.
+    expect(colorVisionFindings(["oklch(0.6307 0.194 29.44)", "oklch(0.7459 0.1812 152.33)"])).toHaveLength(1);
   });
 
   it("never fires on a neutral palette (greys carry no hue to lose)", () => {

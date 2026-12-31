@@ -31,21 +31,21 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
-      - name: Typecheck engine
-        run: pnpm --filter @loupe/engine exec tsc --noEmit
+      - name: Typecheck
+        run: pnpm typecheck
 
-      - name: Typecheck connected
-        run: pnpm --filter loupe-cli exec tsc --noEmit
-
-      - name: Typecheck extension
-        run: pnpm --filter @loupe/extension exec tsc --noEmit
-
-  # MV3 extension service workers require a headed Chromium instance, so this
-  # job is best-effort: it runs under a virtual display via xvfb and is marked
-  # non-blocking so a flaky headed run never gates the test job above.
+  # The real extension and the real daemon in a real browser. Agents are stand-ins. It takes half an hour, so in parts,
+  # and one browser at a time in each, because many of these tests go by what is on screen.
   integration:
     runs-on: ubuntu-latest
-    continue-on-error: true
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    env:
+      # Ubuntu blocks the browser's sandbox for programs it does not know.
+      LOUPE_NO_SANDBOX: "1"
     steps:
       - uses: actions/checkout@v6
 
@@ -59,12 +59,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Install Chromium for Playwright
+      # The tests load the built extension, and the daemon reads its checks from it.
+      - name: Build
+        run: pnpm --filter loupe-cli build
+
+      - name: Install the browser
         run: pnpm --filter loupe-cli exec playwright install --with-deps chromium
 
-      # The extension e2e tests load the built MV3 bundle from .output/chrome-mv3.
-      - name: Build extension
-        run: pnpm --filter @loupe/extension build
-
       - name: Integration tests
-        run: xvfb-run -a pnpm test:integration
+        run: pnpm test:integration --shard=${{ matrix.part }}/3 --maxWorkers=1

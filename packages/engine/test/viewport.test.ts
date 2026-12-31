@@ -4,6 +4,7 @@ import type { Finding } from "../src/types";
 
 const contrast = (selector: string): Finding => ({
   ruleId: "contrast",
+  title: "Low text contrast",
   category: "a11y",
   severity: "high",
   selector,
@@ -11,6 +12,7 @@ const contrast = (selector: string): Finding => ({
 });
 const targetSize = (selector: string): Finding => ({
   ruleId: "target-size",
+  title: "Small target",
   category: "a11y",
   severity: "medium",
   selector,
@@ -37,7 +39,7 @@ describe("profileDelta", () => {
       { profile: "dark", findings: [targetSize(".tap")] },
     ]);
     expect(delta.divergent).toHaveLength(0);
-    expect(delta.commonCount).toBe(1);
+    expect(delta.common.map((f) => f.selector)).toEqual([".tap"]);
   });
 
   it("stays quiet when profiles carry identical findings (zero false positives)", () => {
@@ -48,9 +50,10 @@ describe("profileDelta", () => {
     expect(delta.divergent).toHaveLength(0);
   });
 
-  it("never reports divergence from a single profile", () => {
+  it("treats everything as common when there is a single profile", () => {
     const delta = profileDelta([{ profile: "light", findings: [contrast("a")] }]);
     expect(delta.divergent).toHaveLength(0);
+    expect(delta.common).toHaveLength(1);
   });
 
   it("records which profiles a divergent finding appears in and which it does not", () => {
@@ -64,5 +67,18 @@ describe("profileDelta", () => {
     expect(d.selector).toBe("h1");
     expect(d.in).toEqual(["desktop-dark", "phone-dark"]);
     expect(d.notIn).toEqual(["desktop-light"]);
+  });
+
+  const button = (over: Partial<Finding>): Finding => ({ ...targetSize("#b"), ...over });
+  it.each([
+    ["a note on a desktop and a failure on a phone", button({ category: "note", message: "This control is 32 x 32px." }), button({ message: "This control is 16 x 18px and too close to others." })],
+    ["two fixes for one element", { ...contrast("p"), fix: { changes: [{ property: "color", from: "#777", to: "#767676" }], rationale: "" } }, { ...contrast("p"), fix: { changes: [{ property: "color", from: "#777", to: "#9b9b9b" }], rationale: "" } }],
+    ["two measurements", { ...contrast("p"), message: "2.84:1" }, { ...contrast("p"), message: "2.53:1" }],
+  ])("keeps %s apart, in either order", (_name, one, other) => {
+    for (const [first, second] of [[one, other], [other, one]] as const) {
+      const delta = profileDelta([{ profile: "a", findings: [first] }, { profile: "b", findings: [second] }]);
+      expect(delta.common).toEqual([]);
+      expect(delta.divergent).toEqual([{ ...first, in: ["a"], notIn: ["b"] }, { ...second, in: ["b"], notIn: ["a"] }]);
+    }
   });
 });

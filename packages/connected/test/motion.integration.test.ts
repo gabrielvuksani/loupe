@@ -1,67 +1,29 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { createServer, type Server } from "node:http";
-import { renderProfiles } from "../src/playwright-adapter";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { renderProfiles } from "../src/render";
+import { page, serve, type Site } from "./helpers/serve";
 
-// `.always` spins forever with no media guard, so it ignores reduced motion.
-// `.polite` only animates under prefers-reduced-motion: no-preference, so under
-// reduce it stops and must NOT be flagged (the zero-false-positive control).
-const HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>motion fixture</title>
-<style>
+const CSS = `
   @keyframes spin { to { transform: rotate(360deg); } }
-  .always { width: 40px; height: 40px; background: #444; animation: spin 1s linear infinite; }
-  .polite { width: 40px; height: 40px; background: #888; }
-  @media (prefers-reduced-motion: no-preference) {
-    .polite { animation: spin 1s linear infinite; }
-  }
-</style></head><body>
-  <div class="always">a</div>
-  <div class="polite">b</div>
-</body></html>`;
+  div { width: 40px; height: 40px; background: #444; }
+  #always, #paused, #hidden { animation: spin 1s linear infinite; }
+  #once { animation: spin .2s linear 1; }
+  #hidden { visibility: hidden; }
+  @media (prefers-reduced-motion: reduce) { #paused { animation-play-state: paused; } }
+  @media (prefers-reduced-motion: no-preference) { #polite { animation: spin 1s linear infinite; } }`;
 
-let server: Server;
-let base = "";
-
+let site: Site;
 beforeAll(async () => {
-  server = createServer((_req, res) => {
-    res.setHeader("content-type", "text/html");
-    res.end(HTML);
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  const addr = server.address();
-  const port = typeof addr === "object" && addr ? addr.port : 0;
-  base = `http://127.0.0.1:${port}/`;
+  site = await serve({ "/": page(["always", "paused", "hidden", "once", "polite"].map((id) => `<div id="${id}"></div>`).join(""), CSS) });
 });
+afterAll(() => site?.close());
 
-afterAll(async () => {
-  await new Promise<void>((r) => server.close(() => r()));
-});
+it("flags only what still moves, and returns a picture only when asked", async () => {
+  const profile = { name: "reduced", viewport: { width: 1024, height: 768 }, reducedMotion: "reduce" as const };
+  const [withPicture] = (await renderProfiles(site.url, [profile], { screenshots: true })).profiles;
+  expect(withPicture!.findings.filter((f) => f.ruleId === "reduced-motion").map((f) => f.selector)).toEqual(["#always"]);
+  expect(withPicture!.screenshot).toMatch(/^data:image\/png;base64,/);
 
-describe("connected · renderProfiles reduced-motion + screenshots", () => {
-  it(
-    "flags an animation that ignores reduced motion, leaves a gated one alone, and returns a screenshot when asked",
-    async () => {
-      const report = await renderProfiles(
-        base,
-        [{ name: "rm", viewport: { width: 1024, height: 768 }, colorScheme: "light", reducedMotion: "reduce" }],
-        { screenshots: true },
-      );
-      const p = report.profiles[0]!;
-      expect(p.findings.some((f) => f.ruleId === "reduced-motion" && f.selector.includes("always"))).toBe(true);
-      expect(p.findings.some((f) => f.ruleId === "reduced-motion" && f.selector.includes("polite"))).toBe(false);
-      expect(typeof p.screenshot).toBe("string");
-      expect(p.screenshot!.startsWith("data:image/png;base64,")).toBe(true);
-    },
-    180000,
-  );
-
-  it(
-    "omits screenshots by default to keep the report lean",
-    async () => {
-      const report = await renderProfiles(base, [
-        { name: "plain", viewport: { width: 1024, height: 768 }, colorScheme: "light" },
-      ]);
-      expect(report.profiles[0]!.screenshot).toBeUndefined();
-    },
-    180000,
-  );
+  const [normal] = (await renderProfiles(site.url, [{ name: "normal", viewport: profile.viewport }])).profiles;
+  expect(normal!.findings.filter((f) => f.ruleId === "reduced-motion")).toEqual([]);
+  expect(normal!.screenshot).toBeUndefined();
 });

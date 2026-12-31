@@ -1,194 +1,122 @@
 import { WebSocketServer, type WebSocket } from "ws";
-import { analyzeElement, analyzePage, buildPacket, scoreFindings, type ElementPacket, type Finding } from "@loupe/engine";
-import { createSelectionStore, type SelectionStore } from "./selection-store";
-import { runDispatch, runBatchDispatch, gitDiffSummary, type AgentName } from "./agents";
-import type { RenderProfile } from "./playwright-adapter";
+import { elementPrompt, EXTENSION_ID, pagePrompt, RequestTooLong, type ElementPacket, type Finding } from "@loupe/engine";
+import { assertWebUrl } from "./address-guard";
+import { isAgent, projectFolder } from "./agents";
+import { createJobs, type Jobs } from "./jobs";
+import { askedLocally } from "./local-only";
+import { createSelectionStore, type PickPicture, type SelectionStore } from "./selection-store";
 
-// Forward an agent's live output to the extension as it runs, capped per
-// dispatch so a chatty agent cannot flood the socket. The full output still
-// arrives in the final result.
-const STREAM_CAP = 100_000;
-function streamSender(ws: WebSocket, id: unknown): (chunk: string) => void {
-  let streamed = 0;
-  return (chunk: string) => {
-    if (streamed >= STREAM_CAP) return;
-    const slice = chunk.slice(0, STREAM_CAP - streamed);
-    streamed += slice.length;
-    try {
-      ws.send(JSON.stringify({ type: "dispatch-status", id, phase: "output", chunk: slice }));
-    } catch {
-      /* socket closed mid-stream */
-    }
-  };
+const MAX_MESSAGE_BYTES = 16_000_000; // Room for a picture of a large element.
+
+// What the panel can ask for. Every message with an id gets one answer with the same id.
+interface Message {
+  type?: string;
+  id?: unknown;
+  packet?: ElementPacket | null;
+  picture?: PickPicture;
+  page?: { url?: string; score?: number | null; notChecked?: string[]; findings: Finding[] };
+  request?: string;
+  // This pick was there before. It was not made just now.
+  again?: boolean;
+  agent?: string;
+  folder?: string;
+  url?: string;
 }
 
-// WebSocket bridge for the extension's Connected mode. Shares a selection store
-// with the MCP server so the agent can pull what the browser published.
-export function startBridge(
-  port = 8791,
-  store: SelectionStore = createSelectionStore(),
-  token?: string,
-): WebSocketServer {
+// The panel's connection to this computer. It can start an agent that edits files, so only
+// loupe's own extension may connect. Chrome sets the Origin header, and a page cannot fake it.
+export function startBridge(port = 8791, store: SelectionStore = createSelectionStore(), token?: string): WebSocketServer & { jobs: Jobs } {
   const wss = new WebSocketServer({
     port,
     host: "127.0.0.1",
-    // Only the extension (chrome-extension://) or a local non-browser client
-    // (no Origin header, e.g. tests) may connect. This rejects any visited web
-    // page, which could otherwise drive the dispatch handler as a drive-by RCE.
-    // When a token is set (opt-in via `serve --token`), the connection must also
-    // carry a matching ?token= query: belt-and-suspenders against a local
-    // non-browser actor.
-    verifyClient: (info: { origin?: string; req?: { url?: string } }) => {
-      const originOk = !info.origin || info.origin.startsWith("chrome-extension://");
-      if (!originOk) return false;
-      if (!token) return true;
-      const query = (info.req?.url ?? "").split("?")[1] ?? "";
-      return new URLSearchParams(query).get("token") === token;
+    maxPayload: MAX_MESSAGE_BYTES,
+    verifyClient: ({ origin, req }: { origin?: string; req: import("node:http").IncomingMessage }) => {
+      if (origin !== `chrome-extension://${EXTENSION_ID}`) {
+        if (origin?.startsWith("chrome-extension://")) {
+          console.error('loupe · refused an extension that is not this version of loupe. If it is an older loupe, run "npx loupe-cli extension" and reload it in Chrome.');
+        }
+        return false;
+      }
+      return askedLocally(req) && (!token || new URL(req.url ?? "/", "http://localhost").searchParams.get("token") === token);
     },
   });
-  wss.on("connection", (ws: WebSocket) => {
+  const send = (ws: WebSocket, message: object): void => ws.send(JSON.stringify(message), () => {});
+  const jobs = createJobs((event) => {
+    for (const ws of wss.clients) send(ws, { type: "job", ...event });
+  });
+
+  // The panel whose pick is shared now. Only that one can change it or take it back.
+  let owner: WebSocket | null = null;
+  function share(from: WebSocket, packet: ElementPacket | null, request?: string): void {
+    owner = packet ? from : null;
+    store.set(packet);
+    store.setRequest(request?.trim() || null);
+  }
+
+  // Returns what to add to the answer. Throws, or returns an error, when it cannot do it.
+  async function handle(from: WebSocket, msg: Message): Promise<object> {
+    switch (msg.type) {
+      case "select":
+        // A new pick takes over. One from before, or none at all, never pushes out another panel's.
+        if (owner === from || (msg.packet && (!msg.again || !owner))) share(from, msg.packet ?? null, msg.request);
+        return {};
+      case "request":
+        if (owner === from) store.setRequest(msg.request?.trim() || null);
+        return {};
+      // The person added a picture to that pick, or took it out.
+      case "picture":
+        if (owner === from) store.setPicture(msg.picture ?? {});
+        return {};
+      case "send": {
+        if (!isAgent(msg.agent)) throw new Error(`loupe does not know an agent called "${msg.agent}".`);
+        const project = projectFolder(msg.folder ?? "");
+        if ("problem" in project) return { error: project.problem, field: "folder" };
+        if (!msg.packet && !msg.page) throw new Error("There is nothing to send. Pick an element or scan the page first.");
+        let prompt: string;
+        try {
+          prompt = msg.packet ? elementPrompt(msg.packet, msg.request) : pagePrompt(msg.page!.findings, msg.request, msg.page);
+        } catch (e) {
+          if (e instanceof RequestTooLong) return { error: e.message, field: "request" };
+          throw e;
+        }
+        const refused = jobs.start(msg.agent, project.folder, prompt);
+        if (refused) throw new Error(refused);
+        return {};
+      }
+      case "stop":
+        await jobs.stop(msg.folder ?? "");
+        return {};
+      case "responsive": {
+        const url = msg.url ?? "";
+        assertWebUrl(url);
+        // Loaded when first needed. It brings in Playwright.
+        const { renderProfiles } = await import("./render");
+        return { report: await renderProfiles(url) };
+      }
+      default:
+        throw new Error(`loupe does not know the message "${msg.type}".`);
+    }
+  }
+
+  wss.on("connection", (ws) => {
+    ws.on("error", () => ws.terminate());
+    ws.on("close", () => {
+      if (owner === ws) share(ws, null);
+    });
+    send(ws, { type: "jobs", running: jobs.running() });
     ws.on("message", (data) => {
-      let msg: {
-        type?: string;
-        id?: unknown;
-        snapshot?: unknown;
-        packet?: unknown;
-        agent?: AgentName;
-        cwd?: string;
-        request?: string;
-        findings?: unknown;
-        url?: string;
-        score?: number;
-        profiles?: unknown;
-      };
+      let msg: Message | null = null;
       try {
         msg = JSON.parse(String(data));
       } catch {
-        ws.send(JSON.stringify({ type: "error", message: "invalid JSON" }));
-        return;
+        // Not JSON. There is no id to answer.
       }
-      try {
-        if (
-          (msg.type === "analyze-element" || msg.type === "analyze-page") &&
-          (typeof msg.snapshot !== "object" || msg.snapshot === null)
-        ) {
-          ws.send(JSON.stringify({ type: "error", id: msg.id, message: `${msg.type} needs a snapshot object` }));
-          return;
-        }
-        if (msg.type === "analyze-element") {
-          const findings = analyzeElement(msg.snapshot as never);
-          ws.send(
-            JSON.stringify({
-              type: "result",
-              id: msg.id,
-              findings,
-              packet: buildPacket(msg.snapshot as never, findings),
-            }),
-          );
-        } else if (msg.type === "analyze-page") {
-          const pageFindings = analyzePage(msg.snapshot as never);
-          ws.send(
-            JSON.stringify({
-              type: "result",
-              id: msg.id,
-              findings: pageFindings,
-              score: scoreFindings(pageFindings),
-            }),
-          );
-        } else if (msg.type === "publish-selection") {
-          store.set((msg.packet as ElementPacket | undefined) ?? null);
-          if (typeof msg.request === "string" && msg.request.trim()) store.setRequest(msg.request);
-          ws.send(JSON.stringify({ type: "ack", id: msg.id }));
-        } else if (msg.type === "dispatch") {
-          const { agent, packet, cwd } = msg;
-          if (!agent || !packet || !cwd) {
-            ws.send(
-              JSON.stringify({
-                type: "dispatch-status",
-                id: msg.id,
-                phase: "error",
-                message: "dispatch needs agent, packet, and cwd (the project root)",
-              }),
-            );
-          } else {
-            const request = typeof msg.request === "string" && msg.request.trim() ? msg.request : undefined;
-            if (request) store.setRequest(request);
-            ws.send(JSON.stringify({ type: "dispatch-status", id: msg.id, phase: "dispatching", agent }));
-            void runDispatch(agent, packet as ElementPacket, cwd, request, undefined, streamSender(ws, msg.id)).then(async (result) => {
-              ws.send(
-                JSON.stringify({
-                  type: "dispatch-status",
-                  id: msg.id,
-                  phase: result.ok ? "applied" : "error",
-                  result,
-                }),
-              );
-              const diff = await gitDiffSummary(cwd);
-              if (diff) {
-                ws.send(JSON.stringify({ type: "dispatch-status", id: msg.id, phase: "diff", diff }));
-              }
-            });
-          }
-        } else if (msg.type === "dispatch-batch") {
-          const { agent, findings, cwd } = msg;
-          if (!agent || !Array.isArray(findings) || !cwd) {
-            ws.send(
-              JSON.stringify({
-                type: "dispatch-status",
-                id: msg.id,
-                phase: "error",
-                message: "dispatch-batch needs agent, a findings array, and cwd (the project root)",
-              }),
-            );
-          } else {
-            const request = typeof msg.request === "string" && msg.request.trim() ? msg.request : undefined;
-            if (request) store.setRequest(request);
-            const context = {
-              url: typeof msg.url === "string" ? msg.url : undefined,
-              score: typeof msg.score === "number" ? msg.score : undefined,
-            };
-            ws.send(JSON.stringify({ type: "dispatch-status", id: msg.id, phase: "dispatching", agent }));
-            void runBatchDispatch(agent, findings as Finding[], cwd, request, context, undefined, streamSender(ws, msg.id)).then(async (result) => {
-              ws.send(
-                JSON.stringify({
-                  type: "dispatch-status",
-                  id: msg.id,
-                  phase: result.ok ? "applied" : "error",
-                  result,
-                }),
-              );
-              const diff = await gitDiffSummary(cwd);
-              if (diff) {
-                ws.send(JSON.stringify({ type: "dispatch-status", id: msg.id, phase: "diff", diff }));
-              }
-            });
-          }
-        } else if (msg.type === "analyze-responsive") {
-          if (!msg.url) {
-            ws.send(JSON.stringify({ type: "error", id: msg.id, message: "analyze-responsive needs a url" }));
-          } else {
-            const url = msg.url;
-            const profiles = Array.isArray(msg.profiles) ? (msg.profiles as RenderProfile[]) : undefined;
-            ws.send(JSON.stringify({ type: "responsive-status", id: msg.id, phase: "rendering" }));
-            // Lazy-load the Playwright adapter so the bridge module (and the unit
-            // tests that import it) stay light; it only loads on a real request.
-            void (async () => {
-              try {
-                const { renderProfiles } = await import("./playwright-adapter");
-                const report = await renderProfiles(url, profiles);
-                ws.send(JSON.stringify({ type: "responsive-result", id: msg.id, report }));
-              } catch (e) {
-                ws.send(JSON.stringify({ type: "error", id: msg.id, message: String(e) }));
-              }
-            })();
-          }
-        } else {
-          ws.send(JSON.stringify({ type: "error", id: msg.id, message: `unknown type: ${msg.type}` }));
-        }
-      } catch (e) {
-        ws.send(JSON.stringify({ type: "error", id: msg.id, message: String(e) }));
-      }
+      if (typeof msg !== "object" || msg === null) return;
+      const { id } = msg;
+      handle(ws, msg)
+        .then((result) => send(ws, { type: "answer", id, ...result }))
+        .catch((e: unknown) => send(ws, { type: "answer", id, error: e instanceof Error ? e.message : String(e) }));
     });
   });
-  return wss;
+  return Object.assign(wss, { jobs });
 }

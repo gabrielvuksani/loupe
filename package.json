@@ -2,7 +2,7 @@
   "name": "loupe",
   "private": true,
   "type": "module",
-  "description": "loupe, a self-verifying browser. Deterministic design and a11y detection; AI only applies.",
+  "description": "Finds accessibility and design problems on web pages and works out the fix.",
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
@@ -11,9 +11,9 @@
   },
   "packageManager": "pnpm@10.34.3",
   "devDependencies": {
-    "@types/node": "^25.9.3",
+    "@types/node": "^25.9.13",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.9"
+    "vitest": "^4.1.12"
   },
   "pnpm": {
     "onlyBuiltDependencies": ["esbuild"],

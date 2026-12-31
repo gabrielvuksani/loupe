@@ -5,7 +5,7 @@ import type { Finding } from "./types";
 export interface ViewportProbe {
   width: number;
   documentWidth: number;
-  overflow: Array<{ selector: string; overflowBy: number }>;
+  overflow: Array<{ selector: string; label: string; overflowBy: number }>;
 }
 
 // Horizontal overflow is an objective responsive bug: at this width the page
@@ -20,14 +20,16 @@ export function responsiveFindings(probes: readonly ViewportProbe[]): Finding[] 
     if (past <= 1) continue; // fits, within a 1px rounding tolerance
     const worst = [...p.overflow].sort((a, b) => b.overflowBy - a.overflowBy).slice(0, 2);
     const culprits = worst.length
-      ? ` Worst: ${worst.map((o) => `${o.selector} (+${Math.round(o.overflowBy)}px)`).join(", ")}.`
-      : "";
+      ? ` Worst: ${worst.map((o) => `${o.label} (+${Math.round(o.overflowBy)}px)`).join(", ")}.`
+      : " loupe could not find what sticks out.";
     findings.push({
       ruleId: "responsive-overflow",
+      title: "Scrolls sideways",
       category: "responsive",
       severity: past > 16 ? "high" : "medium",
       selector: worst[0]?.selector ?? ":root",
-      message: `Horizontal overflow at ${p.width}px wide: the page is ${Math.round(p.documentWidth)}px, ${past}px past the viewport, so it scrolls sideways.${culprits}`,
+      label: worst[0]?.label ?? "Whole page",
+      message: `At ${p.width}px wide the page is ${Math.round(p.documentWidth)}px, so it scrolls sideways by ${past}px.${culprits}`,
     });
   }
   return findings;

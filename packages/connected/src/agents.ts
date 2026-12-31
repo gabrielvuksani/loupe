@@ -1,217 +1,109 @@
 import { spawn } from "node:child_process";
-import { packetToMarkdown, findingsToMarkdown, type ElementPacket, type Finding } from "@loupe/engine";
+import { realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 
-export type AgentName = "Claude Code" | "Codex" | "OpenCode";
+const TIME_LIMIT_MS = 30 * 60_000;
 
-export interface DispatchCommand {
+// How each agent is started: no terminal, and allowed to edit files in the folder.
+const AGENTS = {
+  "Claude Code": (prompt: string) => ({ cmd: "claude", args: ["-p", prompt, "--permission-mode", "acceptEdits"] }),
+  Codex: (prompt: string) => ({ cmd: "codex", args: ["exec", "--sandbox", "workspace-write", prompt] }),
+  OpenCode: (prompt: string) => ({ cmd: "opencode", args: ["run", prompt] }),
+};
+export type AgentName = keyof typeof AGENTS;
+
+export function isAgent(name: unknown): name is AgentName {
+  return typeof name === "string" && Object.hasOwn(AGENTS, name);
+}
+
+export interface Command {
   cmd: string;
   args: string[];
-  cwd: string;
 }
 
-export interface DispatchResult {
-  ok: boolean;
-  code: number | null;
-  stdout: string;
-  stderr: string;
+export function agentCommand(agent: AgentName, prompt: string): Command {
+  return AGENTS[agent](prompt);
 }
 
-export interface PageContext {
-  url?: string;
-  score?: number;
+// The real folder behind what someone typed, or what is wrong with it.
+export function projectFolder(typed: string): { folder: string } | { problem: string } {
+  const path = typed.trim().replace(/^~(?=$|\/)/, homedir());
+  if (!path) return { problem: "Enter the project folder that holds this site's code." };
+  if (!isAbsolute(path)) return { problem: `Enter the full path of the project folder, like ${join(homedir(), "code", "my-app")}.` };
+  const stats = statSync(path, { throwIfNoEntry: false });
+  if (!stats) return { problem: `There is no folder at ${path}.` };
+  if (!stats.isDirectory()) return { problem: `${path} is a file. Enter the folder it is in.` };
+  return { folder: realpathSync.native(path) };
 }
 
-// The spawn-dispatch prompt is self-contained: a freshly spawned agent has no
-// loupe MCP, so this never assumes loupe_* tools. It applies the change in the
-// source; loupe re-verifies on its own when the user re-scans.
-function buildPrompt(packet: ElementPacket, request?: string): string {
-  const want = (request ?? "").trim();
-  const instruction = want
-    ? `The user wants this change applied to the element above:\n"${want}"\n\nMake that change in the source for this element and keep the surrounding design consistent.`
-    : "Apply the highest-severity fix above to the source for this element. Make the smallest change that resolves the finding, then stop.";
-  return [packetToMarkdown(packet), "", instruction].join("\n");
+export type Ending = { end: "finished" } | { end: "stopped" } | { end: "failed"; message: string };
+
+export interface Run {
+  done: Promise<Ending>;
+  stop(): void;
+  // At once, with no time to finish.
+  kill(): void;
 }
 
-// The batch prompt: every finding on the page, grouped by element, each with its
-// computed fix. This is "fix everything" in one dispatch.
-function buildBatchPrompt(findings: readonly Finding[], request?: string, context?: PageContext): string {
-  const want = (request ?? "").trim();
-  const instruction = want
-    ? `Across this page, the user wants:\n"${want}"\n\nApply the fixes above in the source with that goal in mind and keep the design consistent.`
-    : "Apply the fixes above in the source, highest severity first. Make the smallest change that resolves each finding and keep the design consistent.";
-  return [findingsToMarkdown(findings, context), "", instruction].join("\n");
+export function run({ cmd, args }: Command, folder: string, onOutput: (chunk: string) => void): Run {
+  const env = { ...process.env, PATH: augmentedPath(process.env) };
+  // Its own process group, so stopping it also stops whatever it started.
+  const group = process.platform !== "win32";
+  const child = spawn(cmd, args, { cwd: folder, env, stdio: ["ignore", "pipe", "pipe"], detached: group });
+  let asked: Ending | null = null;
+  let force: NodeJS.Timeout | undefined;
+
+  const kill = (signal: NodeJS.Signals): void => {
+    try {
+      if (group && child.pid) process.kill(-child.pid, signal);
+      else child.kill(signal);
+    } catch {
+      // It has already ended.
+    }
+  };
+  const end = (why: Ending): void => {
+    if (asked) return;
+    asked = why;
+    kill("SIGTERM");
+    force = setTimeout(() => kill("SIGKILL"), 3000).unref();
+  };
+  const timer = setTimeout(() => end({ end: "failed", message: `${cmd} was stopped after ${TIME_LIMIT_MS / 60_000} minutes.` }), TIME_LIMIT_MS);
+
+  for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", onOutput);
+  const done = new Promise<Ending>((resolve) => {
+    child.on("error", (e: NodeJS.ErrnoException) =>
+      resolve({
+        end: "failed",
+        message:
+          e.code === "ENOENT"
+            ? `loupe could not find the program "${cmd}". Install it, or start loupe from a terminal where "${cmd}" works.`
+            : `${cmd} did not start: ${e.message}`,
+      }),
+    );
+    child.on("exit", (code) => {
+      // Stopped means all of it, now: loupe itself may be about to end too.
+      if (asked) kill("SIGKILL");
+      clearTimeout(force);
+      // Something a finished agent left running can hold its output open, so do not wait for that.
+      setTimeout(() => resolve(asked ?? (code === 0 ? { end: "finished" } : { end: "failed", message: `${cmd} ended with an error (code ${code ?? "none"}).` })), 100);
+    });
+  });
+  void done.then(() => clearTimeout(timer));
+  return { done, stop: () => end({ end: "stopped" }), kill: () => kill("SIGKILL") };
 }
 
-// The prompt an agent uses to score taste. The engine never judges taste; this
-// subjective read comes from the agent already in the loop.
-export function composeTastePrompt(packet: ElementPacket): string {
-  return [
-    packetToMarkdown(packet),
-    "",
-    "Rate the visual taste of this element from 0 to 10 (typography, spacing, hierarchy, restraint), independent of the deterministic findings above. Then call loupe_score_taste with your integer score and one sentence of reasoning.",
-  ].join("\n");
-}
-
-// The CLI invocation that runs a prompt headlessly in the project root, per agent.
-function composePromptCommand(agent: AgentName, prompt: string, cwd: string): DispatchCommand {
-  switch (agent) {
-    case "Claude Code":
-      return { cmd: "claude", args: ["-p", prompt, "--permission-mode", "acceptEdits"], cwd };
-    case "Codex":
-      return { cmd: "codex", args: ["exec", "--sandbox", "workspace-write", prompt], cwd };
-    case "OpenCode":
-      return { cmd: "opencode", args: ["run", prompt], cwd };
-  }
-}
-
-// Compose the exact CLI invocation to apply a packet's fix in the project root.
-// The spawn fallback for the pull model: used when no agent session is live.
-export function composeDispatch(
-  agent: AgentName,
-  packet: ElementPacket,
-  cwd: string,
-  request?: string,
-): DispatchCommand {
-  return composePromptCommand(agent, buildPrompt(packet, request), cwd);
-}
-
-// Compose a "fix everything" dispatch from a whole page audit.
-export function composeBatchDispatch(
-  agent: AgentName,
-  findings: readonly Finding[],
-  cwd: string,
-  request?: string,
-  context?: PageContext,
-): DispatchCommand {
-  return composePromptCommand(agent, buildBatchPrompt(findings, request, context), cwd);
-}
-
-// Common dirs where agent CLIs land but a daemon launched with a stripped
-// environment (a GUI launch, npx, or a version-manager shim that only loads in
-// interactive shells) often omits. We append any that are missing so spawn can
-// still resolve `claude`/`codex`/`opencode`.
-function commonBinDirs(home: string): string[] {
-  const sys = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
-  if (!home) return sys;
-  return [
-    ...sys,
-    `${home}/.local/bin`,
-    `${home}/.npm-global/bin`,
-    `${home}/.bun/bin`,
-    `${home}/.deno/bin`,
-    `${home}/.volta/bin`,
-    `${home}/.cargo/bin`,
-    `${home}/.yarn/bin`,
-  ];
-}
-
-// Build a PATH that keeps the caller's entries first (so their resolution wins)
-// and appends the common CLI dirs that are missing. The single most common
-// reason dispatch fails is the binary being installed but absent from the
-// daemon's PATH. Pure, given the environment.
+// A daemon started from a desktop app or npx often lacks the folders where agents are installed.
+// The user's own entries stay first.
 export function augmentedPath(env: NodeJS.ProcessEnv): string {
   const sep = process.platform === "win32" ? ";" : ":";
   const home = env["HOME"] || env["USERPROFILE"] || "";
-  const current = (env["PATH"] || env["Path"] || "").split(sep).filter(Boolean);
-  const seen = new Set(current);
-  const extras = commonBinDirs(home).filter((d) => !seen.has(d));
-  return [...current, ...extras].join(sep);
-}
-
-// A precise, actionable error when an agent binary is not on PATH, so dispatch
-// fails loudly and diagnosably instead of as a silent "spawn ENOENT".
-export function agentNotFoundMessage(cmd: string, path: string): string {
-  return (
-    `loupe could not run "${cmd}": it is not on the daemon's PATH. ` +
-    `Install the ${cmd} CLI, or start "loupe serve" from a shell where "${cmd}" runs. ` +
-    `PATH=${path}`
-  );
-}
-
-// Spawn a composed command, returning its output. Resolves with ok:false rather
-// than throwing when the agent binary is not installed. onOutput, when given,
-// receives each stdout/stderr chunk as it arrives, so the caller can stream the
-// agent's progress live instead of waiting for the final result.
-export function runCommand(
-  { cmd, args, cwd }: DispatchCommand,
-  timeoutMs: number,
-  onOutput?: (chunk: string) => void,
-): Promise<DispatchResult> {
-  return new Promise((resolve) => {
-    const MAX_OUTPUT = 1_000_000;
-    // Resolve agent CLIs even when the daemon's PATH is stripped (GUI/npx launch).
-    const path = augmentedPath(process.env);
-    const child = spawn(cmd, args, {
-      cwd,
-      env: { ...process.env, PATH: path },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const cap = (s: string, d: unknown): string =>
-      s.length >= MAX_OUTPUT ? s : (s + String(d)).slice(0, MAX_OUTPUT);
-    const finish = (r: DispatchResult): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(r);
-    };
-    timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish({ ok: false, code: null, stdout, stderr: `${cmd} timed out after ${timeoutMs}ms` });
-    }, timeoutMs);
-    child.stdout?.on("data", (d) => {
-      stdout = cap(stdout, d);
-      onOutput?.(String(d));
-    });
-    child.stderr?.on("data", (d) => {
-      stderr = cap(stderr, d);
-      onOutput?.(String(d));
-    });
-    child.on("error", (e: NodeJS.ErrnoException) =>
-      finish({
-        ok: false,
-        code: null,
-        stdout,
-        stderr: e.code === "ENOENT" ? agentNotFoundMessage(cmd, path) : `${cmd} not available: ${e.message}`,
-      }),
-    );
-    child.on("close", (code) => finish({ ok: code === 0, code, stdout, stderr }));
-  });
-}
-
-// Run a composed single-element dispatch, returning its output.
-export function runDispatch(
-  agent: AgentName,
-  packet: ElementPacket,
-  cwd: string,
-  request?: string,
-  timeoutMs = 600000,
-  onOutput?: (chunk: string) => void,
-): Promise<DispatchResult> {
-  return runCommand(composeDispatch(agent, packet, cwd, request), timeoutMs, onOutput);
-}
-
-// Run a "fix everything" batch dispatch over a whole page audit.
-export function runBatchDispatch(
-  agent: AgentName,
-  findings: readonly Finding[],
-  cwd: string,
-  request?: string,
-  context?: PageContext,
-  timeoutMs = 600000,
-  onOutput?: (chunk: string) => void,
-): Promise<DispatchResult> {
-  return runCommand(composeBatchDispatch(agent, findings, cwd, request, context), timeoutMs, onOutput);
-}
-
-// After an agent edits the source, summarize what changed in the working tree
-// (tracked files, with line counts) so the user sees the result of the dispatch.
-// Returns null when cwd is not a git repo, and an empty string when nothing
-// changed. Read-only: never touches the index or the tree.
-export async function gitDiffSummary(cwd: string): Promise<string | null> {
-  const res = await runCommand({ cmd: "git", args: ["diff", "--stat"], cwd }, 15000);
-  return res.ok ? res.stdout.trim() : null;
+  const usual = [
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    ...(home ? [".local/bin", ".npm-global/bin", ".bun/bin", ".deno/bin", ".volta/bin", ".cargo/bin", ".yarn/bin"].map((d) => `${home}/${d}`) : []),
+  ];
+  return [...new Set([...(env["PATH"] || env["Path"] || "").split(sep).filter(Boolean), ...usual])].join(sep);
 }
