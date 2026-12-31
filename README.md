@@ -123,11 +123,11 @@ loupe has no server, no account and no analytics.
 
   Agents send what they get to their own AI provider, like everything else you give them.
 - What people typed into form fields and editors is left out of the text, the names and the HTML.
-  - Copies the page keeps of it go too, wherever they are, also inside an address or JSON. A copy in any other form, such as base64 or a date written another way, is not found. Nor is one of only one or two characters.
+  - Copies the page keeps of it go too, of all of it or of one line, wherever they are, also inside an address or JSON. A copy in any other form, such as base64 or a date written another way, is not found. Nor is one of only a part of a line, of one plain word out of several lines, or of one or two characters.
   - The names a site gives its own elements, and the path of an address, lose a copy only when it has a digit or a sign in it. A plain word such as "save" stays in them, and class names always stay, because loupe and your agent find things by those.
 - A picture shows what is on your screen, also what is typed there. So when anything is typed on the page, loupe takes no picture by itself. **Add a picture** in the side panel takes one and shows it to you, and you can take it out again. Only the panel keeps it. It also goes when you pick something else, when the pick is checked again, when the panel shows a check of the page instead, when you leave the page, and when you close the panel.
   - Every filled field and editor counts, also one that you cannot see and one that the site filled in, and so do those in frames. Only fields that a site keeps for itself, where nobody can type, do not. When a frame does not answer in time, loupe takes it that something is typed there.
-- Editors that keep what is typed in elements of their own, such as CodeMirror 5 and Ace, are not form fields, so their text is in what is sent. loupe does not always notice text in those, in an editor that draws on a canvas, such as Google Docs, or in something that only the old CSS property `user-modify` makes editable. Then it can be in a picture without a click.
+- Editors that keep what is typed in elements of their own, such as Monaco, CodeMirror 5 and Ace, are not form fields, so their text is in what is sent. loupe does not always notice text in those, in an editor that draws on a canvas, such as Google Docs, or in something that only the old CSS property `user-modify` makes editable. Then it can be in a picture without a click.
 
 The extension asks for access to every site because you can use it on any page. It only reads a page when you scan it or pick something on it.
 

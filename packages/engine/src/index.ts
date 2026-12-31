@@ -12,7 +12,7 @@ export { reducedMotionFindings } from "./motion";
 export { EXTENSION_ID, EXTENSION_KEY } from "./identity";
 export { activeElement, anyShadowRoot, childrenOf, closestAround, elementsIn, isInside, isShown, isUsable, nothingSeen, openModal, OVERLAY_TAG, own, seenElement, VISION_FILTER_ID } from "./dom/selector";
 export { holdsPage, rememberOpeners } from "./dom/tab-order";
-export { isAnythingTyped, textOf } from "./dom/typed";
+export { textOf, typedOnPage } from "./dom/typed";
 export type { Audit, ComputedFix, ElementPacket, ElementSnapshot, Finding, FindingCategory, NoPicture, Severity, StyleChange } from "./types";
 export type { CvdType } from "./vision";
 export type { Seen } from "./dom/selector";

@@ -1,13 +1,29 @@
 import { anyShadowRoot, elementsIn, OVERLAY_TAG, own } from "./selector";
 
-// What people typed stays on the page. This is the one place that knows which fields hold it, and how to find
-// the copies a page makes of it. The text, the HTML and the names go by that. A picture only asks if there is any.
+// What people typed stays on the page. This is the one place that knows what takes typing, what is in there, and how
+// to find the copies a page makes of it. The text, the HTML, the names and the picture all go by that.
 
+// ---------- what takes typing ----------
 // Fields for text, dates, numbers and files. What a checkbox, a slider or a color field holds is not
 // text, and a button's words are the page's.
-export const TYPED_FIELD =
+const FIELD =
   "textarea, input:not([type=submit], [type=button], [type=reset], [type=image], [type=checkbox], [type=radio], [type=range], [type=color])";
-export const TYPED = `${TYPED_FIELD}, [contenteditable=""], [contenteditable="true" i], [contenteditable="plaintext-only" i]`;
+export const isField = (el: Element): el is HTMLInputElement => own(el).matches(FIELD);
+
+// Everything else that Chrome lets a person write in, whatever the reason: an attribute on it or around it, or a page
+// that is an editor as a whole. What is in the head of that is not typed. Or Chrome only tells the page what is
+// typed, and the page draws it.
+const EDITOR = ":read-write:not(input, textarea, html, head, head *)";
+const contextOf = (el: Element): { text?: string } | undefined => (own(el) as { editContext?: { text?: string } | null }).editContext ?? undefined;
+const isEditor = (el: Element): boolean => own(el).matches(EDITOR) || contextOf(el) !== undefined;
+
+// Some libraries keep a choice in a text field of its own, for the form. What is in it is the site's.
+const isOutOfReach = (field: Element): boolean =>
+  own(field).matches('[aria-hidden="true"]') && Number.parseInt(own(field).getAttribute("tabindex") ?? "", 10) < 0 && getComputedStyle(field).pointerEvents === "none";
+// A text area that grows with its text has a second one to measure with. That one is never empty, and what is in
+// it is in the first one too, or is the site's.
+const isToMeasure = (field: Element): boolean => own(field).matches('textarea[aria-hidden="true"]') && getComputedStyle(field).visibility === "hidden";
+const isKeptByTheSite = (field: Element): boolean => own(field).matches("[type=hidden]") || isOutOfReach(field) || isToMeasure(field);
 
 // One or two letters are in nearly every word.
 const FEWEST_LETTERS = 3;
@@ -18,8 +34,11 @@ const SPACES = /[\s\0\u200b]+/g;
 const SPACE = /[\s\0\u200b]/;
 const squeeze = (text: string): string => text.replace(SPACES, "").toUpperCase();
 
+// ---------- what is in there ----------
 // What somebody typed on a page, read from the page itself in one go.
 export interface Typed {
+  // Whether there is anything at all. Every doubt means yes. A picture waits then, and only then a name is cleaned.
+  isAny: boolean;
   // All of it that is long enough to look for, without its spaces.
   words: readonly string[];
   // Everything that is in an editor. Only the page can say so: the editor can be in a shadow root around its words,
@@ -27,82 +46,98 @@ export interface Typed {
   inside: ReadonlySet<Node>;
 }
 
-function wordsOfField(field: HTMLInputElement): string[] {
-  const { files, value } = field;
-  return files ? Array.from(files, (f) => f.name) : [value ?? ""];
+export function typedOnPage(): Typed {
+  const words = new Set<string>();
+  const inside = new Set<Node>();
+  let isAny = false;
+  // A page can repeat all of it, or one line, with what the site put in there and without. What is only the site's
+  // stays, and so does a line that is one plain word or only signs: the page needs those itself.
+  const add = (text: string): void => {
+    for (const [i, part] of [text, ...text.split("\n")].entries()) {
+      const byHand = part.replace(OF_SITE, "");
+      if (!squeeze(byHand)) continue;
+      for (const one of [unmarked(part), byHand]) if (i === 0 || (LETTER.test(one) && isMoreThanLetters(one))) words.add(squeeze(one));
+    }
+  };
+  for (const el of elementsIn(document.documentElement, anyShadowRoot)) {
+    if (isField(el)) {
+      if (isKeptByTheSite(el)) continue;
+      const { value, files, validity } = el;
+      // One that holds something counts, wherever it is and whether it can be seen or not. Half a date has no value yet, and a password that Chrome filled in keeps its value from scripts.
+      isAny ||= value !== "" || validity.badInput || own(el).matches(":autofill");
+      for (const text of files ? Array.from(files, ({ name }) => name) : [value ?? ""]) add(unmarked(text));
+    } else if (!inside.has(el) && isEditor(el)) {
+      // What is in it was read with it, so this is the outermost one.
+      isAny = readEditor(el, inside, add) || isAny;
+    }
+  }
+  return { isAny: isAny || words.size > 0, words: [...words].filter((letters) => letters.length >= FEWEST_LETTERS), inside };
 }
+
+// Editors put these between letters, and nobody sees them.
+const NO_WIDTH = /[\0\u200b\ufeff]+/g;
+const isMoreThanLetters = (text: string): boolean => /[^\p{L}\p{M}]/u.test(text.replace(NO_WIDTH, "").trim());
 
 const NOT_WORDS = `script, style, template, ${OVERLAY_TAG}`;
+// Editors make these for a line without words. Anything else can show something, like a picture or a list.
+const EMPTY_LINE = "p, div, span, br, slot";
 
-// An editor holds what it shows: in a slot that is what was put there, and in a component what its shadow root has.
-// A page can repeat such a part alone, so each one counts by itself too. Adds everything in it to `inside`.
-function wordsOfEditor(editor: Element, inside: Set<Node>): string[] {
-  const words: string[] = [];
-  const read = (node: Node): string => {
-    if (node !== editor) inside.add(node);
-    if (node instanceof Text) return node.data;
-    if (!(node instanceof Element) || own(node).matches(NOT_WORDS)) return "";
+// Nobody can say which of these a page repeats somewhere else: the text with what a component in it draws, or with
+// what was written into that component.
+type Readings = readonly [drawn: string, written: string];
+const alike = (text: string): Readings => [text, text];
+
+// What the site put into an editor and nobody can edit, like "Copy code" above a piece of code or a hint in an empty
+// one, has these around each line of it. They are taken out of whatever the page itself holds.
+const unmarked = (text: string): string => text.replace(/[\x01\x02]/g, "");
+const OF_SITE = /\x01[^\x02]*\x02/g;
+const markedAsOfSite = (text: string): string => text.replace(/[^\n]+/g, "\x01$&\x02");
+const FIXED = '[contenteditable="false" i]';
+const EDITABLE = '[contenteditable=""], [contenteditable="true" i], [contenteditable="plaintext-only" i]';
+
+// Reads an editor as it is shown, through slots and shadow roots, and what is in it and not shown. There is a new line
+// wherever the page shows one, or room between two pieces. Adds everything in it to `inside`, and gives back whether
+// it can show something without words.
+function readEditor(editor: Element, inside: Set<Node>, add: (text: string) => void): boolean {
+  let showsMore = false;
+  let isOfSite = false;
+  // What is in a component is there twice, where it was written and in the slot that shows it.
+  const known = new Map<Node, Readings>();
+  const read = (node: Node): Readings => {
+    if (!known.has(node)) known.set(node, readOnce(node));
+    return known.get(node)!;
+  };
+  const all = (nodes: Iterable<Node>): Readings => {
+    const parts = Array.from(nodes, (node) => ({ readings: read(node), apart: node instanceof Element ? standsApart(node) : [false, false] }));
+    const join = (i: 0 | 1): string => parts.map(({ readings, apart: [before, after] }) => (before ? "\n" : "") + readings[i] + (after ? "\n" : "")).join("");
+    return [join(0), join(1)];
+  };
+  // A page can repeat a part alone that comes from somewhere else, or that is an editor of its own.
+  const alone = (part: Readings): Readings => (part.forEach((text) => add(text)), part);
+  const readOnce = (node: Node): Readings => {
+    if (node instanceof Text) {
+      const text = unmarked(node.data);
+      if (isOfSite && squeeze(text)) showsMore = true;
+      return alike(isOfSite ? markedAsOfSite(text) : text);
+    }
+    if (!(node instanceof Element) || own(node).matches(NOT_WORDS)) return alike("");
+    const context = contextOf(node);
+    // Nobody can say what such a page draws, or where.
+    if (context) add(unmarked(context.text ?? ""));
+    if (context || (node !== editor && !own(node).matches(EMPTY_LINE))) showsMore = true;
+    const isItsOwn = node === editor || own(node).matches(EDITABLE);
+    const around = isOfSite;
+    isOfSite = !isItsOwn && (around || own(node).matches(FIXED));
     const root = anyShadowRoot(node);
     const put = node instanceof HTMLSlotElement ? node.assignedNodes() : [];
-    const isElsewhere = root !== null || put.length > 0;
-    const shown = Array.from(root?.childNodes ?? (isElsewhere ? put : own(node).childNodes), read).join("");
-    const isEditor = own(node).matches(TYPED);
-    if (isElsewhere || isEditor) words.push(shown);
-    if (isEditor) words.push(own(node).textContent ?? "");
-    // What it has and does not show is in the editor as well.
-    if (isElsewhere) for (const child of own(node).childNodes) if (!inside.has(child)) read(child);
-    return shown;
+    let found = put.length ? alone(all(put)) : all(own(node).childNodes);
+    if (root) found = [alone(all(root.childNodes))[0], alone(found)[1]];
+    isOfSite = around;
+    return isItsOwn ? alone(found) : found;
   };
   read(editor);
-  return words;
-}
-
-// Some libraries keep a choice in a text field of its own, for the form. What is in it is the site's.
-const isOutOfReach = (field: Element): boolean =>
-  own(field).matches('[aria-hidden="true"]') && Number.parseInt(own(field).getAttribute("tabindex") ?? "", 10) < 0 && getComputedStyle(field).pointerEvents === "none";
-
-export function typedOnPage(): Typed {
-  const found = new Set<string>();
-  const inside = new Set<Node>();
-  for (const el of elementsIn(document.documentElement, anyShadowRoot)) {
-    // One in another editor was read with that.
-    if (!own(el).matches(TYPED) || (inside.has(el) && !own(el).matches(TYPED_FIELD))) continue;
-    const words = own(el).matches(TYPED_FIELD) ? wordsOfField(el as HTMLInputElement) : wordsOfEditor(el, inside);
-    if (!own(el).matches("[type=hidden]") && !isOutOfReach(el)) for (const text of words) found.add(squeeze(text));
-  }
-  return { words: [...found].filter((letters) => letters.length >= FEWEST_LETTERS), inside };
-}
-
-// ---------- whether anything is typed at all ----------
-// Also what is an editor for another reason than that attribute, like a page that is one as a whole. What is in
-// the head of that is not typed.
-const EDITOR = `:is(${TYPED}, :read-write):not(input, textarea, html, head, head *)`;
-// Editors make these for a line without words.
-const EMPTY_LINE = "p, div, span, br";
-
-// This rule has an end: a field that holds something counts, wherever it is and whether it can be seen or not. Half
-// a date has no value yet, and a password that Chrome filled in keeps its value from scripts.
-export function isAnythingTyped(): boolean {
-  for (const el of elementsIn(document.documentElement, anyShadowRoot)) {
-    if (own(el).matches(TYPED_FIELD)) {
-      const { value, validity } = el as HTMLInputElement;
-      if ((value !== "" || validity.badInput || own(el).matches(":autofill")) && !own(el).matches("[type=hidden]") && !isOutOfReach(el) && !isToMeasure(el)) return true;
-    } else if (takesTyping(el) || (own(el).matches(EDITOR) && !isBlank(el))) return true;
-  }
-  return false;
-}
-
-// A text area that grows with its text has a second one to measure with. That one is never empty, and what is in
-// it is in the first one too, or is the site's.
-const isToMeasure = (field: Element): boolean => own(field).matches('textarea[aria-hidden="true"]') && getComputedStyle(field).visibility === "hidden";
-
-// Chrome tells this kind of editor what is typed and leaves the rest to it, so nobody can say what it holds.
-const takesTyping = (el: Element): boolean => Boolean((own(el) as { editContext?: unknown }).editContext);
-
-// Nothing in it but empty lines. Anything else, like a picture or a list, can show something.
-function isBlank(editor: Element): boolean {
-  if (squeeze(own(editor).textContent ?? "")) return false;
-  return Array.from(elementsIn(editor, anyShadowRoot)).every((el) => (el === editor || own(el).matches(EMPTY_LINE)) && !anyShadowRoot(el));
+  for (const node of known.keys()) if (node !== editor) inside.add(node);
+  return showsMore;
 }
 
 // Where a text holds whole copies, the first one first. "art" is not in "Start".
@@ -182,7 +217,7 @@ const codes = new WeakMap<readonly string[], string[]>();
 function codesIn(typed: readonly string[]): string[] {
   // Sorted out once for each look at the page, and asked for every name on it.
   let found = codes.get(typed);
-  if (!found) codes.set(typed, (found = typed.filter((letters) => /[^\p{L}\p{M}]/u.test(letters))));
+  if (!found) codes.set(typed, (found = typed.filter(isMoreThanLetters)));
   return found;
 }
 export const withoutCodes = (text: string, typed: readonly string[]): string => withoutCopies(text, codesIn(typed));
@@ -226,13 +261,13 @@ export function copyWithoutFields(el: Element, { inside }: Typed): Element {
     if (live !== el && inside.has(live)) typed.push(its);
     if (!(live instanceof Element)) continue;
     originals.set(its as Element, live);
-    if (own(live).matches(TYPED)) fields.push(its as Element);
+    if (isField(live)) fields.push(its as Element);
   } while (these.nextNode() && those.nextNode());
   for (const field of fields) {
     own(field).removeAttribute("value");
     own(field).replaceChildren();
   }
-  for (const part of typed) part.remove();
+  for (const part of typed) own(part).remove();
   for (const other of own(copy).querySelectorAll(NOT_WORDS)) other.remove();
   for (const comment of nodesIn(copy, NodeFilter.SHOW_COMMENT)) comment.remove();
   return copy;
@@ -258,9 +293,8 @@ export function textOf(el: Element, most = Infinity): string {
         letters += node.data.trim().length;
       } else if (node instanceof Element) {
         const live = originals.get(node) ?? node;
-        const style = getComputedStyle(live);
-        if (style.display === "none") continue;
-        const [before, after] = own(live).localName === "br" ? [true, true] : roomAround(style);
+        if (getComputedStyle(live).display === "none") continue;
+        const [before, after] = standsApart(live);
         if (before) pieces.push(" ");
         read(node);
         if (after) pieces.push(" ");
@@ -270,6 +304,8 @@ export function textOf(el: Element, most = Infinity): string {
   read(el);
   return pieces.join("");
 }
+
+const standsApart = (el: Element): readonly [boolean, boolean] => (own(el).localName === "br" ? [true, true] : roomAround(getComputedStyle(el)));
 
 // Nearly as wide as a space. Less than that only moves a sign or a letter a little.
 const LEAST_ROOM_EM = 0.2;

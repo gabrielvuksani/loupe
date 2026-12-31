@@ -602,6 +602,7 @@ describe("everything that leaves the page goes through one door", () => {
     await visit(`<div id="fields"></div><div id="at"></div>`);
     return page.evaluate(async (all) => {
       customElements.define("x-editor", class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: "open" }).innerHTML = `<div contenteditable="true"><slot></slot></div>`; } });
+      customElements.define("x-gauge", class extends HTMLElement { internals = Object.assign(this.attachInternals(), { role: "slider", ariaValueNow: "7" }); });
       customElements.define("x-said", class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: "open" }).innerHTML = `<i>${this.dataset["v"]}</i>`; } });
       const [fields, at] = [document.getElementById("fields")!, document.getElementById("at")!];
       const names: string[] = [];
@@ -654,6 +655,8 @@ describe("everything that leaves the page goes through one door", () => {
     const again = `<div id="of" hidden>Contact<b>Jane</b><i>Doe</i><span role="textbox">Jane</span>now</div><button id="t" aria-labelledby="of"></button>`;
     const all = [{ typed: ["Jane"], body: hidden }, { typed: ["Joan"], body: hidden }, { typed: ["Jane Doe"], body: again }, { typed: ["4471"], body: slider }, { typed: ["4472"], body: slider }];
     expect(await namesOf(all)).toEqual(["Contactnow", "Contactnow", "Contactnow", "Volumenow", "Volume4471now"]);
+    // When nobody has typed anything, there is nothing to clean.
+    expect(await namesOf([{ typed: [], body: hidden }])).toEqual(["ContactJaneDoenow"]);
     // These are axe's own words, for a button without any.
     expect(await namesOf(["submit", "reset"].map((type) => ({ typed: ["sub", "set"], body: `<input type="${type}" id="t">` })))).toEqual(["Submit", "Reset"]);
   });
@@ -672,11 +675,13 @@ describe("everything that leaves the page goes through one door", () => {
       `<div id="of">Hi <x-editor><img src="data:," alt="Jo"></x-editor> now</div><button id="t" aria-labelledby="of">x</button>`,
       // axe reads this one past its own tree, because it is hidden.
       `<div id="of" hidden>Hi <span contenteditable="true" role="textbox">Jo</span> now</div><button id="t" aria-labelledby="of">x</button>`,
+      // axe makes a number of these, and would write 0 for one that is gone.
+      `<div id="of">Hi <span contenteditable="true"><span role="slider" aria-valuenow="9"></span><x-gauge></x-gauge></span> now</div><button id="t" aria-labelledby="of">x</button>`,
       // Something in an editor can still have a name itself.
       `<div contenteditable="true"><img id="t" src="data:," alt="Jo"></div>`,
       `<div id="of">Hi <x-editor><b>Jo</b></x-editor> now</div><button id="t" aria-labelledby="of">x</button>`,
     ];
-    expect(await namesOf(all.map((body) => ({ typed: [], body })))).toEqual(["Seatnow", "Hinow", "Hinow", "Send", "Hinow", "Hinow", "Hinow", "Hinow", "Jo", "Hinow"]);
+    expect(await namesOf(all.map((body) => ({ typed: [], body })))).toEqual(["Seatnow", "Hinow", "Hinow", "Send", "Hinow", "Hinow", "Hinow", "Hinow", "Hinow", "Jo", "Hinow"]);
     // The same goes for the HTML and the text of something in there.
     expect(await page.evaluate(async () => {
       const { outerHTML, text } = await __loupe.inspect(document.querySelector("x-editor > b")!);
@@ -721,7 +726,8 @@ describe("everything that leaves the page goes through one door", () => {
   });
 
   // loupe marks what axe reads while it works out a name. Nobody may see that in the name.
-  it("a name with nothing typed in it is letter by letter the one axe gives", async () => {
+  // The first time nobody has typed anything, and the second time something that is in none of them.
+  it.each([["", "nothing is typed"], ["zebra 99", "something else is typed"]])("a name with nothing typed in it is letter by letter the one axe gives, field: \"%s\", because %s", async (value) => {
     const contents = `import axe from "axe-core"; globalThis.axeName = (el) => { axe.setup(document.documentElement); try { return axe.commons.text.accessibleText(el); } finally { axe.teardown(); } };`;
     const { outputFiles } = buildSync({ stdin: { contents, resolveDir: fileURLToPath(new URL("../../extension", import.meta.url)), loader: "ts" }, bundle: true, format: "iife", write: false });
     const odd = [`<button id="t">  a\n\n b<b> c </b>&nbsp;<i>d</i>\t</button>`, `<button id="t" aria-label="  "> x <b></b> y</button>`, `<button id="t" title=" &nbsp; a  b "></button>`, `<button id="t"><span role="img" aria-label=" "></span><p> a</p><p>b </p>c</button>`, `<button id="t"><p> a</p>c</button>`, `<input id="t" type="image" alt="" value=" ">`, `<img id="t" src="data:," alt=" " title="x">`];
@@ -736,10 +742,16 @@ describe("everything that leaves the page goes through one door", () => {
       `<x-inner></x-inner>`,
       `<x-outer></x-outer>`,
       `<x-gauge></x-gauge>`,
+      // Nothing between them, so axe writes them as one.
+      `<span role="slider" aria-valuenow="10"></span><span role="slider" aria-valuenow="50"></span>`,
+      `<div role="slider" aria-valuenow="1"></div><div role="slider" aria-valuenow="1"></div><div role="slider" aria-valuenow="11"></div>`,
+      `<span role="slider" aria-valuenow="50"></span><input type="submit">`,
+      `<input type="submit"><input type="reset">`,
+      `<x-gauge></x-gauge><input type="reset"><span role="spinbutton" aria-valuenow="2.50"></span><x-gauge></x-gauge>`,
     ];
     odd.push(...values.flatMap((value) => [`<label for="t">Now ${value} then</label><input type="checkbox" id="t">`, `<div id="of">Now${value}then</div><button id="t" aria-labelledby="of">x</button>`, `<button id="t">Now ${value}</button>`]));
     const all = [...odd, ...Object.values(SOURCES).flatMap((source) => Object.values(NAMED).map((named) => named(`Now ${source(" a  b ")} then`)))];
-    await visit(`<input aria-label="Name" value="art"><div id="at"></div>`);
+    await visit(`<input aria-label="Name" value="${value}"><div id="at"></div>`);
     await page.evaluate(outputFiles[0]!.text);
     await page.evaluate(() => {
       customElements.define("x-inner", class extends HTMLElement { internals = Object.assign(this.attachInternals(), { role: "img", ariaLabel: "From  inside" }); });

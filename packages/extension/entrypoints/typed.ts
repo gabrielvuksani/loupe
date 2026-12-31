@@ -1,10 +1,10 @@
-import { anyShadowRoot, elementsIn, isAnythingTyped, own } from "@loupe/engine";
+import { anyShadowRoot, elementsIn, own, typedOnPage } from "@loupe/engine";
 
 // Runs in every frame of a page, before a picture of it and after. Says whether anything is typed there. Every
 // doubt means yes, because a wrong yes only costs the person a click.
 export default defineUnlistedScript((): boolean => {
   try {
-    return isAnythingTyped() || holdsWhatNobodyCanAsk();
+    return typedOnPage().isAny || holdsWhatNobodyCanAsk();
   } catch {
     return true;
   }

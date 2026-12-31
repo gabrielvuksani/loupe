@@ -22,7 +22,7 @@ async function isTyped(body: string, script = "0"): Promise<unknown> {
   await page.evaluate(script);
   return ask();
 }
-const shadow = (inner: string): string => `<x-a></x-a><script>document.querySelector("x-a").attachShadow({ mode: "open" }).innerHTML = ${JSON.stringify(inner)}</script>`;
+const shadow = (inner: string, light = ""): string => `<x-a>${light}</x-a><script>document.querySelector("x-a").attachShadow({ mode: "open" }).innerHTML = ${JSON.stringify(inner)}</script>`;
 
 // Each with something in it, and the same without.
 it.each<[string, (v: string) => string, string, string]>([
@@ -47,6 +47,10 @@ it.each<[string, (v: string) => string, string, string]>([
   ["a picture in an editor", (v) => `<div contenteditable="true"><p>${v}</p></div>`, `<img src="data:,">`, "\u200b"],
   ["a list in an editor", (v) => `<div contenteditable="true">${v}</div>`, "<ul><li><br></li></ul>", "<p></p>"],
   ["a word that cannot be edited in an editor", (v) => `<div contenteditable="true"><p>${v}</p></div>`, `<span contenteditable="false">@Jane</span>`, "<br>"],
+  ["a slot that is an editor", (v) => shadow(`<slot contenteditable="true"></slot>`, v), "x", "<p><br></p>"],
+  ["an editor around a slot", (v) => shadow(`<div contenteditable="true"><slot></slot></div>`, v), "x", "<p><br></p>"],
+  ["a component that is an editor", (v) => shadow("<div><slot></slot></div>", v).replace("<x-a", `<x-a contenteditable="true"`), "x", ""],
+  ["words that an editor holds and does not show", (v) => shadow(`<div contenteditable="true"><slot name="text"></slot></div>`, `<p slot="text">${v}</p>`), "x", "<br>"],
   ["a heading that is an editor", (v) => `<h2 contenteditable="true">${v}</h2>`, "x", ""],
 ])("%s counts when there is something in it, and only then", async (_name, body, full, empty) => {
   expect([await isTyped(body(full)), await isTyped(body(empty))]).toEqual([true, false]);
