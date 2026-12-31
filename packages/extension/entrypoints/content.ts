@@ -79,6 +79,8 @@ export default defineContentScript({
     let connected = false;
     let numbered = false;
     let vision = "";
+    // To the panels that know this page.
+    const lines = new Set<ReturnType<typeof browser.runtime.connect>>();
 
     const newCheck = (): Check => ({ id: `${page}-${++checksMade}`, address: addressOf(location.href), seen: nothingSeen() });
     // An app can move to another address and leave this script running.
@@ -99,8 +101,12 @@ export default defineContentScript({
     }
     const tellPanel = (): void => void browser.runtime.sendMessage({ type: "page-news" } satisfies PageNews).catch(() => {}); // no panel is open
 
+    // Ends what waits for an answer when the page goes. Chrome can keep the page, and then that never comes.
+    let going = new AbortController();
     async function background<T>(message: ToBackground): Promise<T> {
-      const reply = (await browser.runtime.sendMessage(message)) as Reply<T>;
+      const { signal } = going;
+      const gone = new Promise<never>((_, fail) => signal.addEventListener("abort", () => fail(new Error("The page was left."))));
+      const reply = (await Promise.race([browser.runtime.sendMessage(message), gone])) as Reply<T>;
       if ("error" in reply) throw new Error(reply.error);
       return reply.ok;
     }
@@ -341,10 +347,20 @@ export default defineContentScript({
       const last = unfinished ?? picked;
       if (last && !isHere(last.check)) letGo();
     });
-    // Another page took the place of this one. Chrome can keep it as it is, for the Back button.
-    // A page can make up this event, and then nothing has gone.
+    // Another page took the place of this one. Chrome can keep it as it is, for the Back button, and then it has to be
+    // as after a reload: everything ends that a person or the panel had started. Nobody tells a page that is kept that
+    // its lines are cut. A page can make up this event, and then nothing has gone.
     window.addEventListener("pagehide", (e) => {
-      if (e.isTrusted) letGo();
+      if (!e.isTrusted) return;
+      going.abort();
+      going = new AbortController();
+      lines.clear();
+      setInspecting(false);
+      letGo();
+      overlay.numbers([]);
+      numbered = false;
+      vision = "";
+      simulate("");
     });
 
     // ---------- the popover's buttons ----------
@@ -516,12 +532,11 @@ export default defineContentScript({
 
     // Every panel that knows this page holds a line open. When the last one closes, stop picking, so the page is
     // never left stuck.
-    let lines = 0;
-    browser.runtime.onConnect.addListener((port) => {
-      if (port.name !== "loupe-panel") return;
-      lines++;
-      port.onDisconnect.addListener(() => {
-        if (--lines === 0) setInspecting(false);
+    browser.runtime.onConnect.addListener((line) => {
+      if (line.name !== "loupe-panel") return;
+      lines.add(line);
+      line.onDisconnect.addListener(() => {
+        if (lines.delete(line) && !lines.size) setInspecting(false);
       });
     });
 

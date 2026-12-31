@@ -3,7 +3,7 @@ import type { BrowserContext, Page } from "playwright";
 import { createSelectionStore } from "../src/selection-store";
 import { startBridge } from "../src/ws-bridge";
 import { portOf } from "./helpers/daemon";
-import { connectPanel, openBrowser, openPanel, Popover } from "./helpers/extension";
+import { connectPanel, openBrowser, openPanel, Popover, scriptOf } from "./helpers/extension";
 import { page as html, serve, type Site } from "./helpers/serve";
 import { tempFolder } from "./helpers/temp";
 
@@ -151,12 +151,118 @@ it("a page that has gone takes nothing from the one after it", async () => {
   await expect.poll(() => store.get(), { timeout: 5000 }).toBe(null);
 }, 60_000);
 
+// Goes to another page and back to the one that Chrome kept. Returns loupe's script in there.
+async function awayAndBack(page: Page, panel: Page, path: string, meanwhile = async (): Promise<unknown> => 0): Promise<(expression: string) => Promise<unknown>> {
+  await (await scriptOf(page))("globalThis.wasKept = true");
+  await page.goto(`${site.url}/else`);
+  await meanwhile();
+  void page.goBack({ timeout: 1000 }).catch(() => {});
+  const isBack = async (): Promise<boolean> => Boolean(await (panel.isClosed() ? page.url().endsWith(path) : tabIs(panel, path)));
+  await expect.poll(isBack, { timeout: 10_000 }).toBe(true);
+  await new Promise((r) => setTimeout(r, 1000));
+  const loupe = await scriptOf(page);
+  expect(await loupe("globalThis.wasKept")).toBe(true);
+  return loupe;
+}
+// Whether a click on the page reaches it, and what loupe makes of it.
+async function clickOn(page: Page, at: { x: number; y: number }, loupe: (expression: string) => Promise<unknown>): Promise<{ reached: unknown; popover: string }> {
+  await loupe(`document.documentElement.removeAttribute("data-clicked")`);
+  await page.mouse.click(at.x, at.y);
+  await new Promise((r) => setTimeout(r, 700));
+  return { reached: await loupe(`document.documentElement.getAttribute("data-clicked")`), popover: await (await Popover.of(page)).text() };
+}
+async function wordsAt(page: Page): Promise<{ x: number; y: number }> {
+  await page.evaluate(() => document.addEventListener("click", (e) => (document.documentElement.dataset["clicked"] = (e.target as Element).id)));
+  const { x, y } = (await page.locator("#one").boundingBox())!;
+  return { x: x + 5, y: y + 5 };
+}
+const REACHED = { reached: "one", popover: "" };
+
+it("after Back, a page that loupe picked in later stops with its panel", async () => {
+  const { page, path, panel } = await picked();
+  const at = await wordsAt(page);
+  await panel.getByRole("button", { name: "Stop inspecting" }).click();
+  const loupe = await awayAndBack(page, panel, path);
+  expect(await clickOn(page, at, loupe)).toEqual(REACHED);
+  await panel.getByRole("button", { name: "Inspect element" }).click();
+  await panel.getByRole("button", { name: "Stop inspecting" }).waitFor();
+  expect((await clickOn(page, at, loupe)).reached).toBe(null);
+  await panel.close();
+  await page.waitForTimeout(500).catch(() => {});
+  expect(await clickOn(page, at, loupe)).toEqual(REACHED);
+}, 60_000);
+
+it("a page that was left while loupe picked there does not pick after Back, also when the panel is closed by then", async () => {
+  const { page, path, panel } = await picked();
+  const at = await wordsAt(page);
+  const loupe = await awayAndBack(page, panel, path, () => panel.close());
+  expect(await clickOn(page, at, loupe)).toEqual(REACHED);
+}, 60_000);
+
+// An answer that is on its way when Chrome keeps the page never comes.
+it("a page that was left while its picture was taken shows loupe again after Back, and a preview works", async () => {
+  const { page, path, panel } = await picked();
+  const at = await wordsAt(page);
+  const before = await scriptOf(page);
+  await before(`(() => { const real = chrome.runtime.sendMessage; chrome.runtime.sendMessage = (m, ...a) => (m.type === "picture" && !globalThis.held ? ((globalThis.held = true), new Promise(() => {})) : real.call(chrome.runtime, m, ...a)); })()`);
+  await panel.locator("#findings [data-do=preview]").first().click();
+  await expect.poll(() => before("globalThis.held"), { timeout: 5000 }).toBe(true);
+  const loupe = await awayAndBack(page, panel, path);
+  // The first preview has made it dark.
+  await loupe(`document.getElementById("one").style.setProperty("color", "#bbb", "important")`);
+  await panel.getByRole("button", { name: "Inspect element" }).click();
+  await panel.getByRole("button", { name: "Stop inspecting" }).waitFor();
+  await page.mouse.click(at.x, at.y);
+  const popover = await Popover.of(page);
+  await popover.waitFor(/p#one.*Copy for your agent/);
+  expect(await popover.isSeen()).toBe(true);
+  await popover.press("preview");
+  await popover.waitFor(/Fixed on the page/);
+}, 60_000);
+
+it("the numbers and the color preview are gone after Back, as after a reload, and the panel says so", async () => {
+  const { page, path, panel } = await picked();
+  await panel.getByRole("button", { name: "Focus order" }).click();
+  await panel.locator("#status", { hasText: "Numbers show the order" }).waitFor();
+  await panel.locator("#vision").selectOption({ index: 1 });
+  await panel.locator("#status", { hasText: "Showing the page with" }).waitFor();
+  const filter = `getComputedStyle(document.documentElement).filter`;
+  expect(await (await scriptOf(page))(filter)).not.toBe("none");
+  const loupe = await awayAndBack(page, panel, path);
+  expect(await loupe(filter)).toBe("none");
+  expect(await (await Popover.of(page)).numbers()).toEqual([]);
+  expect([await panel.locator("#focus-order").getAttribute("aria-pressed"), await panel.locator("#vision").inputValue()]).toEqual(["false", ""]);
+}, 60_000);
+
+it("a tab that goes to a window of its own takes its pick from this panel, and one that is closed leaves nothing", async () => {
+  const { page, path, panel } = await picked();
+  // The panel's own list of tabs, and nothing else in it goes by a number.
+  await panel.evaluate(`(() => { const real = Map.prototype.set; Map.prototype.set = function (key, value) { if (typeof key === "number" && value && "moves" in value) globalThis.list = this; return real.call(this, key, value); }; })()`);
+  const other = await context.newPage();
+  await other.goto(`${site.url}/other`);
+  await expect.poll(() => panel.evaluate(`Boolean(globalThis.list)`)).toBe(true);
+  const has = async (at: string): Promise<unknown> => panel.evaluate(`globalThis.list.has(${(await tabIs(panel, at))!.id})`);
+  expect([await has(path), await has("/other")]).toEqual([true, true]);
+  await panel.evaluate(`chrome.windows.create({ tabId: ${(await tabIs(panel, path))!.id} }).then(() => {})`);
+  await expect.poll(() => store.get(), { timeout: 5000 }).toBe(null);
+  expect(await has(path)).toBe(false);
+  // Nobody would stop it there.
+  await expect.poll(() => Popover.of(page).then((p) => p.text()), { timeout: 5000 }).toBe("");
+  // The tab in front, because the panel shows that one.
+  await other.bringToFront();
+  const { id } = (await tabIs(panel, "/other"))!;
+  await other.close();
+  await panel.waitForTimeout(700);
+  expect(await panel.evaluate(`globalThis.list.has(${id})`)).toBe(false);
+}, 60_000);
+
 it("a page that only says it is going keeps its pick", async () => {
-  const { page } = await picked();
+  const { page, panel } = await picked();
   await page.evaluate(() => void window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
   await page.waitForTimeout(500);
   expect(await (await Popover.of(page)).text()).toMatch(/p#one/);
   expect(store.get()?.label).toBe("p#one");
+  await panel.getByRole("button", { name: "Stop inspecting" }).waitFor();
 }, 60_000);
 
 it("a tab that Chrome only stops for a while keeps its pick and its picture", async () => {

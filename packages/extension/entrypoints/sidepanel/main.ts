@@ -368,8 +368,8 @@ function holdLine(id: number, tab: Tab): void {
   tab.line = line;
   line.onDisconnect.addListener(() => {
     void browser.runtime.lastError; // why it was cut, or Chrome counts it as an error nobody looked at
-    // This was the line to a page before the one that is known now.
-    if (tab.line !== line) return;
+    // The tab is closed or in another window, or this was the line to a page before the one that is known now.
+    if (tabs.get(id) !== tab || tab.line !== line) return;
     startOver(id, tab);
     if (id === tabId) render();
   });
@@ -644,10 +644,14 @@ browser.tabs.onUpdated.addListener((id, change) => {
   }
   if (id === tabId && change.status === "complete") void sync();
 });
-browser.tabs.onRemoved.addListener((id) => {
+// A tab that is closed, or that goes to another window, where another panel is the one to ask.
+function tabGone(id: number): void {
   forget(id);
+  tabs.get(id)?.line?.disconnect();
   tabs.delete(id);
-});
+}
+browser.tabs.onRemoved.addListener(tabGone);
+browser.tabs.onDetached.addListener(tabGone);
 void browser.windows.getCurrent().then((w) => {
   windowId = w.id ?? -1;
   render();
