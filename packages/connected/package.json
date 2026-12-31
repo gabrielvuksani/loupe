@@ -1,6 +1,6 @@
 {
   "name": "loupe-cli",
-  "version": "0.1.19",
+  "version": "0.2.0",
   "type": "module",
   "description": "Finds accessibility and design problems on web pages, works out the fix, and connects your coding agent to them. Comes with the Chrome extension.",
   "keywords": ["design", "accessibility", "a11y", "mcp", "playwright", "lighthouse", "axe", "design-qa", "chrome-extension"],
